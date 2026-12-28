@@ -238,7 +238,8 @@ def create_decision_model(
                 "Missing AZURE_OPENAI_ENDPOINT (or AZURE_OPENAI_DECISIONS_ENDPOINT) "
                 "for Azure Decisions API."
             )
-        decisions_endpoint = raw_endpoint.rstrip("/") + "/openai/v1"
+        base = raw_endpoint.rstrip("/")
+        decisions_endpoint = base if base.endswith("/openai/v1") else f"{base}/openai/v1"
 
     deployment = _clean_env("AZURE_OPENAI_DECISIONS_DEPLOYMENT") or config.llm.decisions_model_name
 
@@ -274,12 +275,17 @@ def create_decision_model(
 def create_chat_llm(
     config: AppConfig,
     role: str = "chat",
+    temperature: float | None = None,
 ) -> BaseChatModel:
     """Create a LangChain chat model (``AzureChatOpenAI`` or offline mock).
 
     Args:
         config: Loaded ``AppConfig``.
         role: ``"chat"`` | ``"fast"`` | ``"vision"``.
+        temperature: Optional sampling temperature override. When ``None`` (and
+            ``config.azure_openai.temperature`` is ``None``), ``temperature`` is
+            omitted so fixed-temperature deployments (e.g., ``gpt-6-luna``, ``o1``/``o3``)
+            use their model default.
     """
     if config.llm.provider == "mock":
         return DeterministicMockChatModel(model_name=f"mock-{role}")
@@ -304,11 +310,13 @@ def create_chat_llm(
         ),
     }
     deployment, _ = deployment_map[role]
+    temp = config.azure_openai.temperature if temperature is None else temperature
 
-    return AzureChatOpenAI(
-        azure_deployment=deployment,
-        **common,
-    )
+    chat_kwargs: dict[str, Any] = {"azure_deployment": deployment, **common}
+    if temp is not None:
+        chat_kwargs["temperature"] = temp
+
+    return AzureChatOpenAI(**chat_kwargs)
 
 
 def create_embeddings(config: AppConfig) -> tuple[Embeddings, str]:

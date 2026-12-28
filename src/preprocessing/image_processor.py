@@ -166,7 +166,7 @@ class ImageAnalyzer:
         self.cache = cache
         self.enhance_for_ocr = enhance_for_ocr
         self.ocr_backend: OCRBackend | None = ocr_backend
-        if self.ocr_backend is None and self.ocr_engine == "paddleocr":
+        if self.ocr_backend is None and self.ocr_engine in {"paddleocr", "hybrid"}:
             self.ocr_backend = PaddleOCRBackend()
         self.route_decider: RouteDecider | None = route_decider
         self.route_counts: dict[str, int] = {}
@@ -185,6 +185,8 @@ class ImageAnalyzer:
             return None
         try:
             return self.ocr_backend.extract(payload)
+        except ImportError:
+            raise
         except Exception as exc:
             logger.warning("OCR backend '%s' failed: %s", self.ocr_backend.version, exc)
             return None
@@ -347,6 +349,8 @@ class ImageAnalyzer:
 
             if self.cache is not None and asset.description:
                 self.cache.set(cache_key, asset.description, asset.vision_model or version_tag)
+        except ImportError:
+            raise
         except Exception as exc:
             logger.warning("Image analysis failed for %s: %s", asset.image_path, exc)
 

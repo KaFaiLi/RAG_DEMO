@@ -2,13 +2,16 @@
 
 from __future__ import annotations
 
+import importlib.util
 import io
 import json
 from datetime import date
 from email.message import EmailMessage
 from pathlib import Path
+from typing import Any
 
 import openpyxl
+import pytest
 from docx import Document as DocxDocument
 from langchain_core.callbacks import CallbackManagerForLLMRun
 from langchain_core.decisions import BaseDecisionModel
@@ -24,7 +27,12 @@ from pptx.util import Inches
 from pydantic import Field
 from src.cache import VisionDescriptionCache
 from src.config import AppConfig, load_config
-from src.llm_factory import DeterministicMockDecisionModel
+from src.llm_factory import (
+    DeterministicMockDecisionModel,
+    create_chat_llm,
+    create_decision_model,
+)
+from src.pipeline import EnterpriseRAGPipeline
 from src.preprocessing.deduplicator import MinHashDeduplicator
 from src.preprocessing.image_processor import (
     ImageAnalyzer,
@@ -34,8 +42,11 @@ from src.preprocessing.image_processor import (
 )
 from src.preprocessing.metadata_extractor import enrich_metadata
 from src.preprocessing.ocr_backends import (
+    DeepSeekOCRBackend,
+    HttpOCRBackend,
     OCRBackend,
     OCRResult,
+    PaddleOCRBackend,
     create_ocr_backend,
     register_ocr_backend,
 )
@@ -619,3 +630,137 @@ def test_heuristic_decider_routes_tables_and_clean_scans(tmp_path: Path) -> None
         ocr_result=OCRResult(text="BOX", mean_confidence=0.9, text_area_ratio=0.02),
     )
     assert d_photo.route == "vision"
+
+
+def test_missing_paddleocr_fails_loud_and_hybrid_defaults_backend(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Direct ImageAnalyzer(ocr_engine="hybrid") initializes default PaddleOCRBackend
+    direct_analyzer = ImageAnalyzer(ocr_engine="hybrid")
+    assert isinstance(direct_analyzer.ocr_backend, PaddleOCRBackend)
+
+    # Missing optional paddleocr extra fails loudly with actionable ImportError
+    monkeypatch.setattr(importlib.util, "find_spec", lambda name: None)
+    cfg = load_config(overrides={"preprocessing": {"ocr_backend": "paddleocr"}})
+    with pytest.raises(ImportError, match="uv sync --extra local-ocr"):
+        create_ocr_backend(cfg)
+
+    # ImageAnalyzer propagates ImportError from OCRBackend instead of swallowing it
+    class _MissingDepOCR:
+        @property
+        def version(self) -> str:
+            return "missing_ocr:v1"
+
+        def extract(self, image_bytes: bytes) -> OCRResult:
+            raise ImportError("Install with: uv sync --extra local-ocr")
+
+    asset = save_image_asset(
+        data=_make_png_bytes(draw_grid=False),
+        out_dir=tmp_path / "imgs",
+        parent_doc_id="doc_missing_dep",
+        source_location="page_1",
+        index=0,
+    )
+    assert asset is not None
+
+    analyzer = ImageAnalyzer(
+        ocr_engine="hybrid",
+        vision_llm=_RecordingVisionLLM(prompts=[]),
+        ocr_backend=_MissingDepOCR(),
+        route_decider=LangChainDecisionsRouter(
+            decision_model=DeterministicMockDecisionModel(
+                default_route="ocr", default_confidence=0.95
+            )
+        ),
+    )
+    with pytest.raises(ImportError, match="local-ocr"):
+        analyzer.analyze(asset)
+
+
+def test_pipeline_lazy_decision_model_init(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    calls = {"count": 0}
+
+    def _spy_create_decision_model(
+        cfg: AppConfig, decider_type: str | None = None
+    ) -> tuple[BaseDecisionModel, str]:
+        calls["count"] += 1
+        return DeterministicMockDecisionModel(), "spy-decisions"
+
+    monkeypatch.setattr("src.pipeline.create_decision_model", _spy_create_decision_model)
+    cfg = load_config(
+        overrides={
+            "project": {
+                "parent_store_path": str(tmp_path / "parent.db"),
+                "bm25_stats_path": str(tmp_path / "bm25.json"),
+                "parsed_docs_path": str(tmp_path / "parsed.jsonl"),
+                "dedup_report_path": str(tmp_path / "dedup.json"),
+            },
+            "embedding": {"provider": "mock", "cache_path": str(tmp_path / "emb.db")},
+            "llm": {"provider": "mock"},
+            "reranker": {"provider": "lexical"},
+            "vector_store": {"storage_path": str(tmp_path / "qdrant")},
+            "preprocessing": {
+                "ocr_engine": "hybrid",
+                "routing_decider": "azure_decisions",
+                "vision_cache_path": str(tmp_path / "vision.db"),
+                "qa_sample_path": str(tmp_path / "qa.jsonl"),
+            },
+        }
+    )
+    pipe = EnterpriseRAGPipeline(cfg)
+    try:
+        # Must NOT initialize decision_model eagerly during __init__
+        assert calls["count"] == 0
+        assert pipe.decision_model is None
+    finally:
+        pipe.close()
+
+
+def test_temperature_compat_endpoint_guard_and_placeholder_sanitization(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # 1. Backward-compatible temperature=None (omitted) vs explicit temperature=0.0
+    captured_chat_kwargs: list[dict[str, Any]] = []
+
+    class _FakeAzureChat:
+        def __init__(self, **kwargs: Any) -> None:
+            captured_chat_kwargs.append(kwargs)
+
+    monkeypatch.setattr("src.llm_factory.AzureChatOpenAI", _FakeAzureChat)
+    monkeypatch.setenv("AZURE_OPENAI_ENDPOINT", "https://example.openai.azure.com/openai/v1")
+    monkeypatch.setenv("AZURE_OPENAI_API_KEY", "test-secret-key")
+    monkeypatch.setenv("AZURE_OPENAI_CHAT_DEPLOYMENT", "gpt-6-luna")
+    monkeypatch.setenv("AZURE_OPENAI_USE_ENTRA_ID", "false")
+    monkeypatch.delenv("AZURE_OPENAI_DECISIONS_ENDPOINT", raising=False)
+
+    cfg_default = load_config(overrides={"llm": {"provider": "azure"}})
+    create_chat_llm(cfg_default)
+    assert "temperature" not in captured_chat_kwargs[-1]
+
+    create_chat_llm(cfg_default, temperature=0.2)
+    assert captured_chat_kwargs[-1]["temperature"] == 0.2
+
+    # 2. Endpoint suffix guard: do not double /openai/v1 -> /openai/v1/openai/v1
+    captured_dec_kwargs: dict[str, Any] = {}
+
+    class _FakeAzureDecisions:
+        def __init__(self, **kwargs: Any) -> None:
+            captured_dec_kwargs.update(kwargs)
+
+    monkeypatch.setattr(
+        "langchain_azure_ai.decisions.AzureAIOpenAIApiDecisionsClassifier",
+        _FakeAzureDecisions,
+    )
+    create_decision_model(cfg_default, decider_type="azure_decisions")
+    assert captured_dec_kwargs["endpoint"] == "https://example.openai.azure.com/openai/v1"
+
+    # 3. Placeholder sanitization on DeepSeek / HTTP OCR API keys
+    monkeypatch.setenv("DEEPSEEK_OCR_API_KEY", "  your-deepseek-ocr-api-key  ")
+    monkeypatch.setenv("OCR_API_URL", "http://localhost:8080/ocr")
+    monkeypatch.setenv("OCR_API_KEY", "your-http-ocr-api-key")
+    ds_backend = create_ocr_backend(cfg_default, backend_name="deepseek_ocr")
+    http_backend = create_ocr_backend(cfg_default, backend_name="http_ocr")
+    assert isinstance(ds_backend, DeepSeekOCRBackend)
+    assert ds_backend.api_key is None
+    assert isinstance(http_backend, HttpOCRBackend)
+    assert http_backend.api_key is None

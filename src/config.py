@@ -32,6 +32,7 @@ class AzureOpenAIConfig(BaseModel):
     api_version_default: str = "2025-04-01-preview"
     max_retries: int = 4
     timeout_seconds: int = 60
+    temperature: float | None = None
 
 
 class PreprocessingConfig(BaseModel):

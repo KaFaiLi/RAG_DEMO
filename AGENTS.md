@@ -92,14 +92,16 @@ config/config.yaml                # Default hyperparameters, paths, and provider
 src/
 ├── config.py                     # AppConfig (Pydantic v2) + load_config() (YAML + .env + deep-merge overrides)
 ├── schemas.py                    # Pydantic v2 contracts (RawDocument, ParentChunk, ChildChunk, RetrievalFilter, etc.)
-├── llm_factory.py                # create_chat_llm() & create_embeddings() for Azure OpenAI and deterministic mocks
+├── llm_factory.py                # create_chat_llm(), create_embeddings(), create_decision_model() (Azure OpenAI / Decisions API / mocks)
 ├── cache.py                      # Thread-safe SQLite WAL caches: EmbeddingCache & VisionDescriptionCache
 ├── pipeline.py                   # EnterpriseRAGPipeline facade (ingest/retrieve/close) & EnterpriseHybridRetriever
 ├── preprocessing/
 │   ├── router.py                 # Format dispatcher, make_doc_id(), manifest lookup, recursive email attachments (_depth < 2)
 │   ├── office_parsers.py         # XLSX (sheet priority, merged headers, row windowing), PPTX (tables/charts/notes), DOCX, MSG, EML
 │   ├── ocr_parser.py             # PDF (pymupdf text + pdfplumber tables + <40-char scanned page rasterization) & standalone images
-│   ├── image_processor.py        # Pillow/NumPy enhancement, orthogonal grid table detection, ImageAnalyzer (Vision LLM / PaddleOCR)
+│   ├── image_processor.py        # Pillow/NumPy enhancement, orthogonal grid table detection, ImageAnalyzer (hybrid / Vision LLM / OCR)
+│   ├── ocr_backends.py           # Pluggable OCRBackend protocol & registry (PaddleOCR v3/v2, DeepSeek-OCR, generic HTTP OCR)
+│   ├── ocr_router.py             # LangChainDecisionsRouter (Azure/OpenAI Decisions API) & HeuristicDecider for per-image routing
 │   ├── metadata_extractor.py     # Deterministic date/company/doc_type/fiscal_period rules + optional structured LLM fallback
 │   ├── deduplicator.py           # datasketch MinHash + LSH near-duplicate removal (Jaccard >= 0.85, EN word + CJK char shingles)
 │   └── qa_sampler.py             # Prioritized 5% human QA JSONL sampler favoring tables & images
@@ -128,7 +130,7 @@ data/
 
 1. **LangChain v1 Idioms Only**:
    - Build agents with `from langchain.agents import create_agent` and `@tool` from `langchain_core.tools`. Do **not** introduce deprecated `AgentExecutor`, `initialize_agent`, or legacy `Chain` subclasses.
-   - Use `AzureChatOpenAI` and `AzureOpenAIEmbeddings` via `src/llm_factory.py` (`create_chat_llm`, `create_embeddings`), `BaseChatModel.with_structured_output(...)` for structured LLM responses, `RecursiveCharacterTextSplitter` with `tiktoken` (`cl100k_base`) for splitting, and `BaseRetriever` for LangChain integration.
+   - Use `AzureChatOpenAI`, `AzureOpenAIEmbeddings`, and `AzureAIOpenAIApiDecisionsClassifier` (`BaseDecisionModel`) via `src/llm_factory.py` (`create_chat_llm`, `create_embeddings`, `create_decision_model`; set `AZURE_OPENAI_DECISIONS_DEPLOYMENT` when using `ocr_engine: "hybrid"`), `BaseChatModel.with_structured_output(...)` for structured LLM responses, `RecursiveCharacterTextSplitter` with `tiktoken` (`cl100k_base`) for splitting, and `BaseRetriever` for LangChain integration.
 2. **Modern Python 3.11+ & Strict Static Typing (`mypy`)**:
    - Start every Python module with `from __future__ import annotations`.
    - Fully annotate all function signatures (`disallow_untyped_defs = true` and `plugins = ["pydantic.mypy"]` are enforced by `[tool.mypy]` across `src`, `scripts`, and `tests`).

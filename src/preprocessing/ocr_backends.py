@@ -8,6 +8,7 @@ or registering a custom backend via ``register_ocr_backend()``.
 from __future__ import annotations
 
 import base64
+import importlib.util
 import io
 import logging
 import os
@@ -68,7 +69,13 @@ class PaddleOCRBackend:
     def _get_engine(self) -> Any:
         if self._ocr is None:
             os.environ.setdefault("PADDLE_PDX_DISABLE_MODEL_SOURCE_CHECK", "True")
-            from paddleocr import PaddleOCR
+            try:
+                from paddleocr import PaddleOCR
+            except ImportError as exc:
+                raise ImportError(
+                    "PaddleOCR backend requires the optional 'local-ocr' extra. "
+                    "Install it with: uv sync --extra local-ocr"
+                ) from exc
 
             if hasattr(PaddleOCR, "predict"):
                 self._is_v3 = True
@@ -283,18 +290,40 @@ class HttpOCRBackend:
 OCRBackendFactory = Callable[[AppConfig], OCRBackend]
 
 
+_PLACEHOLDER_VALUES = {
+    "your-deepseek-ocr-api-key",
+    "your-http-ocr-api-key",
+    "your-azure-openai-api-key-here",
+}
+
+
+def _clean_env_value(name: str) -> str | None:
+    val = os.getenv(name)
+    if val is None:
+        return None
+    cleaned = val.strip()
+    if not cleaned or cleaned in _PLACEHOLDER_VALUES or "YOUR-RESOURCE-NAME" in cleaned:
+        return None
+    return cleaned
+
+
 def _build_paddle_backend(config: AppConfig) -> OCRBackend:
+    if importlib.util.find_spec("paddleocr") is None:
+        raise ImportError(
+            "ocr_backend='paddleocr' requires the optional 'local-ocr' extra. "
+            "Install it with: uv sync --extra local-ocr"
+        )
     return PaddleOCRBackend()
 
 
 def _build_deepseek_backend(config: AppConfig) -> OCRBackend:
     base_url = (
-        os.getenv("DEEPSEEK_OCR_BASE_URL")
+        _clean_env_value("DEEPSEEK_OCR_BASE_URL")
         or config.preprocessing.ocr_api_url
         or "http://localhost:8000/v1"
     )
-    model = os.getenv("DEEPSEEK_OCR_MODEL") or config.preprocessing.ocr_model_name
-    api_key = os.getenv("DEEPSEEK_OCR_API_KEY")
+    model = _clean_env_value("DEEPSEEK_OCR_MODEL") or config.preprocessing.ocr_model_name
+    api_key = _clean_env_value("DEEPSEEK_OCR_API_KEY")
     return DeepSeekOCRBackend(
         base_url=base_url,
         model=model,
@@ -304,12 +333,12 @@ def _build_deepseek_backend(config: AppConfig) -> OCRBackend:
 
 
 def _build_http_backend(config: AppConfig) -> OCRBackend:
-    api_url = os.getenv("OCR_API_URL") or config.preprocessing.ocr_api_url
+    api_url = _clean_env_value("OCR_API_URL") or config.preprocessing.ocr_api_url
     if not api_url:
         raise ValueError(
             "ocr_backend='http_ocr' requires preprocessing.ocr_api_url or OCR_API_URL env var."
         )
-    api_key = os.getenv("OCR_API_KEY")
+    api_key = _clean_env_value("OCR_API_KEY")
     return HttpOCRBackend(
         api_url=api_url,
         api_key=api_key,

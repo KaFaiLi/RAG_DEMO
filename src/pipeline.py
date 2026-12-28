@@ -99,12 +99,6 @@ class EnterpriseRAGPipeline:
         )
         self.decision_model: BaseDecisionModel | None = None
         self.decision_model_version: str = ""
-        if (
-            enable_llm_components
-            and config.preprocessing.ocr_engine == "hybrid"
-            and config.preprocessing.routing_decider != "heuristic"
-        ):
-            self.decision_model, self.decision_model_version = create_decision_model(config)
 
         self.query_optimizer = QueryOptimizer(
             config=config.query_optimizer,
@@ -136,10 +130,19 @@ class EnterpriseRAGPipeline:
         target_dir = raw_dir or self.config.resolve_path(self.config.project.raw_data_dir)
         prep = self.config.preprocessing
 
-        ocr_engine = "none" if skip_vision else prep.ocr_engine
+        ocr_engine = (
+            "none" if (skip_vision or not prep.enable_vision_descriptions) else prep.ocr_engine
+        )
         if ocr_engine in {"azure_vision", "hybrid"} and self.config.llm.provider == "mock":
             # Never pretend mock chat produces vision captions
             ocr_engine = "none"
+
+        if (
+            ocr_engine == "hybrid"
+            and prep.routing_decider != "heuristic"
+            and self.decision_model is None
+        ):
+            self.decision_model, self.decision_model_version = create_decision_model(self.config)
 
         ocr_backend = (
             create_ocr_backend(self.config) if ocr_engine in {"hybrid", "paddleocr"} else None

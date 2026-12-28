@@ -19,6 +19,7 @@ azure_openai:
   api_version_default: "2025-04-01-preview"
   max_retries: 4
   timeout_seconds: 60
+  temperature: null                 # Omit for fixed-temp models (gpt-6-luna, o1/o3); set e.g. 0.0 for gpt-4o
 
 preprocessing:
   ocr_engine: "azure_vision"        # "hybrid" | "azure_vision" | "paddleocr" | "none"
