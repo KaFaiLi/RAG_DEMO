@@ -1,4 +1,18 @@
 {
+  "git-hygiene-guard": {
+    "PreToolUse": [
+      {
+        "matcher": "run_command",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python scripts/git_hygiene_guard.py",
+            "timeout": 5
+          }
+        ]
+      }
+    ]
+  },
   "pr-session-tracker": {
     "PostToolUse": [
       {
@@ -8,6 +22,20 @@
             "type": "command",
             "command": "python scripts/record_pr_session.py",
             "timeout": 10
+          }
+        ]
+      }
+    ]
+  },
+  "python-edit-lint": {
+    "PostToolUse": [
+      {
+        "matcher": "edit_file|write_file",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python scripts/python_edit_lint.py",
+            "timeout": 8
           }
         ]
       }

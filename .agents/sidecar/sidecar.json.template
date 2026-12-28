@@ -1,0 +1,98 @@
+{
+  "display_name": "RAG_DEMO Agentic Dev Loop Trigger",
+  "description": "Event-driven GitHub PR, CI & Issue webhook router (via gh webhook forward): per-PR reviewer sessions, review feedback routing, CI-failure auto-heal, issue-to-PR dispatch, and deterministic post-merge worktree reaper.",
+  "command": "__PYTHON_EXE__",
+  "args": [
+    "__LISTENER_PATH__",
+    "--repo",
+    "${repo}",
+    "--reviewer-mode",
+    "${reviewer_mode}",
+    "--conversation-id",
+    "${reviewer_conversation_id}",
+    "--project-id",
+    "${project_id}",
+    "--issue-label",
+    "${issue_label}",
+    "--workspace",
+    "__WORKSPACE_PATH__",
+    "--actions",
+    "${trigger_actions}"
+  ],
+  "env": {
+    "PYTHONUTF8": "1"
+  },
+  "restart_policy": "always",
+  "arguments": [
+    {
+      "key": "repo",
+      "description": "GitHub owner/repo to subscribe to PR, CI, and issue webhooks on",
+      "string_arg": {
+        "default_value": "KaFaiLi/RAG_DEMO",
+        "placeholder": "KaFaiLi/RAG_DEMO"
+      }
+    },
+    {
+      "key": "reviewer_mode",
+      "description": "Reviewer session mode: per_pr (fresh thread per PR, reused on synchronize) or pinned",
+      "string_arg": {
+        "default_value": "per_pr",
+        "placeholder": "per_pr"
+      }
+    },
+    {
+      "key": "reviewer_conversation_id",
+      "description": "Optional fallback/pinned Reviewer conversation ID (used only when reviewer_mode=pinned)",
+      "string_arg": {
+        "default_value": "ac4f08df-efbc-4e27-8f08-367a66d8953a",
+        "placeholder": "ac4f08df-efbc-4e27-8f08-367a66d8953a"
+      }
+    },
+    {
+      "key": "project_id",
+      "description": "Antigravity project ID for newly spawned per-PR reviewer and issue-task conversations",
+      "string_arg": {
+        "default_value": "55316d37-0ced-4f28-a0c5-7e527667d7c5",
+        "placeholder": "55316d37-0ced-4f28-a0c5-7e527667d7c5"
+      }
+    },
+    {
+      "key": "issue_label",
+      "description": "GitHub issue label that triggers autonomous issue-to-PR implementation (empty disables)",
+      "string_arg": {
+        "default_value": "agent-ready",
+        "placeholder": "agent-ready"
+      }
+    },
+    {
+      "key": "trigger_actions",
+      "description": "Comma-separated pull_request actions routed to the Reviewer conversation",
+      "string_arg": {
+        "default_value": "opened,reopened,ready_for_review,synchronize",
+        "placeholder": "opened,reopened,ready_for_review,synchronize"
+      }
+    }
+  ],
+  "agent_permissions": {
+    "workspace_uris": [
+      "file:///p:/Alan/Github/RAG_DEMO"
+    ],
+    "access_grants": [
+      "command(gh pr list)",
+      "command(gh pr view)",
+      "command(gh pr diff)",
+      "command(gh pr review)",
+      "command(gh pr merge)",
+      "command(gh run view)",
+      "command(git fetch)",
+      "command(git diff)",
+      "command(git status)",
+      "command(git log)",
+      "command(git merge-tree)",
+      "command(git worktree)",
+      "command(uv sync)",
+      "command(uv run)",
+      "read_url(github.com)"
+    ]
+  }
+}
