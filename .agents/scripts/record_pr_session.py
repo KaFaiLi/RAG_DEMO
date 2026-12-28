@@ -2,7 +2,9 @@
 
 Reads the PostToolUse JSON payload from stdin, records branch -> conversationId
 and recent PR comment/review actor timestamps in the rag-demo-pr-trigger sidecar
-data directory, and always emits ``{}`` on stdout per the protojson hook contract.
+data directory (using an exclusive advisory file lock), prunes entries on
+``git worktree remove``, and always emits ``{}`` on stdout per the protojson
+hook contract.
 """
 
 from __future__ import annotations
@@ -15,6 +17,13 @@ import sys
 import time
 from pathlib import Path
 from typing import Any
+
+# Allow direct script invocation (`python scripts/record_pr_session.py`) as well as package import
+_SCRIPT_DIR = Path(__file__).resolve().parent
+if str(_SCRIPT_DIR) not in sys.path:
+    sys.path.insert(0, str(_SCRIPT_DIR))
+
+from _state_lock import locked_json_update  # noqa: E402
 
 _TRIGGER_SUBSTRINGS = ("gh pr", "git push", "git worktree", "git checkout", "git switch")
 _IGNORED_BRANCHES = {"", "main", "master", "head"}
@@ -33,6 +42,10 @@ _CD_DIR_RE = re.compile(
 )
 _PR_ACTION_RE = re.compile(r"gh\s+pr\s+(comment|review)\s+(\d+)\b", re.IGNORECASE)
 _PR_CREATE_RE = re.compile(r"gh\s+pr\s+create\b", re.IGNORECASE)
+_WT_REMOVE_RE = re.compile(
+    r"git\s+(?:-C\s+\S+\s+)?worktree\s+remove\s+(?:--force\s+|-f\s+)?['\"]?([^'\"\r\n;|\s]+)['\"]?",
+    re.IGNORECASE,
+)
 
 
 def _state_file_path() -> Path:
@@ -50,24 +63,6 @@ def _state_file_path() -> Path:
     )
 
 
-def _load_state(path: Path) -> dict[str, Any]:
-    if path.exists():
-        try:
-            raw = json.loads(path.read_text(encoding="utf-8"))
-            if isinstance(raw, dict):
-                return raw
-        except Exception:
-            pass
-    return {"branches": {}, "prs": {}, "recent_actor_actions": []}
-
-
-def _save_state(path: Path, state: dict[str, Any]) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_suffix(f".tmp.{os.getpid()}")
-    tmp.write_text(json.dumps(state, indent=2), encoding="utf-8")
-    tmp.replace(path)
-
-
 def _git_branch_in_dir(directory: Path) -> str:
     if not directory.exists():
         return ""
@@ -76,6 +71,8 @@ def _git_branch_in_dir(directory: Path) -> str:
             ["git", "-C", str(directory), "rev-parse", "--abbrev-ref", "HEAD"],
             stderr=subprocess.DEVNULL,
             text=True,
+            encoding="utf-8",
+            errors="replace",
             timeout=3,
         ).strip()
         return "" if out.lower() in _IGNORED_BRANCHES else out
@@ -122,6 +119,8 @@ def _lookup_open_pr_number(branch: str, repo_dir: str) -> int | None:
             cwd=repo_dir or None,
             stderr=subprocess.DEVNULL,
             text=True,
+            encoding="utf-8",
+            errors="replace",
             timeout=5,
         )
         items = json.loads(out)
@@ -132,6 +131,13 @@ def _lookup_open_pr_number(branch: str, repo_dir: str) -> int | None:
     except Exception:
         pass
     return None
+
+
+def _norm_path_key(raw: str, base_cwd: str) -> str:
+    p = Path(raw)
+    if not p.is_absolute() and base_cwd:
+        p = Path(base_cwd) / p
+    return str(p.resolve()).lower()
 
 
 def process_hook_payload(payload: dict[str, Any], state_path: Path | None = None) -> bool:
@@ -157,62 +163,100 @@ def process_hook_payload(payload: dict[str, Any], state_path: Path | None = None
         return False
 
     path = state_path or _state_file_path()
+    base_cwd = str(payload.get("cwd") or "")
     now = time.time()
-    updated = False
-    state = _load_state(path)
-    branches = state.setdefault("branches", {})
-    prs = state.setdefault("prs", {})
-    recent_actions: list[dict[str, Any]] = state.setdefault("recent_actor_actions", [])
 
-    # Record gh pr comment / gh pr review actor so same-account replies don't self-loop
-    for action_match in _PR_ACTION_RE.finditer(cmd_line):
-        kind = action_match.group(1).lower()
-        pr_num = int(action_match.group(2))
-        recent_actions.append(
-            {
-                "pr": pr_num,
-                "kind": kind,
-                "conversation_id": conversation_id,
-                "ts": now,
-            }
-        )
-        updated = True
+    # Pre-compute external lookups outside the lock so lock hold time stays sub-millisecond
+    pr_actions = [(m.group(1).lower(), int(m.group(2))) for m in _PR_ACTION_RE.finditer(cmd_line)]
+    removed_wts = [_norm_path_key(m.group(1), base_cwd) for m in _WT_REMOVE_RE.finditer(cmd_line)]
 
-    # Record branch -> author conversationId on branch creation, push, or PR creation
     is_author_branch_op = any(
         k in cmd_lower
         for k in ("git worktree add", "git checkout", "git switch", "git push", "gh pr create")
     )
+    detected_branch = ""
+    resolved_dir = ""
+    pr_num_opt: int | None = None
     if is_author_branch_op:
-        base_cwd = str(payload.get("cwd") or "")
-        branch, resolved_dir = _detect_branch_and_dir(cmd_line, base_cwd)
-        if branch:
-            branches[branch] = {
+        detected_branch, resolved_dir = _detect_branch_and_dir(cmd_line, base_cwd)
+        if detected_branch and _PR_CREATE_RE.search(cmd_line):
+            pr_num_opt = _lookup_open_pr_number(detected_branch, resolved_dir)
+
+    did_update = False
+
+    def _mutate(state: dict[str, Any]) -> bool:
+        nonlocal did_update
+        branches: dict[str, Any] = state.setdefault("branches", {})
+        prs: dict[str, Any] = state.setdefault("prs", {})
+        recent_actions: list[dict[str, Any]] = state.setdefault("recent_actor_actions", [])
+        updated = False
+
+        for kind, pr_num in pr_actions:
+            recent_actions.append(
+                {
+                    "pr": pr_num,
+                    "kind": kind,
+                    "conversation_id": conversation_id,
+                    "ts": now,
+                }
+            )
+            updated = True
+
+        for removed_key in removed_wts:
+            for br_name in list(branches.keys()):
+                entry = branches.get(br_name)
+                if (
+                    isinstance(entry, dict)
+                    and entry.get("worktree_dir")
+                    and _norm_path_key(str(entry["worktree_dir"]), base_cwd) == removed_key
+                ):
+                    branches.pop(br_name, None)
+                    updated = True
+            for pr_key in list(prs.keys()):
+                entry = prs.get(pr_key)
+                if (
+                    isinstance(entry, dict)
+                    and entry.get("worktree_dir")
+                    and _norm_path_key(str(entry["worktree_dir"]), base_cwd) == removed_key
+                ):
+                    prs.pop(pr_key, None)
+                    updated = True
+
+        if detected_branch:
+            branches[detected_branch] = {
                 "conversation_id": conversation_id,
                 "worktree_dir": resolved_dir,
                 "updated_at": now,
             }
             updated = True
-            if _PR_CREATE_RE.search(cmd_line):
-                pr_num_opt = _lookup_open_pr_number(branch, resolved_dir)
-                if pr_num_opt is not None:
-                    prs[str(pr_num_opt)] = {
-                        "conversation_id": conversation_id,
-                        "branch": branch,
-                        "worktree_dir": resolved_dir,
-                        "updated_at": now,
-                    }
+            if pr_num_opt is not None:
+                existing_pr = prs.get(str(pr_num_opt))
+                reviewer_id = (
+                    str(existing_pr.get("reviewer_conversation_id") or "")
+                    if isinstance(existing_pr, dict)
+                    else ""
+                )
+                pr_record: dict[str, Any] = {
+                    "conversation_id": conversation_id,
+                    "branch": detected_branch,
+                    "worktree_dir": resolved_dir,
+                    "updated_at": now,
+                }
+                if reviewer_id:
+                    pr_record["reviewer_conversation_id"] = reviewer_id
+                prs[str(pr_num_opt)] = pr_record
 
-    if updated:
-        # Prune actor actions older than 10 minutes and cap list size
-        state["recent_actor_actions"] = [
-            entry
-            for entry in recent_actions
-            if isinstance(entry, dict) and (now - float(entry.get("ts", 0.0))) < 600.0
-        ][-100:]
-        _save_state(path, state)
+        if updated:
+            state["recent_actor_actions"] = [
+                entry
+                for entry in recent_actions
+                if isinstance(entry, dict) and (now - float(entry.get("ts", 0.0))) < 600.0
+            ][-100:]
+            did_update = True
+        return updated
 
-    return updated
+    locked_json_update(path, _mutate)
+    return did_update
 
 
 def main() -> int:

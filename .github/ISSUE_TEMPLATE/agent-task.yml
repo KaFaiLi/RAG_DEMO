@@ -1,0 +1,47 @@
+name: Agent Task
+description: Structured task specification for autonomous agent implementation (add label `agent-ready` to dispatch).
+title: "[Agent Task]: "
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: scope
+    attributes:
+      label: Goal & Scope
+      description: Clearly state what should be built, fixed, or refactored.
+      placeholder: Describe the desired behavior and any non-goals...
+    validations:
+      required: true
+  - type: checkboxes
+    id: subsystems
+    attributes:
+      label: Affected Subsystems
+      options:
+        - label: Preprocessing / PDF / Office / OCR (`src/preprocessing/`)
+        - label: Chunking (`src/chunking/`)
+        - label: Embeddings & Cache (`src/embedding/`, `src/cache.py`)
+        - label: Indexing / Qdrant / BM25 / ParentStore (`src/indexing/`)
+        - label: GraphRAG (`src/graph/`, `src/retrieval/graph_search.py`)
+        - label: Retrieval & Reranker (`src/retrieval/`)
+        - label: LangChain v1 Agent & Tools (`src/agent/`)
+        - label: Evaluation / CI / Dev Infrastructure (`src/evaluation/`, `scripts/`, `.agents/`, `.github/`)
+  - type: textarea
+    id: acceptance
+    attributes:
+      label: Acceptance Criteria
+      description: Concrete, verifiable requirements and edge cases.
+      placeholder: |
+        - [ ] Requirement 1
+        - [ ] Offline unit tests added in `tests/`
+    validations:
+      required: true
+  - type: textarea
+    id: verification
+    attributes:
+      label: Verification Requirements
+      description: Commands or live checks required before opening the PR.
+      value: |
+        - `uv run pre-commit run --all-files`
+        - `uv run pytest`
+        - `uv run python scripts/ci_eval_gate.py --check`
+    validations:
+      required: false
