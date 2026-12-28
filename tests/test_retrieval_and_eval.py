@@ -7,7 +7,9 @@ from pathlib import Path
 
 import pytest
 from src.agent.rag_agent import safe_calculate
+from src.cache import EmbeddingCache
 from src.config import RerankerConfig, VectorStoreConfig, load_config
+from src.embedding.embedder import CachedBatchEmbedder
 from src.evaluation.metrics import (
     compute_eval_report,
     hit_rate_at_k,
@@ -20,7 +22,7 @@ from src.indexing.parent_store import ParentStore
 from src.indexing.vector_store import QdrantHybridStore
 from src.llm_factory import DeterministicMockEmbeddings
 from src.pipeline import EnterpriseRAGPipeline
-from src.retrieval.hybrid_search import reciprocal_rank_fusion
+from src.retrieval.hybrid_search import HybridSearcher, reciprocal_rank_fusion
 from src.retrieval.reranker import RerankerPipeline
 from src.schemas import (
     ChildChunk,
@@ -297,5 +299,185 @@ def test_end_to_end_mock_pipeline_and_langchain_retriever(tmp_path: Path) -> Non
         assert len(rr_hits) >= 1
         assert rr_hits[0].source == "reranked"
         assert rr_trace.rerank_top10[0] == "msft_q4"
+        assert summary["embedding_mode"] == "async"
+
+        # Sync mode also runs cleanly and hits the v2 embedding cache
+        sync_summary = pipe.ingest(
+            raw_dir=raw, reset=False, skip_vision=True, embedding_mode="sync"
+        )
+        assert sync_summary["embedding_mode"] == "sync"
+        assert sync_summary["embedding_stats"]["cache_misses"] == 0
+
+        # azure_batch with mock provider fails clearly
+        with pytest.raises(ValueError, match=r"requires embedding\.provider='azure'"):
+            pipe.ingest(raw_dir=raw, reset=False, skip_vision=True, embedding_mode="azure_batch")
     finally:
         pipe.close()
+
+
+class _SpyEmbeddings(DeterministicMockEmbeddings):
+    def __init__(self, dimensions: int = 64) -> None:
+        super().__init__(dimensions=dimensions)
+        self.doc_batch_calls: list[list[str]] = []
+        self.async_doc_batch_calls: list[list[str]] = []
+        self.query_calls: list[str] = []
+        self.async_query_calls: list[str] = []
+
+    def embed_documents(self, texts: list[str]) -> list[list[float]]:
+        self.doc_batch_calls.append(list(texts))
+        return super().embed_documents(texts)
+
+    async def aembed_documents(self, texts: list[str]) -> list[list[float]]:
+        self.async_doc_batch_calls.append(list(texts))
+        return super().embed_documents(texts)
+
+    def embed_query(self, text: str) -> list[float]:
+        self.query_calls.append(text)
+        return super().embed_query(text)
+
+    async def aembed_query(self, text: str) -> list[float]:
+        self.async_query_calls.append(text)
+        return super().embed_query(text)
+
+
+@pytest.mark.asyncio
+async def test_search_multi_and_asearch_multi_batch_all_subqueries_into_one_call(
+    tmp_path: Path,
+) -> None:
+    spy = _SpyEmbeddings(dimensions=64)
+    cache = EmbeddingCache(tmp_path / "spy_emb.db")
+    embedder = CachedBatchEmbedder(
+        embeddings=spy,
+        cache=cache,
+        model_version="spy-64d",
+        expected_dims=64,
+    )
+    texts = [
+        "Microsoft Azure cloud revenue reached $59.3 billion in FY26 Q4.",
+        "Apple Services gross margin expanded in Q4 FY25.",
+    ]
+    bm25 = BM25SparseEncoder().fit(texts)
+    cfg = VectorStoreConfig(collection_name="multi_q", storage_path=str(tmp_path / "qdrant"))
+    store = QdrantHybridStore(
+        cfg, vector_dim=64, bm25_encoder=bm25, storage_path=tmp_path / "qdrant"
+    )
+    try:
+        vecs, _ = embedder.embed_texts(texts)
+        chunks = [
+            ChildChunk(
+                child_id="c1",
+                parent_id="p1",
+                doc_id="msft",
+                text=texts[0],
+                dense_vector=vecs[0],
+                metadata=DocumentMetadata(doc_id="msft", title="MSFT", source_path="msft.md"),
+            ),
+            ChildChunk(
+                child_id="c2",
+                parent_id="p2",
+                doc_id="aapl",
+                text=texts[1],
+                dense_vector=vecs[1],
+                metadata=DocumentMetadata(doc_id="aapl", title="AAPL", source_path="aapl.md"),
+            ),
+        ]
+        store.upsert_chunks(chunks)
+        spy.doc_batch_calls.clear()
+        spy.async_doc_batch_calls.clear()
+
+        searcher = HybridSearcher(vector_store=store, embedder=embedder)
+
+        # Sync search_multi with 3 sub-queries + HyDE batches into 1 embed_documents call
+        hits_sync, tr_sync = searcher.search_multi(
+            queries=["Microsoft revenue", "Azure cloud growth", "FY26 Q4 results"],
+            hyde_document="Hypothetical Microsoft FY26 Q4 cloud revenue passage.",
+            mode="hybrid",
+        )
+        assert len(hits_sync) >= 1
+        assert len(tr_sync.sub_queries) == 3
+        assert len(spy.doc_batch_calls) == 1
+        assert len(spy.doc_batch_calls[0]) == 3
+        assert len(spy.query_calls) == 0
+
+        # Async asearch_multi with fresh queries batches into 1 aembed_documents call
+        hits_async, tr_async = await searcher.asearch_multi(
+            queries=["Apple services", "Apple margin", "Q4 FY25 services"],
+            hyde_document="Hypothetical Apple FY25 services passage.",
+            mode="hybrid",
+        )
+        assert len(hits_async) >= 1
+        assert len(tr_async.sub_queries) == 3
+        assert len(spy.async_doc_batch_calls) == 1
+        assert len(spy.async_doc_batch_calls[0]) == 3
+        assert len(spy.async_query_calls) == 0
+    finally:
+        store.close()
+        cache.close()
+
+
+@pytest.mark.asyncio
+async def test_async_pipeline_aingest_aretrieve_and_retriever_ainvoke(tmp_path: Path) -> None:
+    raw = tmp_path / "raw"
+    raw.mkdir()
+    (raw / "msft_q4.md").write_text(
+        "# Microsoft FY26 Q4\n\nMicrosoft Cloud revenue reached $59.3 billion, up 27% YoY.",
+        encoding="utf-8",
+    )
+    (raw / "aapl_q4.md").write_text(
+        "# Apple FY25 Q4\n\nApple Services revenue grew strongly with high gross margin.",
+        encoding="utf-8",
+    )
+
+    cfg = load_config(
+        overrides={
+            "project": {
+                "raw_data_dir": str(raw),
+                "processed_dir": str(tmp_path / "processed"),
+                "images_dir": str(tmp_path / "processed" / "images"),
+                "parent_store_path": str(tmp_path / "parents.db"),
+                "bm25_stats_path": str(tmp_path / "processed" / "bm25.json"),
+                "parsed_docs_path": str(tmp_path / "processed" / "parsed.jsonl"),
+                "dedup_report_path": str(tmp_path / "processed" / "dedup.json"),
+                "embedding_batch_state_path": str(tmp_path / "processed" / "batch_state.json"),
+            },
+            "preprocessing": {
+                "enable_vision_descriptions": False,
+                "qa_sample_path": str(tmp_path / "processed" / "qa.jsonl"),
+                "vision_cache_path": str(tmp_path / "vision.db"),
+            },
+            "embedding": {
+                "provider": "mock",
+                "mode": "async",
+                "cache_path": str(tmp_path / "emb.db"),
+            },
+            "llm": {"provider": "mock"},
+            "reranker": {"provider": "lexical"},
+            "vector_store": {
+                "storage_path": str(tmp_path / "qdrant"),
+                "collection_name": "e2e_async",
+            },
+        }
+    )
+
+    pipe = EnterpriseRAGPipeline(cfg)
+    try:
+        summary = await pipe.aingest(raw_dir=raw, reset=True, skip_vision=True)
+        assert summary["parsed_documents"] == 2
+        assert summary["embedding_mode"] == "async"
+
+        hits, trace = await pipe.aretrieve(
+            "Microsoft Cloud revenue 59.3 billion",
+            mode="hybrid_rerank",
+            top_k=2,
+        )
+        assert len(hits) >= 1
+        assert hits[0].doc_id == "msft_q4"
+        assert hits[0].source == "reranked"
+        assert trace.rerank_top10[0] == "msft_q4"
+
+        retriever = pipe.as_langchain_retriever(top_k=2)
+        docs = await retriever.ainvoke("Microsoft Cloud revenue 59.3 billion")
+        assert len(docs) >= 1
+        assert docs[0].metadata["doc_id"] == "msft_q4"
+    finally:
+        await pipe.aclose()

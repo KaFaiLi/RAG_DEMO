@@ -14,7 +14,7 @@ flowchart LR
     B --> C["ImageAnalyzer<br/>Azure Vision / PaddleOCR<br/>+ SQLite VisionCache"]
     C --> D["Metadata Enrichment<br/>QA 5% Sampler<br/>MinHash+LSH Dedup"]
     D --> E["LangChain Parent-Child<br/>Semantic Chunker<br/>1024 / 256 tok (15% overlap)"]
-    E --> F["CachedBatchEmbedder<br/>AzureOpenAIEmbeddings<br/>+ SQLite EmbeddingCache"]
+    E --> F["CachedBatchEmbedder / AzureBatchEmbedder<br/>Async & v1 Batch API (/v1/embeddings)<br/>+ SQLite v2 float32 BLOB Cache"]
     E --> G["BM25SparseEncoder<br/>EN Financial + CJK Bigrams"]
     F --> H["Qdrant Hybrid Index<br/>Dense HNSW + Sparse BM25<br/>Pre-Filter & Grouping"]
     G --> H
@@ -38,10 +38,11 @@ flowchart LR
   - **Outlook `.msg` & `.eml`**: Real OLE2 compound binary parsing via `extract-msg` (with resilient fallback decoding for malformed legacy RFC 2047 headers such as `gb2312` and hardened `htmlBody`/`rtfBody` `RTFDE` decoding), HTML-to-Markdown/RTF fallback, inline CID image extraction, and **recursive parsing of nested file attachments** linked by `parent_email_doc_id`.
   - **Standalone Images (`.png`/`.jpg`/`.webp`/`.tiff`)**: Upscaling/contrast/sharpen preprocessing, thin-line grid table detection (NumPy), Vision-LLM transcription via `AzureChatOpenAI` (cached in SQLite), and optional `paddleocr` extra.
 - **Idempotent Dual Indexing & Retrieval**:
-  - SQLite `EmbeddingCache` keyed by `sha256(normalized_text):model_version`.
+  - SQLite v2 `EmbeddingCache` storing compact `float32` BLOB vectors (`PRAGMA user_version = 2`), role-namespaced keys (`{role}:{sha256(normalized_text)}:{model_version}`), dimension validation, NaN/Inf guards, `prune_model()`, `evict_lru()`, and `stats()`.
+  - Native async real-time embedding (`embedding.mode: "async"`, default) with `asyncio.Semaphore`, token-budget batching (`max_tokens_per_batch`), single transient-only retry layer with shared HTTP 429 cooldown gate, bisect-on-400 poison-item isolation, plus offline **Azure OpenAI v1 Batch API** (`embedding.mode: "azure_batch"`, strictly `/v1/embeddings`, 24h window, resumable via `--resume-batch`) and optional LLM contextual chunk enrichment.
   - SQLite `VisionDescriptionCache` keyed by `sha256(image_bytes):model_version`.
   - Qdrant dual index (Dense HNSW + Sparse BM25 with English financial tokens & CJK bigrams), deterministic UUID5 upsert with stale-doc cleanup, dimension-mismatch safety guard, metadata pre-filtering before ANN search, and per-document chunk grouping.
-  - Reciprocal Rank Fusion (`k=60`), pluggable two-stage reranker (`azure_llm` | `cross_encoder` | `lexical` | `none`), and `ParentChunk` hydration from SQLite.
+  - Batched multi-query / HyDE dense embedding (`search_multi` / `asearch_multi`), Reciprocal Rank Fusion (`k=60`), pluggable two-stage reranker (`azure_llm` | `cross_encoder` | `lexical` | `none`), async `aretrieve()` / `BaseRetriever.ainvoke()`, and `ParentChunk` hydration from SQLite.
 - **Agentic Financial Analyst (`src/agent/rag_agent.py`)**:
   - Built with LangChain v1 `create_agent` and 5 tools:
     1. `search_financial_documents` (hybrid RRF + rerank + pre-filters + inline citations)
@@ -108,7 +109,10 @@ RAG_DEMO/
 │   ├── chunking/
 │   │   ├── parent_child.py         # Structure- & table-aware Parent-Child chunker + tiktoken
 │   │   └── table_splitter.py       # Row-wise Markdown table splitter w/ repeated headers
-│   ├── embedding/embedder.py       # Cached multi-threaded batch embedder w/ retry
+│   ├── embedding/
+│   │   ├── embedder.py             # Async & sync CachedBatchEmbedder (token-budget batching, 429 gate, bisect-on-400)
+│   │   ├── azure_batch.py          # Offline Azure OpenAI v1 Batch API embedder (/v1/embeddings, resumable)
+│   │   └── contextual.py           # Optional async LLM contextual chunk enricher (cached)
 │   ├── indexing/
 │   │   ├── bm25.py                 # Persisted BM25 encoder (EN financial + CJK bigrams)
 │   │   ├── parent_store.py         # SQLite KV store for ParentChunks & doc/image catalog
@@ -159,6 +163,7 @@ Required variables for default `provider="azure"`:
 - `AZURE_OPENAI_VISION_DEPLOYMENT` (e.g., `gpt-4o`)
 - `AZURE_OPENAI_DECISIONS_DEPLOYMENT` (optional, e.g., `gpt-6-luna`, used when `preprocessing.ocr_engine: "hybrid"`)
 - `AZURE_OPENAI_EMBEDDING_DEPLOYMENT` (e.g., `text-embedding-3-large`)
+- `AZURE_OPENAI_EMBEDDING_BATCH_DEPLOYMENT` (optional dedicated Global Batch deployment for `embedding.mode: "azure_batch"`; falls back to `AZURE_OPENAI_EMBEDDING_DEPLOYMENT`)
 
 > Note: When Azure credentials are missing, `provider="azure"` fails loudly with an explicit `AzureConfigError` instead of silently falling back to fake vectors.
 
@@ -170,7 +175,13 @@ uv run python scripts/download_corpus.py
 
 ### 4. Run Ingestion (Azure OpenAI + Vision for PPTX Slides & Charts)
 ```bash
+# Default async real-time embedding mode (configured via config/config.yaml embedding.mode)
 uv run python scripts/run_ingest.py --reset
+
+# Offline Azure OpenAI v1 Batch API mode (strictly /v1/embeddings, 50% cost discount)
+uv run python scripts/run_ingest.py --reset --embedding-mode azure_batch
+# Resume a timed-out Batch job without re-uploading inputs:
+uv run python scripts/run_ingest.py --embedding-mode azure_batch --resume-batch <batch_id>
 ```
 Add `--skip-vision` if you want to skip Vision LLM transcription during a fast text/table test.
 
