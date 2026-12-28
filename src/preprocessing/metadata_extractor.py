@@ -42,6 +42,9 @@ _MONTHS = {
 
 _DOC_TYPE_RULES: list[tuple[tuple[str, ...], str]] = [
     (("10k", "10-k", "form 10-k"), "10k_financials"),
+    (("hkma_spm", "supervisory_policy_manual"), "hkma_spm_module"),
+    (("hkma_circular",), "hkma_circular"),
+    (("hkma_msb",), "central_bank_statistics"),
     (("financial_stability", "financial stability"), "financial_stability_report"),
     (("supervision_and_regulation", "supervision and regulation"), "supervision_regulation_report"),
     (("dfast", "stress_test", "stress test"), "stress_test_report"),
@@ -85,6 +88,13 @@ _COMPANY_RULES: list[tuple[tuple[str, ...], str]] = [
     (("federalreserve", "fed_"), "Federal Reserve"),
     (("fdic",), "FDIC"),
     (("boe_", "bank of england", "pra"), "Bank of England PRA"),
+    (("eba_", "european banking"), "European Banking Authority"),
+    (("fca_", "financial conduct"), "UK FCA"),
+    (("hkma_", "hong kong monetary"), "HKMA"),
+    (("fsoc_",), "U.S. Treasury FSOC"),
+    (("sec_afr", "sec_"), "U.S. SEC"),
+    (("uk_insolvency", "insolvency_service"), "UK Insolvency Service"),
+    (("dbt_",), "UK Dept for Business & Trade"),
     (("ofsi",), "HM Treasury OFSI"),
     (("hmt_", "hm treasury"), "HM Treasury"),
     (("bis_", "basel committee"), "BIS Basel Committee"),

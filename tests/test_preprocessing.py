@@ -203,7 +203,8 @@ def test_parse_eml_recursive_attachment_and_image(tmp_path: Path) -> None:
 def test_parse_real_downloaded_msg_fixture(tmp_path: Path) -> None:
     for rel in (
         "data/raw/msg/msg_forward_with_attachments_and_images.msg",
-        "data/raw/msg/msg_new_outlook_html_inline_image.msg",
+        "data/raw/msg/msg_chinese_un_garbled.msg",
+        "data/raw/msg/msg_smime_signed_pdf_and_diagram.msg",
     ):
         sample = Path(rel)
         if not sample.exists():
@@ -217,6 +218,38 @@ def test_parse_real_downloaded_msg_fixture(tmp_path: Path) -> None:
         assert doc.metadata.file_format == "msg"
         assert doc.metadata.email_subject is not None
         assert len(doc.content) > 50
+
+
+def test_parse_pdf_renders_vector_chart_page(tmp_path: Path) -> None:
+    import pymupdf
+    from src.preprocessing.ocr_parser import parse_pdf_document
+
+    pdf_path = tmp_path / "vector_chart.pdf"
+    doc = pymupdf.open()
+    page = doc.new_page(width=612, height=792)
+    page.insert_text(
+        (72, 72), "Federal Reserve Vector Chart Page with sufficient text over 40 chars."
+    )
+    # Draw 70 vector bars/grid lines simulating a central bank vector chart
+    for i in range(70):
+        x = 60 + (i % 35) * 12
+        y = 140 + (i // 35) * 120
+        page.draw_rect(pymupdf.Rect(x, y, x + 8, y + 60), color=(0, 0, 0), fill=(0.2, 0.4, 0.8))
+    doc.save(pdf_path)
+    doc.close()
+
+    parsed = parse_pdf_document(
+        path=pdf_path,
+        doc_id="vec_chart_test",
+        images_root=tmp_path / "images",
+        render_vector_chart_pages=True,
+        vector_chart_min_drawings=50,
+        max_vector_pages_per_doc=3,
+    )
+    assert parsed.metadata.has_images is True
+    assert len(parsed.images) == 1
+    assert parsed.images[0].source_location == "vector_chart_page_1"
+    assert "[IMAGE_REF:" in parsed.content
 
 
 def test_minhash_deduplicator_drops_near_duplicate() -> None:

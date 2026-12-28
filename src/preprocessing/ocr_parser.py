@@ -40,16 +40,22 @@ def parse_pdf_document(
     min_image_width: int = 120,
     min_image_height: int = 80,
     max_images_per_doc: int = 12,
+    render_vector_chart_pages: bool = True,
+    vector_chart_min_drawings: int = 60,
+    max_vector_pages_per_doc: int = 6,
     source_url: str | None = None,
 ) -> RawDocument:
     """Parse native and scanned PDFs into structured Markdown preserving tables and images.
 
     Strategy per page:
     - Extract tables via ``pdfplumber`` and render them as Markdown tables.
-    - Extract text via PyMuPDF (``fitz``) keeping natural reading layout.
+    - Extract text via PyMuPDF (``pymupdf``) keeping natural reading layout.
     - Extract embedded raster images to ``images_root/<doc_id>/``.
     - If a page has very little selectable text (< 40 chars), render the full page at 180 DPI
       as an ``ImageAsset`` so Vision LLM / OCR can read scanned tables and text.
+    - If ``render_vector_chart_pages`` is enabled and a page contains dense vector graphics
+      (``len(get_drawings()) >= vector_chart_min_drawings``, e.g., central bank vector charts),
+      rasterize up to ``max_vector_pages_per_doc`` chart pages at 150 DPI for Vision LLM.
     """
     doc_images_dir = images_root / doc_id
     images: list[ImageAsset] = []
@@ -57,6 +63,7 @@ def parse_pdf_document(
     page_blocks: list[str] = []
     has_tables = False
     img_idx = 0
+    vector_pages_rendered = 0
 
     pdf = pymupdf.open(str(path))
     try:
@@ -136,6 +143,35 @@ def parse_pdf_document(
                         images.append(asset)
                         img_idx += 1
                         page_img_notes.append(f"[IMAGE_REF:{asset.image_id}]")
+                elif (
+                    render_vector_chart_pages
+                    and not page_img_notes
+                    and vector_pages_rendered < max_vector_pages_per_doc
+                    and len(images) < max_images_per_doc
+                ):
+                    try:
+                        drawing_count = len(fitz_page.get_drawings())
+                    except Exception:
+                        drawing_count = 0
+                    if drawing_count >= vector_chart_min_drawings:
+                        pix = fitz_page.get_pixmap(dpi=150)
+                        asset = save_image_asset(
+                            data=pix.tobytes("png"),
+                            out_dir=doc_images_dir,
+                            parent_doc_id=doc_id,
+                            source_location=f"vector_chart_page_{page_num}",
+                            index=img_idx,
+                            min_width=min_image_width,
+                            min_height=min_image_height,
+                        )
+                        if asset and asset.sha256 not in seen_img_hashes:
+                            seen_img_hashes.add(asset.sha256)
+                            images.append(asset)
+                            img_idx += 1
+                            vector_pages_rendered += 1
+                            page_img_notes.append(f"[IMAGE_REF:{asset.image_id}]")
+                        elif asset:
+                            Path(asset.image_path).unlink(missing_ok=True)
 
                 parts = [f"## Page {page_num}"]
                 if page_text:
