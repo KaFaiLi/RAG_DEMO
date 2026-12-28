@@ -49,6 +49,11 @@ def main() -> int:
         action="store_true",
         help="Recreate Qdrant collection and clear parent/document SQLite tables before indexing",
     )
+    parser.add_argument(
+        "--force-reindex",
+        action="store_true",
+        help="Bypass delta hash skipping and re-chunk/re-index all parsed documents",
+    )
     parser.add_argument("--limit", type=int, default=None, help="Limit number of files to parse")
     parser.add_argument("--log-level", type=str, default="INFO")
     args = parser.parse_args()
@@ -79,7 +84,7 @@ def main() -> int:
         f"[bold cyan]Starting ingestion[/bold cyan] "
         f"(provider={config.embedding.provider}, mode={config.embedding.mode}, "
         f"dims={config.embedding.active_dimensions}, reset={args.reset}, "
-        f"skip_vision={args.skip_vision})"
+        f"force_reindex={args.force_reindex}, skip_vision={args.skip_vision})"
     )
 
     pipeline = EnterpriseRAGPipeline(config, enable_llm_components=True)
@@ -89,6 +94,7 @@ def main() -> int:
             reset=args.reset,
             skip_vision=args.skip_vision,
             limit=args.limit,
+            force_reindex=args.force_reindex,
             embedding_mode=args.embedding_mode,
             resume_batch_id=args.resume_batch,
         )
@@ -102,6 +108,7 @@ def main() -> int:
             f"    uv run python scripts/run_ingest.py --embedding-mode azure_batch "
             f"--resume-batch {primary_batch}"
             + (" --reset" if args.reset else "")
+            + (" --force-reindex" if args.force_reindex else "")
             + (" --skip-vision" if args.skip_vision else "")
             + (f" --raw-dir {args.raw_dir}" if args.raw_dir else "")
         )

@@ -1,11 +1,11 @@
-"""Two-stage reranking (Azure LLM / Cross-Encoder / Lexical) with Parent Chunk hydration."""
+"""Two-stage reranking (Azure LLM / Cross-Encoder / Lexical) with Parent & Neighbor hydration."""
 
 from __future__ import annotations
 
 import logging
 import re
 import time
-from typing import Any
+from typing import Any, Literal
 
 from langchain_core.language_models.chat_models import BaseChatModel
 from langchain_core.prompts import ChatPromptTemplate
@@ -31,7 +31,7 @@ class _RerankBatchResponse(BaseModel):
 
 
 class RerankerPipeline:
-    """Rerank coarse candidates, cap chunks per document, and hydrate ParentChunks."""
+    """Rerank coarse candidates, enforce per-doc caps, and hydrate ParentChunks (+ neighbors)."""
 
     def __init__(
         self,
@@ -53,15 +53,38 @@ class RerankerPipeline:
             self._cross_encoder = CrossEncoder(self.config.model_name)
         return self._cross_encoder
 
+    def _select_rerank_candidates(
+        self, candidates: list[dict[str, Any]]
+    ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+        """Apply ``pre_rerank_max_chunks_per_doc`` diversity cap before slicing ``candidate_limit``."""
+        cap = self.config.pre_rerank_max_chunks_per_doc
+        limit = self.config.candidate_limit
+        shortlist: list[dict[str, Any]] = []
+        overflow: list[dict[str, Any]] = []
+        doc_counts: dict[str, int] = {}
+
+        for cand in candidates:
+            did = str(cand["doc_id"])
+            if len(shortlist) < limit and (cap <= 0 or doc_counts.get(did, 0) < cap):
+                shortlist.append(cand)
+                doc_counts[did] = doc_counts.get(did, 0) + 1
+            else:
+                overflow.append(cand)
+        return shortlist, overflow
+
     def _score_cross_encoder(
         self, query: str, candidates: list[dict[str, Any]]
     ) -> list[tuple[float, dict[str, Any]]]:
+        subset, overflow = self._select_rerank_candidates(candidates)
+        if not subset:
+            return [(float(c["score"]), c) for c in candidates]
         model = self._get_cross_encoder()
-        pairs = [(query, str(c["child_text"])) for c in candidates]
+        pairs = [(query, str(c["child_text"])) for c in subset]
         scores = model.predict(pairs)
-        scored = [(float(s), cand) for s, cand in zip(scores, candidates, strict=True)]
+        scored = [(float(s), cand) for s, cand in zip(scores, subset, strict=True)]
         scored.sort(key=lambda pair: pair[0], reverse=True)
-        return scored
+        tail = [(float(c["score"]) - 100.0, c) for c in overflow]
+        return scored + tail
 
     def _score_azure_llm(
         self, query: str, candidates: list[dict[str, Any]]
@@ -69,7 +92,10 @@ class RerankerPipeline:
         if self.llm is None or self.is_mock_llm:
             return self._score_lexical(query, candidates)
 
-        subset = candidates[: self.config.candidate_limit]
+        subset, overflow = self._select_rerank_candidates(candidates)
+        if not subset:
+            return [(float(c["score"]), c) for c in candidates]
+
         passages_txt = "\n\n".join(
             f"[{i}] {str(c['child_text'])[:900]}" for i, c in enumerate(subset)
         )
@@ -105,9 +131,7 @@ class RerankerPipeline:
             ]
             scored.sort(key=lambda pair: pair[0], reverse=True)
             # Append un-scored tail preserving RRF order below the scored set
-            tail = [
-                (float(c["score"]) - 100.0, c) for c in candidates[self.config.candidate_limit :]
-            ]
+            tail = [(float(c["score"]) - 100.0, c) for c in overflow]
             return scored + tail
         except Exception as exc:
             logger.warning("Azure LLM reranker failed; falling back to RRF order: %s", exc)
@@ -117,10 +141,13 @@ class RerankerPipeline:
         self, query: str, candidates: list[dict[str, Any]]
     ) -> list[tuple[float, dict[str, Any]]]:
         """Fast deterministic lexical+phrase+RRF blend used for offline testing/ablation."""
+        subset, overflow = self._select_rerank_candidates(candidates)
+        if not subset:
+            return [(float(c["score"]), c) for c in candidates]
         q_tokens = set(tokenize_for_bm25(query))
         q_lower = re.sub(r"\s+", " ", query.lower()).strip()
         scored: list[tuple[float, dict[str, Any]]] = []
-        for c in candidates:
+        for c in subset:
             text = str(c["child_text"])
             t_tokens = set(tokenize_for_bm25(text))
             overlap = (len(q_tokens & t_tokens) / max(1, len(q_tokens))) if q_tokens else 0.0
@@ -128,7 +155,8 @@ class RerankerPipeline:
             blended = float(c["score"]) * 10.0 + overlap * 0.8 + exact_bonus
             scored.append((blended, c))
         scored.sort(key=lambda pair: pair[0], reverse=True)
-        return scored
+        tail = [(float(c["score"]) - 100.0, c) for c in overflow]
+        return scored + tail
 
     def rerank_and_hydrate(
         self,
@@ -150,6 +178,7 @@ class RerankerPipeline:
             return [], 0.0
 
         provider = self.config.provider if use_rerank else "none"
+        source_label: Literal["dense", "sparse", "hybrid_rrf", "reranked"]
         if provider == "cross_encoder":
             scored = self._score_cross_encoder(query, candidates)
             source_label = "reranked"
@@ -161,7 +190,13 @@ class RerankerPipeline:
             source_label = "reranked"
         else:
             scored = [(float(c["score"]), c) for c in candidates]
-            source_label = str(candidates[0].get("source", "hybrid_rrf"))
+            raw_source = str(candidates[0].get("source", "hybrid_rrf"))
+            if raw_source == "dense":
+                source_label = "dense"
+            elif raw_source == "sparse":
+                source_label = "sparse"
+            else:
+                source_label = "hybrid_rrf"
 
         # Deduplicate identical parent_ids AND enforce max_chunks_per_doc grouping cap.
         selected: list[tuple[float, dict[str, Any]]] = []
@@ -182,7 +217,7 @@ class RerankerPipeline:
             if len(selected) >= final_k:
                 break
 
-        # Hydrate parent texts from SQLite KV store in one batched query.
+        # Hydrate parent texts (+ optional +/-N neighbor window) from SQLite KV store.
         parent_ids = [str(c["parent_id"]) for _, c in selected if c.get("parent_id")]
         parent_map = self.parent_store.get_parents(parent_ids)
 
@@ -190,7 +225,21 @@ class RerankerPipeline:
         for s, cand in selected:
             pid = str(cand["parent_id"])
             parent_chunk = parent_map.get(pid)
-            parent_text = parent_chunk.text if parent_chunk else str(cand["child_text"])
+            if parent_chunk is not None:
+                if self.config.neighbor_window > 0:
+                    neighbors = self.parent_store.get_neighbor_parents(
+                        parent_chunk.doc_id,
+                        parent_chunk.parent_index,
+                        window=self.config.neighbor_window,
+                    )
+                    parent_text = (
+                        "\n\n".join(n.text for n in neighbors) if neighbors else parent_chunk.text
+                    )
+                else:
+                    parent_text = parent_chunk.text
+            else:
+                parent_text = str(cand["child_text"])
+
             stage_scores = dict(cand.get("stage_scores", {}))
             if source_label == "reranked":
                 stage_scores["rerank_score"] = round(s, 5)
@@ -202,7 +251,7 @@ class RerankerPipeline:
                     child_text=str(cand["child_text"]),
                     parent_text=parent_text,
                     score=round(s, 6),
-                    source="reranked" if source_label == "reranked" else "hybrid_rrf",
+                    source=source_label,
                     metadata=cand["metadata"],
                     stage_scores=stage_scores,
                 )

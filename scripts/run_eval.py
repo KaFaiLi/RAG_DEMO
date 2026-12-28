@@ -77,7 +77,7 @@ def main() -> int:
                     use_query_optimizer=(mode == "hybrid_rerank"),
                     apply_rerank=(mode == "hybrid_rerank"),
                     top_k=max(config.evaluation.recall_ks),
-                    # Disable per-doc cap only when computing deep Recall@50/100 accurately
+                    record_stage_traces=True,
                 )
                 latencies.append((time.perf_counter() - t0) * 1000)
                 ranked_lists.append([h.doc_id for h in hits])

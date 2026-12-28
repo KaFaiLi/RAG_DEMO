@@ -126,22 +126,35 @@ vector_store:
   collection_name: "finance_enterprise_rag"
   url: null                         # Set QDRANT_URL env var for remote Qdrant server
   distance: "cosine"
-  index_type: "hnsw"                # "hnsw" | "ivf_pq" | "diskann" (metadata/config)
   hnsw_m: 16
   hnsw_ef_construction: 200
   hnsw_ef: 64
+  on_disk_vectors: false            # Store dense vectors on disk (mmap) for large remote collections
+  sparse_on_disk: false             # Store sparse BM25 inverted index on disk
+  quantization: "none"              # "none" | "scalar_int8" | "binary" | "product"
+  quantization_always_ram: true     # Keep quantized codes in RAM while full vectors stay on disk
+  quantization_rescore: true        # Exact rescoring over oversampled candidates when quantized
+  quantization_oversampling: 2.0
+  fusion_mode: "rrf"                # "rrf" (weighted Reciprocal Rank Fusion) | "dbsf"
   rrf_k: 60
+  dense_weight: 1.0
+  sparse_weight: 1.0
+  use_native_hybrid: true           # Single-request Qdrant Query API prefetch + fusion
+  use_collection_aliases: false     # Zero-downtime staging collection + atomic alias swap on --reset
   coarse_top_k: 100
   bm25_k1: 1.5
   bm25_b: 0.75
+  bm25_title_boost: 1.5             # Additive BM25F title/company/section term boost
 
 reranker:
   enabled: true
   provider: "azure_llm"             # "azure_llm" | "cross_encoder" | "lexical" | "none"
   model_name: "gpt-4o-mini"         # For cross_encoder: "BAAI/bge-reranker-v2-m3"
-  candidate_limit: 20               # Top candidates scored by LLM reranker (cost/latency)
+  candidate_limit: 20               # Top candidates scored by LLM/cross-encoder reranker (cost/latency)
+  pre_rerank_max_chunks_per_doc: 4  # Diversity cap before slicing candidate_limit
   final_top_k: 5
   max_chunks_per_doc: 2
+  neighbor_window: 0                # When >= 1, expand hydrated ParentChunk with +/-N adjacent parents
 
 query_optimizer:
   enable_rewriting: true

@@ -90,6 +90,7 @@ class ParentChunk(BaseModel):
 
     parent_id: str
     doc_id: str
+    parent_index: int = 0
     text: str
     token_count: int = 0
     metadata: DocumentMetadata

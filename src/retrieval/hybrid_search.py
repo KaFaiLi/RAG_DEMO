@@ -1,4 +1,4 @@
-"""Hybrid Dense + Sparse (BM25) retrieval with Reciprocal Rank Fusion (RRF)."""
+"""Hybrid Dense + Sparse (BM25) retrieval with native Qdrant fusion or parallel weighted RRF."""
 
 from __future__ import annotations
 
@@ -8,7 +8,7 @@ from concurrent.futures import ThreadPoolExecutor
 from typing import Any
 
 from src.embedding.embedder import CachedBatchEmbedder
-from src.indexing.vector_store import QdrantHybridStore
+from src.indexing.protocol import HybridVectorStore
 from src.schemas import RetrievalFilter, SearchTrace
 
 
@@ -16,20 +16,27 @@ def reciprocal_rank_fusion(
     ranked_lists: list[tuple[str, list[dict[str, Any]]]],
     rrf_k: int = 60,
     top_n: int = 100,
+    weights: list[float] | None = None,
 ) -> list[dict[str, Any]]:
-    """Merge ranked hit lists using Reciprocal Rank Fusion.
+    """Merge ranked hit lists using optional weighted Reciprocal Rank Fusion.
 
     .. math::
-        \\text{RRF}(d) = \\sum_{r} \\frac{1}{k + \\text{rank}_r(d)}
+        \\text{RRF}(d) = \\sum_{r} \\frac{w_r}{k + \\text{rank}_r(d)}
     """
+    if weights is not None and len(weights) != len(ranked_lists):
+        raise ValueError(
+            f"weights length ({len(weights)}) must match ranked_lists length ({len(ranked_lists)})"
+        )
+
     scores: dict[str, float] = {}
     items: dict[str, dict[str, Any]] = {}
     stage_scores: dict[str, dict[str, float]] = {}
 
-    for source_name, hits in ranked_lists:
+    for idx, (source_name, hits) in enumerate(ranked_lists):
+        weight = float(weights[idx]) if weights is not None else 1.0
         for rank, hit in enumerate(hits, start=1):
             cid = str(hit["child_id"])
-            rrf_contrib = 1.0 / (rrf_k + rank)
+            rrf_contrib = weight / (rrf_k + rank)
             scores[cid] = scores.get(cid, 0.0) + rrf_contrib
             stage_scores.setdefault(cid, {})[f"{source_name}_score"] = float(hit["score"])
             stage_scores[cid][f"{source_name}_rank"] = float(rank)
@@ -48,19 +55,25 @@ def reciprocal_rank_fusion(
 
 
 class HybridSearcher:
-    """Coarse-stage searcher running Dense + Sparse/BM25 retrieval and RRF fusion."""
+    """Coarse-stage searcher supporting native Qdrant fusion or parallel dense+sparse RRF."""
 
     def __init__(
         self,
-        vector_store: QdrantHybridStore,
+        vector_store: HybridVectorStore,
         embedder: CachedBatchEmbedder,
         rrf_k: int = 60,
         coarse_top_k: int = 100,
+        dense_weight: float = 1.0,
+        sparse_weight: float = 1.0,
+        use_native_hybrid: bool = True,
     ) -> None:
         self.vector_store = vector_store
         self.embedder = embedder
         self.rrf_k = rrf_k
         self.coarse_top_k = coarse_top_k
+        self.dense_weight = dense_weight
+        self.sparse_weight = sparse_weight
+        self.use_native_hybrid = use_native_hybrid
 
     @staticmethod
     def _normalize_mode(mode: str) -> str:
@@ -89,7 +102,19 @@ class HybridSearcher:
             [("dense", dense_hits), ("sparse", sparse_hits)],
             rrf_k=self.rrf_k,
             top_n=self.coarse_top_k,
+            weights=[self.dense_weight, self.sparse_weight],
         )
+
+    @staticmethod
+    def _tag_native_hybrid(hits: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        return [
+            {
+                **h,
+                "source": "hybrid_rrf",
+                "stage_scores": {"native_hybrid_score": float(h["score"])},
+            }
+            for h in hits
+        ]
 
     def search_single(
         self,
@@ -98,16 +123,14 @@ class HybridSearcher:
         filters: RetrievalFilter | None = None,
         mode: str = "hybrid",
         precomputed_dense_vector: list[float] | None = None,
+        record_stage_traces: bool = False,
     ) -> tuple[list[dict[str, Any]], SearchTrace]:
         """Run ``mode in {'dense', 'sparse', 'hybrid', 'hybrid_rerank'}`` and return candidates + trace."""
         t0 = time.perf_counter()
         trace = SearchTrace(raw_query=query)
         effective_mode = self._normalize_mode(mode)
 
-        dense_hits: list[dict[str, Any]] = []
-        sparse_hits: list[dict[str, Any]] = []
-
-        if effective_mode in {"dense", "hybrid"}:
+        if effective_mode == "dense":
             t_d = time.perf_counter()
             q_vec = (
                 precomputed_dense_vector
@@ -119,16 +142,60 @@ class HybridSearcher:
             )
             trace.timings_ms["dense_ms"] = round((time.perf_counter() - t_d) * 1000, 2)
             trace.dense_top10 = [str(h["doc_id"]) for h in dense_hits[:10]]
-
-        if effective_mode in {"sparse", "hybrid"}:
+            candidates = self._merge_single_results("dense", dense_hits, [])
+        elif effective_mode == "sparse":
             t_s = time.perf_counter()
             sparse_hits = self.vector_store.search_sparse(
                 query, top_k=self.coarse_top_k, filters=filters
             )
             trace.timings_ms["sparse_ms"] = round((time.perf_counter() - t_s) * 1000, 2)
             trace.sparse_top10 = [str(h["doc_id"]) for h in sparse_hits[:10]]
+            candidates = self._merge_single_results("sparse", [], sparse_hits)
+        elif self.use_native_hybrid and not record_stage_traces:
+            t_h = time.perf_counter()
+            q_vec = (
+                precomputed_dense_vector
+                if precomputed_dense_vector is not None
+                else self.embedder.embed_query(dense_query_text or query)
+            )
+            hybrid_hits = self.vector_store.search_hybrid(
+                q_vec, query, top_k=self.coarse_top_k, filters=filters
+            )
+            trace.timings_ms["native_hybrid_ms"] = round((time.perf_counter() - t_h) * 1000, 2)
+            candidates = self._tag_native_hybrid(hybrid_hits)
+        else:
+            # Parallel dense + sparse search with weighted client-side RRF (also used for eval traces)
+            def _run_dense() -> tuple[list[dict[str, Any]], float]:
+                t_d = time.perf_counter()
+                q_vec = (
+                    precomputed_dense_vector
+                    if precomputed_dense_vector is not None
+                    else self.embedder.embed_query(dense_query_text or query)
+                )
+                hits = self.vector_store.search_dense(
+                    q_vec, top_k=self.coarse_top_k, filters=filters
+                )
+                return hits, round((time.perf_counter() - t_d) * 1000, 2)
 
-        candidates = self._merge_single_results(effective_mode, dense_hits, sparse_hits)
+            def _run_sparse() -> tuple[list[dict[str, Any]], float]:
+                t_s = time.perf_counter()
+                hits = self.vector_store.search_sparse(
+                    query, top_k=self.coarse_top_k, filters=filters
+                )
+                return hits, round((time.perf_counter() - t_s) * 1000, 2)
+
+            with ThreadPoolExecutor(max_workers=2) as pool:
+                fut_d = pool.submit(_run_dense)
+                fut_s = pool.submit(_run_sparse)
+                dense_hits, dense_ms = fut_d.result()
+                sparse_hits, sparse_ms = fut_s.result()
+
+            trace.timings_ms["dense_ms"] = dense_ms
+            trace.timings_ms["sparse_ms"] = sparse_ms
+            trace.dense_top10 = [str(h["doc_id"]) for h in dense_hits[:10]]
+            trace.sparse_top10 = [str(h["doc_id"]) for h in sparse_hits[:10]]
+            candidates = self._merge_single_results("hybrid", dense_hits, sparse_hits)
+
         trace.rrf_top10 = [str(h["doc_id"]) for h in candidates[:10]]
         trace.timings_ms["coarse_total_ms"] = round((time.perf_counter() - t0) * 1000, 2)
         return candidates, trace
@@ -140,8 +207,9 @@ class HybridSearcher:
         filters: RetrievalFilter | None = None,
         mode: str = "hybrid",
         precomputed_dense_vector: list[float] | None = None,
+        record_stage_traces: bool = False,
     ) -> tuple[list[dict[str, Any]], SearchTrace]:
-        """Async coarse retrieval executing dense embedding/search and sparse BM25 concurrently."""
+        """Async coarse retrieval supporting native Qdrant fusion or concurrent dense+sparse RRF."""
         t0 = time.perf_counter()
         trace = SearchTrace(raw_query=query)
         effective_mode = self._normalize_mode(mode)
@@ -171,10 +239,33 @@ class HybridSearcher:
             )
             return hits, round((time.perf_counter() - t_s) * 1000, 2)
 
-        dense_hits: list[dict[str, Any]] = []
-        sparse_hits: list[dict[str, Any]] = []
-
-        if effective_mode == "hybrid":
+        if effective_mode == "dense":
+            dense_hits, dense_ms = await _run_dense()
+            trace.timings_ms["dense_ms"] = dense_ms
+            trace.dense_top10 = [str(h["doc_id"]) for h in dense_hits[:10]]
+            candidates = self._merge_single_results("dense", dense_hits, [])
+        elif effective_mode == "sparse":
+            sparse_hits, sparse_ms = await _run_sparse()
+            trace.timings_ms["sparse_ms"] = sparse_ms
+            trace.sparse_top10 = [str(h["doc_id"]) for h in sparse_hits[:10]]
+            candidates = self._merge_single_results("sparse", [], sparse_hits)
+        elif self.use_native_hybrid and not record_stage_traces:
+            t_h = time.perf_counter()
+            q_vec = (
+                precomputed_dense_vector
+                if precomputed_dense_vector is not None
+                else await self.embedder.aembed_query(dense_query_text or query)
+            )
+            hybrid_hits = await asyncio.to_thread(
+                self.vector_store.search_hybrid,
+                q_vec,
+                query,
+                self.coarse_top_k,
+                filters,
+            )
+            trace.timings_ms["native_hybrid_ms"] = round((time.perf_counter() - t_h) * 1000, 2)
+            candidates = self._tag_native_hybrid(hybrid_hits)
+        else:
             (dense_hits, dense_ms), (sparse_hits, sparse_ms) = await asyncio.gather(
                 _run_dense(), _run_sparse()
             )
@@ -182,16 +273,8 @@ class HybridSearcher:
             trace.dense_top10 = [str(h["doc_id"]) for h in dense_hits[:10]]
             trace.timings_ms["sparse_ms"] = sparse_ms
             trace.sparse_top10 = [str(h["doc_id"]) for h in sparse_hits[:10]]
-        elif effective_mode == "dense":
-            dense_hits, dense_ms = await _run_dense()
-            trace.timings_ms["dense_ms"] = dense_ms
-            trace.dense_top10 = [str(h["doc_id"]) for h in dense_hits[:10]]
-        else:
-            sparse_hits, sparse_ms = await _run_sparse()
-            trace.timings_ms["sparse_ms"] = sparse_ms
-            trace.sparse_top10 = [str(h["doc_id"]) for h in sparse_hits[:10]]
+            candidates = self._merge_single_results("hybrid", dense_hits, sparse_hits)
 
-        candidates = self._merge_single_results(effective_mode, dense_hits, sparse_hits)
         trace.rrf_top10 = [str(h["doc_id"]) for h in candidates[:10]]
         trace.timings_ms["coarse_total_ms"] = round((time.perf_counter() - t0) * 1000, 2)
         return candidates, trace
@@ -202,6 +285,7 @@ class HybridSearcher:
         hyde_document: str | None = None,
         filters: RetrievalFilter | None = None,
         mode: str = "hybrid",
+        record_stage_traces: bool = False,
     ) -> tuple[list[dict[str, Any]], SearchTrace]:
         """Run hybrid search across expanded sub-queries using a single batched query embedding call."""
         if len(queries) <= 1:
@@ -211,6 +295,7 @@ class HybridSearcher:
                 dense_query_text=hyde_document or primary,
                 filters=filters,
                 mode=mode,
+                record_stage_traces=record_stage_traces,
             )
 
         t0 = time.perf_counter()
@@ -234,6 +319,7 @@ class HybridSearcher:
                     filters,
                     mode,
                     dense_vectors[idx] if dense_vectors is not None else None,
+                    record_stage_traces,
                 )
                 for idx, q in enumerate(queries)
             ]
@@ -257,6 +343,7 @@ class HybridSearcher:
         hyde_document: str | None = None,
         filters: RetrievalFilter | None = None,
         mode: str = "hybrid",
+        record_stage_traces: bool = False,
     ) -> tuple[list[dict[str, Any]], SearchTrace]:
         """Async hybrid search across sub-queries using a single batched async embedding call."""
         if len(queries) <= 1:
@@ -266,6 +353,7 @@ class HybridSearcher:
                 dense_query_text=hyde_document or primary,
                 filters=filters,
                 mode=mode,
+                record_stage_traces=record_stage_traces,
             )
 
         t0 = time.perf_counter()
@@ -287,6 +375,7 @@ class HybridSearcher:
                     precomputed_dense_vector=(
                         dense_vectors[idx] if dense_vectors is not None else None
                     ),
+                    record_stage_traces=record_stage_traces,
                 )
                 for idx, q in enumerate(queries)
             )

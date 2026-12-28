@@ -15,10 +15,10 @@ flowchart LR
     C --> D["Metadata Enrichment<br/>QA 5% Sampler<br/>MinHash+LSH Dedup"]
     D --> E["LangChain Parent-Child<br/>Semantic Chunker<br/>1024 / 256 tok (15% overlap)"]
     E --> F["CachedBatchEmbedder / AzureBatchEmbedder<br/>Async & v1 Batch API (/v1/embeddings)<br/>+ SQLite v2 float32 BLOB Cache"]
-    E --> G["BM25SparseEncoder<br/>EN Financial + CJK Bigrams"]
-    F --> H["Qdrant Hybrid Index<br/>Dense HNSW + Sparse BM25<br/>Pre-Filter & Grouping"]
+    E --> G["BM25SparseEncoder<br/>Stateless Hash + Financial/CJK"]
+    F --> H["Qdrant Hybrid Index<br/>Modifier.IDF + Native RRF/DBSF<br/>Quantization, Grouping & Aliases"]
     G --> H
-    E --> I["ParentStore (SQLite)<br/>+ Doc/Image Catalog"]
+    E --> I["ParentStore (SQLite v2)<br/>FK Cascade, FTS5 & Neighbors"]
 
     Q["User Query"] --> O["QueryOptimizer<br/>Rewrite / HyDE / Multi-Query"]
     O --> H
@@ -37,12 +37,13 @@ flowchart LR
   - **PDF (`.pdf`)**: Unified `pymupdf` layout engine (`src/preprocessing/pdf_layout.py`, configured under `preprocessing.pdf`): page classification (digital / scanned / garbled-encoding / image-hybrid / vector-chart pages), ruled + validated borderless table extraction with prose de-duplication and cross-page continuation, XY-cut multi-column reading order, running header/footer & page-number removal, font-based `### ` headings, in-flow embedded raster images, and per-page fallback resilience.
   - **Outlook `.msg` & `.eml`**: Real OLE2 compound binary parsing via `extract-msg` (with resilient fallback decoding for malformed legacy RFC 2047 headers such as `gb2312` and hardened `htmlBody`/`rtfBody` `RTFDE` decoding), HTML-to-Markdown/RTF fallback, inline CID image extraction, and **recursive parsing of nested file attachments** linked by `parent_email_doc_id`.
   - **Standalone Images (`.png`/`.jpg`/`.webp`/`.tiff`)**: Upscaling/contrast/sharpen preprocessing, thin-line grid table detection (NumPy), Vision-LLM transcription via `AzureChatOpenAI` (cached in SQLite), and optional `paddleocr` extra.
-- **Idempotent Dual Indexing & Retrieval**:
-  - SQLite v2 `EmbeddingCache` storing compact `float32` BLOB vectors (`PRAGMA user_version = 2`), role-namespaced keys (`{role}:{sha256(normalized_text)}:{model_version}`), dimension validation, NaN/Inf guards, `prune_model()`, `evict_lru()`, and `stats()`.
-  - Native async real-time embedding (`embedding.mode: "async"`, default) with `asyncio.Semaphore`, token-budget batching (`max_tokens_per_batch`), single transient-only retry layer with shared HTTP 429 cooldown gate, bisect-on-400 poison-item isolation, plus offline **Azure OpenAI v1 Batch API** (`embedding.mode: "azure_batch"`, strictly `/v1/embeddings`, 24h window, resumable via `--resume-batch`) and optional LLM contextual chunk enrichment.
-  - SQLite `VisionDescriptionCache` keyed by `sha256(image_bytes):model_version`.
-  - Qdrant dual index (Dense HNSW + Sparse BM25 with English financial tokens & CJK bigrams), deterministic UUID5 upsert with stale-doc cleanup, dimension-mismatch safety guard, metadata pre-filtering before ANN search, and per-document chunk grouping.
-  - Batched multi-query / HyDE dense embedding (`search_multi` / `asearch_multi`), Reciprocal Rank Fusion (`k=60`), pluggable two-stage reranker (`azure_llm` | `cross_encoder` | `lexical` | `none`), async `aretrieve()` / `BaseRetriever.ainvoke()`, and `ParentChunk` hydration from SQLite.
+- **Idempotent Dual Indexing, Async/Batch Embedding, Delta Sync & Retrieval**:
+  - SQLite v2 `EmbeddingCache` storing compact `float32` BLOB vectors (`PRAGMA user_version = 2`), role-namespaced keys (`{role}:{sha256(normalized_text)}:{model_version}`), dimension validation, NaN/Inf guards, `prune_model()`, `evict_lru()`, and `stats()`, alongside `VisionDescriptionCache`.
+  - Native async real-time embedding (`embedding.mode: "async"`, default) with `asyncio.Semaphore`, token-budget batching (`max_tokens_per_batch`), transient-only retry with shared HTTP 429 cooldown gate, bisect-on-400 poison-item isolation, plus offline **Azure OpenAI v1 Batch API** (`embedding.mode: "azure_batch"`, strictly `/v1/embeddings`, 24h window, resumable via `--resume-batch`) and optional LLM contextual chunk enrichment.
+  - **Stateless Feature-Hashed BM25 + Qdrant `Modifier.IDF`**: deterministic `uint32` BLAKE2b term hashing eliminates incremental vocab drift and double-IDF squaring; BM25F title/company/section boosting; financial & bilingual CJK tokenizer (dual currency/scale & percentage emission, `Tier 1`/`Basel 3`/`Note 14` compounds, `R&D`/`EV/EBITDA`/`CA-G-5`/`10-K` codes, dependency-free light English stemmer, Traditional→Simplified CJK unigrams + bigrams).
+  - **Qdrant Dual Index (`HybridVectorStore` protocol)**: Dense HNSW + Sparse `Modifier.IDF`, configurable on-disk vectors & quantization (`scalar_int8`/`binary`/`product` with rescore/oversampling), single-request native hybrid prefetch + weighted RRF or DBSF, `query_points_groups` doc-level grouping, case-insensitive + company-alias pre-filtering (`msft`/`Microsoft` → `company_aliases`), streaming batch upsert, and optional zero-downtime staging collection + atomic alias swap (`use_collection_aliases: true`).
+  - **SQLite v2 `ParentStore` & Incremental Delta/Tombstone Sync**: WAL + `foreign_keys=ON` (`ON DELETE CASCADE`), `ON CONFLICT DO UPDATE` catalog upserts, FTS5 prefix document catalog search (`documents_fts`), ordered `parent_index` with optional ±N neighbor-window hydration, automatic skipping of unchanged documents via composite hash signatures (`--force-reindex` to override), and stale/deleted document tombstone pruning across Qdrant, `ParentStore`, and BM25 stats.
+  - Batched multi-query / HyDE dense embedding (`search_multi` / `asearch_multi`), async `aretrieve()` / `BaseRetriever.ainvoke()`, pluggable two-stage reranker (`azure_llm` | `cross_encoder` | `lexical` | `none`) with `pre_rerank_max_chunks_per_doc` diversity capping before `candidate_limit` slicing and `ParentChunk` (+ neighbor) hydration.
 - **Agentic Financial Analyst (`src/agent/rag_agent.py`)**:
   - Built with LangChain v1 `create_agent` and 5 tools:
     1. `search_financial_documents` (hybrid RRF + rerank + pre-filters + inline citations)
@@ -114,13 +115,14 @@ RAG_DEMO/
 │   │   ├── azure_batch.py          # Offline Azure OpenAI v1 Batch API embedder (/v1/embeddings, resumable)
 │   │   └── contextual.py           # Optional async LLM contextual chunk enricher (cached)
 │   ├── indexing/
-│   │   ├── bm25.py                 # Persisted BM25 encoder (EN financial + CJK bigrams)
-│   │   ├── parent_store.py         # SQLite KV store for ParentChunks & doc/image catalog
-│   │   └── vector_store.py         # Qdrant hybrid dense+sparse store, pre-filter, grouping
+│   │   ├── bm25.py                 # Stateless feature-hashed BM25 (Modifier.IDF, financial/CJK tokenizer, BM25F title boost)
+│   │   ├── parent_store.py         # SQLite v2 ParentStore (FK cascade, FTS5 catalog search, ordered neighbor hydration)
+│   │   ├── protocol.py             # HybridVectorStore Protocol contract
+│   │   └── vector_store.py         # Qdrant hybrid store (Modifier.IDF, native RRF/DBSF, quantization, aliases, alias pre-filters)
 │   ├── retrieval/
 │   │   ├── query_optimizer.py      # Rewriting, HyDE, Multi-Query Expansion
-│   │   ├── hybrid_search.py        # Dense + Sparse RRF fusion (k=60)
-│   │   └── reranker.py             # Azure LLM / Cross-Encoder / Lexical + Parent Hydration
+│   │   ├── hybrid_search.py        # Native Qdrant hybrid fusion or parallel dense+sparse weighted RRF
+│   │   └── reranker.py             # Azure LLM / Cross-Encoder / Lexical + pre-rerank doc cap + neighbor hydration
 │   ├── agent/rag_agent.py          # LangChain v1 create_agent + 5 finance tools
 │   └── evaluation/metrics.py       # Recall@K, Hit Rate@K, MRR, NDCG@10, bad-case logger
 ├── scripts/
@@ -183,12 +185,12 @@ uv run python scripts/run_ingest.py --reset --embedding-mode azure_batch
 # Resume a timed-out Batch job without re-uploading inputs:
 uv run python scripts/run_ingest.py --embedding-mode azure_batch --resume-batch <batch_id>
 ```
-Add `--skip-vision` if you want to skip Vision LLM transcription during a fast text/table test.
+Subsequent runs without `--reset` perform incremental delta sync (skipping unchanged documents and pruning deleted files); add `--force-reindex` to bypass delta skipping or `--skip-vision` for fast text/table runs.
 
 ### 5. Query — Direct Hybrid Retrieval or Agentic Analyst
 ```bash
-# Direct hybrid retrieval with pre-filters and parent hydration
-uv run python scripts/run_query.py "Microsoft FY26 Q4 revenue and Microsoft Cloud" --company Microsoft --top-k 5
+# Direct hybrid retrieval with case-insensitive / ticker alias pre-filters and parent hydration
+uv run python scripts/run_query.py "Microsoft FY26 Q4 revenue and Microsoft Cloud" --company MSFT --top-k 5
 
 # Full LangChain v1 agentic analyst (with Excel, Vision, and AST calculator tools)
 uv run python scripts/run_query.py "Compare Microsoft FY24 10-K revenue against FY26 Q4 annualized run-rate and compute growth %" --mode agent

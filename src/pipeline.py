@@ -1,8 +1,9 @@
-"""End-to-end orchestration facade for ingestion, retrieval, LangChain retriever & cleanup."""
+"""End-to-end orchestration facade for async/batch ingestion, delta/tombstone sync & retrieval."""
 
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import json
 import logging
 import time
@@ -64,6 +65,10 @@ _VALID_EMBEDDING_MODES = {"async", "sync", "azure_batch"}
 class _IngestPrepResult:
     raw_docs: list[RawDocument]
     docs_to_chunk: list[RawDocument]
+    docs_to_index: list[RawDocument]
+    doc_signatures: dict[str, str]
+    skipped_unchanged_docs: int
+    stale_doc_ids: list[str]
     qa_records: list[dict[str, Any]]
     dedup_report: DedupReport
     parents: list[ParentChunk]
@@ -88,6 +93,32 @@ def _load_manifest_dates(manifest_path: Path) -> dict[str, str]:
         return mapping
     except Exception:
         return {}
+
+
+def _compute_doc_signature(
+    doc: RawDocument,
+    vision_engine: str,
+    chunk_cfg_sig: str,
+    embed_model_version: str,
+) -> str:
+    """Composite content + pipeline config signature for delta skipping during incremental runs."""
+    base_hash = doc.metadata.doc_hash or hashlib.sha256(doc.content.encode("utf-8")).hexdigest()
+    raw = f"{base_hash}|{vision_engine}|{chunk_cfg_sig}|{embed_model_version}"
+    return hashlib.sha256(raw.encode("utf-8")).hexdigest()
+
+
+def _build_title_boost_text(chunk: ChildChunk) -> str | None:
+    parts = [
+        p
+        for p in (
+            chunk.metadata.title,
+            chunk.metadata.company,
+            chunk.metadata.section,
+            chunk.metadata.sheet_name,
+        )
+        if p
+    ]
+    return " ".join(parts) if parts else None
 
 
 def _hits_to_documents(hits: list[RetrievalResult]) -> list[Document]:
@@ -179,6 +210,9 @@ class EnterpriseRAGPipeline:
             embedder=self.embedder,
             rrf_k=config.vector_store.rrf_k,
             coarse_top_k=config.vector_store.coarse_top_k,
+            dense_weight=config.vector_store.dense_weight,
+            sparse_weight=config.vector_store.sparse_weight,
+            use_native_hybrid=config.vector_store.use_native_hybrid,
         )
         self.reranker = RerankerPipeline(
             config=config.reranker,
@@ -252,7 +286,10 @@ class EnterpriseRAGPipeline:
         raw_dir: Path | None,
         skip_vision: bool,
         limit: int | None,
+        reset: bool,
+        force_reindex: bool,
     ) -> _IngestPrepResult:
+        """Parse, deduplicate, compute delta/tombstone sets, and chunk changed docs (no index writes)."""
         target_dir = raw_dir or self.config.resolve_path(self.config.project.raw_data_dir)
         prep = self.config.preprocessing
 
@@ -332,11 +369,57 @@ class EnterpriseRAGPipeline:
         dedup_report_path.parent.mkdir(parents=True, exist_ok=True)
 
         docs_to_chunk: list[RawDocument] = raw_docs
+        dedup_report = DedupReport(
+            total_input=len(raw_docs),
+            total_kept=len(raw_docs),
+            total_dropped=0,
+            jaccard_threshold=prep.dedup_jaccard_threshold,
+        )
         if prep.dedup_scope == "document":
             docs_to_chunk, dedup_report = deduplicator.deduplicate_documents(raw_docs)
             dedup_report_path.write_text(dedup_report.model_dump_json(indent=2), encoding="utf-8")
 
-        # Stage 2: LangChain Parent-Child semantic chunking
+        # Stage 1c: Delta change detection & stale tombstone identification (deferred until indexing)
+        ctx_sig = (
+            f"|ctx=True|ctx_model={self.config.llm.fast_model_name}"
+            if self.config.embedding.enable_contextual_enrichment
+            else "|ctx=False"
+        )
+        chunk_cfg_sig = (
+            json.dumps(self.config.chunking.model_dump(mode="json"), sort_keys=True)
+            + f"|k1={self.config.vector_store.bm25_k1}"
+            + f"|b={self.config.vector_store.bm25_b}"
+            + f"|tb={self.config.vector_store.bm25_title_boost}"
+            + ctx_sig
+        )
+        doc_signatures = {
+            d.doc_id: _compute_doc_signature(d, ocr_engine, chunk_cfg_sig, self.embed_model_version)
+            for d in docs_to_chunk
+        }
+
+        stale_doc_ids: list[str] = []
+        skipped_unchanged_docs = 0
+
+        if reset:
+            docs_to_index = docs_to_chunk
+        else:
+            stored_hashes = self.parent_store.get_doc_hashes()
+            collection_exists = self.vector_store.collection_exists()
+            if not collection_exists or force_reindex:
+                docs_to_index = docs_to_chunk
+            else:
+                docs_to_index = [
+                    d
+                    for d in docs_to_chunk
+                    if stored_hashes.get(d.doc_id) != doc_signatures[d.doc_id]
+                ]
+                skipped_unchanged_docs = len(docs_to_chunk) - len(docs_to_index)
+
+            if limit is None:
+                current_ids = {d.doc_id for d in docs_to_chunk}
+                stale_doc_ids = sorted(set(stored_hashes.keys()) - current_ids)
+
+        # Stage 2: LangChain Parent-Child semantic chunking (only for changed/new docs)
         chunker = ParentChildChunker(
             parent_token_size=self.config.chunking.parent_token_size,
             parent_max_token_size=self.config.chunking.parent_max_token_size,
@@ -349,7 +432,7 @@ class EnterpriseRAGPipeline:
             table_aware=self.config.chunking.table_aware,
             table_row_overlap=self.config.chunking.table_row_overlap,
         )
-        parents, children = chunker.chunk_documents(docs_to_chunk)
+        parents, children = chunker.chunk_documents(docs_to_index)
 
         if prep.dedup_scope == "chunk":
             children, dedup_report = deduplicator.deduplicate_chunks(children)
@@ -358,6 +441,10 @@ class EnterpriseRAGPipeline:
         return _IngestPrepResult(
             raw_docs=raw_docs,
             docs_to_chunk=docs_to_chunk,
+            docs_to_index=docs_to_index,
+            doc_signatures=doc_signatures,
+            skipped_unchanged_docs=skipped_unchanged_docs,
+            stale_doc_ids=stale_doc_ids,
             qa_records=qa_records,
             dedup_report=dedup_report,
             parents=parents,
@@ -380,37 +467,112 @@ class EnterpriseRAGPipeline:
         for ch, vec in zip(children, dense_vectors, strict=True):
             ch.dense_vector = vec
 
-        child_texts = [c.text for c in children]
-
-        # Stage 4: Fit persisted BM25 sparse encoder & upsert dual index + parent KV store
-        self.bm25 = BM25SparseEncoder(
-            k1=self.config.vector_store.bm25_k1,
-            b=self.config.vector_store.bm25_b,
-        ).fit(child_texts)
-        self.bm25.save(self.bm25_path)
-        self.vector_store.bm25 = self.bm25
-        self.searcher.vector_store = self.vector_store
-
-        for ch in children:
-            ch.sparse_vector = self.bm25.encode_document(ch.text)
-
+        # Stage 4: Compute next BM25 state on an isolated copy so failed Qdrant writes /
+        # rolled-back alias rebuilds never corrupt live self.bm25 or self.vector_store.bm25.
         if reset:
+            next_bm25 = BM25SparseEncoder(
+                k1=self.config.vector_store.bm25_k1,
+                b=self.config.vector_store.bm25_b,
+            )
+        else:
+            next_bm25 = self.bm25.clone()
+            for stale_id in prep_res.stale_doc_ids:
+                next_bm25.remove_doc_stats(stale_id)
+
+        texts_by_doc: dict[str, list[str]] = {d.doc_id: [] for d in prep_res.docs_to_index}
+        for ch in children:
+            texts_by_doc.setdefault(ch.doc_id, []).append(ch.text)
+        for doc_id, doc_texts in texts_by_doc.items():
+            next_bm25.update_doc_stats(doc_id, doc_texts)
+
+        title_boost = self.config.vector_store.bm25_title_boost
+        for ch in children:
+            ch.sparse_vector = next_bm25.encode_document(
+                ch.text,
+                title_boost_text=_build_title_boost_text(ch),
+                title_boost=title_boost,
+            )
+        empty_sparse_chunks = sum(1 for ch in children if not ch.sparse_vector)
+
+        # Stage 5: Upsert Qdrant (optional zero-downtime staging + alias swap) & ParentStore v2
+        indexed_hashes = {
+            d.doc_id: prep_res.doc_signatures[d.doc_id] for d in prep_res.docs_to_index
+        }
+        chunk_counts = {
+            d.doc_id: len(texts_by_doc.get(d.doc_id, [])) for d in prep_res.docs_to_index
+        }
+
+        if reset and self.config.vector_store.use_collection_aliases:
+            staging_name = self.vector_store.begin_staged_collection()
+            try:
+                indexed_count = self.vector_store.upsert_chunks(
+                    children, collection_name_override=staging_name
+                )
+                self.vector_store.promote_staged_collection(staging_name)
+            except Exception:
+                self.vector_store.abort_staged_collection(staging_name)
+                raise
             self.parent_store.clear()
-        self.parent_store.upsert_documents(prep_res.docs_to_chunk)
-        self.parent_store.upsert_parents(prep_res.parents)
-        self.vector_store.ensure_collection(recreate=reset)
-        indexed_count = self.vector_store.upsert_chunks(children)
+            self.parent_store.upsert_documents(
+                prep_res.docs_to_index,
+                doc_hashes=indexed_hashes,
+                chunk_counts=chunk_counts,
+            )
+            self.parent_store.upsert_parents(prep_res.parents)
+        elif reset:
+            self.vector_store.ensure_collection(recreate=True)
+            indexed_count = self.vector_store.upsert_chunks(children)
+            self.parent_store.clear()
+            self.parent_store.upsert_documents(
+                prep_res.docs_to_index,
+                doc_hashes=indexed_hashes,
+                chunk_counts=chunk_counts,
+            )
+            self.parent_store.upsert_parents(prep_res.parents)
+        else:
+            self.vector_store.ensure_collection(recreate=False)
+            if prep_res.stale_doc_ids:
+                self.vector_store.delete_by_doc_ids(prep_res.stale_doc_ids)
+                self.parent_store.delete_documents(prep_res.stale_doc_ids)
+            indexed_count = self.vector_store.upsert_chunks(children) if children else 0
+            empty_reindexed = [
+                d.doc_id for d in prep_res.docs_to_index if not texts_by_doc.get(d.doc_id)
+            ]
+            if empty_reindexed:
+                self.vector_store.delete_by_doc_ids(empty_reindexed)
+            if prep_res.docs_to_index:
+                self.parent_store.upsert_documents(
+                    prep_res.docs_to_index,
+                    doc_hashes=indexed_hashes,
+                    chunk_counts=chunk_counts,
+                )
+                if prep_res.parents:
+                    self.parent_store.upsert_parents(prep_res.parents)
+                if empty_reindexed:
+                    self.parent_store.delete_parents_for_docs(empty_reindexed)
+
+        # Commit live BM25 state and persist atomically only after Qdrant & ParentStore succeed.
+        self.bm25 = next_bm25
+        self.vector_store.bm25 = next_bm25
+        self.searcher.vector_store = self.vector_store
+        if reset or prep_res.docs_to_index or prep_res.stale_doc_ids or not self.bm25_path.exists():
+            self.bm25.save(self.bm25_path)
 
         elapsed_s = round(time.perf_counter() - t0, 2)
         return {
             "elapsed_seconds": elapsed_s,
             "parsed_documents": len(prep_res.raw_docs),
             "kept_documents": len(prep_res.docs_to_chunk),
+            "indexed_documents": len(prep_res.docs_to_index),
+            "skipped_unchanged_documents": prep_res.skipped_unchanged_docs,
+            "pruned_stale_documents": len(prep_res.stale_doc_ids),
             "qa_sample_count": len(prep_res.qa_records),
             "dedup_dropped": prep_res.dedup_report.total_dropped,
             "parent_chunks": len(prep_res.parents),
             "child_chunks_indexed": indexed_count,
-            "bm25_vocab_size": len(self.bm25.vocab),
+            "empty_sparse_chunks": empty_sparse_chunks,
+            "bm25_avg_doc_len": round(self.bm25.avg_doc_len, 2),
+            "bm25_num_chunks": self.bm25.num_docs,
             "embedding_mode": effective_mode,
             "embedding_stats": embed_stats,
             "embedding_model": self.embed_model_version,
@@ -429,10 +591,11 @@ class EnterpriseRAGPipeline:
         reset: bool = False,
         skip_vision: bool = False,
         limit: int | None = None,
+        force_reindex: bool = False,
         embedding_mode: str | None = None,
         resume_batch_id: str | None = None,
     ) -> dict[str, Any]:
-        """Run full offline ingestion asynchronously using the configured embedding mode."""
+        """Run full offline ingestion asynchronously with delta/tombstone sync & alias support."""
         t0 = time.perf_counter()
         effective_mode = self._resolve_embedding_mode(embedding_mode, resume_batch_id)
 
@@ -441,6 +604,8 @@ class EnterpriseRAGPipeline:
             raw_dir,
             skip_vision,
             limit,
+            reset,
+            force_reindex,
         )
         children = await self.contextual_enricher.aenrich_chunks(
             prep_res.children,
@@ -448,8 +613,14 @@ class EnterpriseRAGPipeline:
         )
         child_texts = [c.text for c in children]
 
+        dense_vectors: list[list[float]]
         embed_stats: dict[str, Any]
-        if effective_mode == "async":
+        if not child_texts and not (
+            effective_mode == "azure_batch" and resume_batch_id is not None
+        ):
+            dense_vectors = []
+            embed_stats = {"total": 0, "cache_hits": 0, "cache_misses": 0, "api_batches": 0}
+        elif effective_mode == "async":
             dense_vectors, embed_stats = await self.embedder.aembed_texts(child_texts)
         elif effective_mode == "sync":
             dense_vectors, embed_stats = await asyncio.to_thread(
@@ -479,10 +650,11 @@ class EnterpriseRAGPipeline:
         reset: bool = False,
         skip_vision: bool = False,
         limit: int | None = None,
+        force_reindex: bool = False,
         embedding_mode: str | None = None,
         resume_batch_id: str | None = None,
     ) -> dict[str, Any]:
-        """Run full offline ingestion: parse -> metadata -> QA -> dedup -> chunk -> embed -> index."""
+        """Run full offline ingestion: parse -> dedup -> delta -> chunk -> embed -> index."""
         effective_mode = self._resolve_embedding_mode(embedding_mode, resume_batch_id)
 
         if effective_mode == "async":
@@ -495,6 +667,7 @@ class EnterpriseRAGPipeline:
                         reset=reset,
                         skip_vision=skip_vision,
                         limit=limit,
+                        force_reindex=force_reindex,
                         embedding_mode="async",
                         resume_batch_id=resume_batch_id,
                     )
@@ -505,12 +678,20 @@ class EnterpriseRAGPipeline:
             )
 
         t0 = time.perf_counter()
-        prep_res = self._prepare_chunks_for_ingestion(raw_dir, skip_vision, limit)
+        prep_res = self._prepare_chunks_for_ingestion(
+            raw_dir, skip_vision, limit, reset, force_reindex
+        )
         children = self.contextual_enricher.enrich_chunks(prep_res.children, prep_res.parents)
         child_texts = [c.text for c in children]
 
+        dense_vectors: list[list[float]]
         embed_stats: dict[str, Any]
-        if effective_mode == "sync":
+        if not child_texts and not (
+            effective_mode == "azure_batch" and resume_batch_id is not None
+        ):
+            dense_vectors = []
+            embed_stats = {"total": 0, "cache_hits": 0, "cache_misses": 0, "api_batches": 0}
+        elif effective_mode == "sync":
             dense_vectors, embed_stats = self.embedder.embed_texts(child_texts)
         else:
             batch_embedder = self._get_batch_embedder(need_async=False)
@@ -538,8 +719,9 @@ class EnterpriseRAGPipeline:
         apply_rerank: bool | None = None,
         top_k: int | None = None,
         chat_history: str = "",
+        record_stage_traces: bool = False,
     ) -> tuple[list[RetrievalResult], SearchTrace]:
-        """Run full online retrieval: optimize -> coarse dense/sparse/RRF -> rerank -> hydrate."""
+        """Run full online retrieval: optimize -> coarse dense/sparse/hybrid -> rerank -> hydrate."""
         t0 = time.perf_counter()
         if use_query_optimizer:
             rewritten, sub_queries, hyde_doc = self.query_optimizer.optimize(
@@ -553,6 +735,7 @@ class EnterpriseRAGPipeline:
             hyde_document=hyde_doc,
             filters=filters,
             mode=mode,
+            record_stage_traces=record_stage_traces,
         )
         trace.raw_query = query
         trace.rewritten_query = rewritten
@@ -585,8 +768,9 @@ class EnterpriseRAGPipeline:
         apply_rerank: bool | None = None,
         top_k: int | None = None,
         chat_history: str = "",
+        record_stage_traces: bool = False,
     ) -> tuple[list[RetrievalResult], SearchTrace]:
-        """Async online retrieval: optimize -> batched async dense/sparse/RRF -> rerank -> hydrate."""
+        """Async online retrieval: optimize -> batched async dense/sparse/hybrid -> rerank -> hydrate."""
         t0 = time.perf_counter()
         if use_query_optimizer:
             rewritten, sub_queries, hyde_doc = await asyncio.to_thread(
@@ -602,6 +786,7 @@ class EnterpriseRAGPipeline:
             hyde_document=hyde_doc,
             filters=filters,
             mode=mode,
+            record_stage_traces=record_stage_traces,
         )
         trace.raw_query = query
         trace.rewritten_query = rewritten
