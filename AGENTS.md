@@ -82,6 +82,11 @@ When developing a **feature**, **bug fix**, **refactor**, or any change that mod
 3. **Verify & clean up**:
    - Run `uv run pre-commit run --all-files` and `uv run pytest` inside the worktree before committing.
    - Ensure all Python processes / SQLite / Qdrant handles in the worktree are closed before removing a merged worktree (`git worktree remove ../RAG_DEMO-<slug>`).
+4. **Pull Request & Automated Bidirectional Review Loop**:
+   - **Tag PR descriptions with your session ID**: When creating a PR with `gh pr create` (prefer `--body-file` on Windows PowerShell to avoid backslash escaping), append `<!-- agy-session: <ANTIGRAVITY_CONVERSATION_ID> -->` (reading `$env:ANTIGRAVITY_CONVERSATION_ID`) to the PR body so the event-driven webhook router can deliver review feedback directly back to your authoring session.
+   - **Loop-safe PR comments**:
+     - When an **author** session posts a reply comment on its PR after pushing fixes, include `<!-- agy-author-reply -->` in the comment body.
+     - When a **reviewer** session posts a closing LGTM comment before merging, include `<!-- agy-lgtm -->` in the comment body.
 
 ---
 
@@ -146,6 +151,9 @@ data/
    - **Bilingual English + CJK Support**: `RUF001`–`RUF003` are disabled intentionally because chunking separators (`。`, `！`, `？`, `；`) and `tokenize_for_bm25` (English financial tokens `$90.0`, `%` + CJK bigrams) support mixed English/Chinese financial text. Preserve CJK handling when modifying tokenizers, splitters, or MinHash shingling.
 5. **Security & Safe Arithmetic**:
    - Financial calculations in `src/agent/rag_agent.py` (`safe_calculate`) must strictly walk a whitelisted Python `ast` (`Add`, `Sub`, `Mult`, `Div`, `Pow` with exponent cap `<= 100`, `UAdd`, `USub`). Never use `eval()` or `exec()`.
+6. **Greenfield Development — No Backward-Compatibility Shims**:
+   - This project is in active development; do **not** add or preserve deprecated parameters, legacy config keys, fallback aliases, or backward-compatibility wrappers when evolving functions, schemas, or configuration.
+   - Prefer clean, direct breaking changes and update all internal call sites, `config/config.yaml`, `.env.example`, documentation, and `tests/` together. During PR reviews, do not ask authors to retain legacy signatures or config fields for backward compatibility.
 
 ---
 

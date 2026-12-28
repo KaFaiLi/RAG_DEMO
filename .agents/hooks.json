@@ -1,0 +1,16 @@
+{
+  "pr-session-tracker": {
+    "PostToolUse": [
+      {
+        "matcher": "run_command",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python scripts/record_pr_session.py",
+            "timeout": 10
+          }
+        ]
+      }
+    ]
+  }
+}
