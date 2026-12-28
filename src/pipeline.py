@@ -806,7 +806,6 @@ class EnterpriseRAGPipeline:
             d.doc_id: len(texts_by_doc.get(d.doc_id, [])) for d in prep_res.docs_to_index
         }
         vacuum_reset = self.config.vector_store.sqlite_vacuum_after_reset
-        bulk_wait = not self.config.vector_store.bulk_defer_indexing
 
         t_qdrant = time.perf_counter()
         t_parent = 0.0
@@ -826,7 +825,7 @@ class EnterpriseRAGPipeline:
                 indexed_count = self.vector_store.upsert_chunks(
                     children,
                     collection_name_override=staging_name,
-                    wait=bulk_wait,
+                    wait=True,
                     skip_delete_existing=True,
                 )
                 self.vector_store.end_bulk_load(collection_name_override=staging_name)
@@ -858,12 +857,14 @@ class EnterpriseRAGPipeline:
         elif reset:
             self.vector_store.ensure_collection(recreate=True)
             self.vector_store.begin_bulk_load()
-            indexed_count = self.vector_store.upsert_chunks(
-                children,
-                wait=bulk_wait,
-                skip_delete_existing=True,
-            )
-            self.vector_store.end_bulk_load()
+            try:
+                indexed_count = self.vector_store.upsert_chunks(
+                    children,
+                    wait=True,
+                    skip_delete_existing=True,
+                )
+            finally:
+                self.vector_store.end_bulk_load()
             qdrant_ms = round((time.perf_counter() - t_qdrant) * 1000, 2)
             t_p0 = time.perf_counter()
             self.parent_store.replace_all(
@@ -922,6 +923,34 @@ class EnterpriseRAGPipeline:
             t0=t0,
         )
 
+    def _checkpoint_live_bm25(self, bm25_state: BM25SparseEncoder) -> None:
+        """Persist an isolated snapshot of ``bm25_state`` after incremental streaming checkpoints."""
+        snapshot = bm25_state.clone()
+        self.bm25 = snapshot
+        if hasattr(self.vector_store, "bm25"):
+            self.vector_store.bm25 = snapshot
+        self.searcher.vector_store = self.vector_store
+        snapshot.save(self.bm25_path)
+        if self.config.vector_store.store_bm25_in_parent_store:
+            self.parent_store.set_kv(_BM25_KV_KEY, snapshot.to_dict())
+
+    @staticmethod
+    def _ready_source_records(
+        all_records: dict[str, tuple[str, str, list[str]]],
+        committed_doc_ids: set[str],
+        flushed_paths: set[str],
+    ) -> dict[str, tuple[str, str, list[str]]]:
+        """Select source-file records whose produced ``doc_id``s are all committed."""
+        ready: dict[str, tuple[str, str, list[str]]] = {}
+        for rel_path, record in all_records.items():
+            if rel_path in flushed_paths:
+                continue
+            produced_ids = record[2]
+            if produced_ids and all(did in committed_doc_ids for did in produced_ids):
+                ready[rel_path] = record
+                flushed_paths.add(rel_path)
+        return ready
+
     def _run_streaming_ingest(
         self,
         prep_res: _IngestPrepResult,
@@ -936,7 +965,6 @@ class EnterpriseRAGPipeline:
         title_boost = self.config.vector_store.bm25_title_boost
         vacuum_reset = self.config.vector_store.sqlite_vacuum_after_reset
         use_staged = reset and self.config.vector_store.use_collection_aliases
-        bulk_wait = not self.config.vector_store.bulk_defer_indexing
 
         embed_stats: dict[str, Any] = {
             "total": 0,
@@ -952,16 +980,20 @@ class EnterpriseRAGPipeline:
         parent_ms_total = 0.0
         staged_parents_buffer: list[ParentChunk] = []
         staged_chunk_counts: dict[str, int] = {}
+        committed_doc_ids: set[str] = set()
+        flushed_source_paths: set[str] = set()
 
         staging_name: str | None = None
         old_backing: str | None = None
         promoted = False
+        bulk_load_active = False
         if use_staged:
             staging_name = self.vector_store.begin_staged_collection()
             self.vector_store.begin_bulk_load(collection_name_override=staging_name)
         elif reset:
             self.vector_store.ensure_collection(recreate=True)
             self.vector_store.begin_bulk_load()
+            bulk_load_active = True
         else:
             self.vector_store.ensure_collection(recreate=False)
             if prep_res.stale_doc_ids:
@@ -975,13 +1007,15 @@ class EnterpriseRAGPipeline:
                 t_p0 = time.perf_counter()
                 self.parent_store.delete_source_file_records(prep_res.stale_source_paths)
                 parent_ms_total += (time.perf_counter() - t_p0) * 1000
+            if prep_res.stale_doc_ids:
+                # Checkpoint BM25 immediately after stale docs are pruned from Qdrant/ParentStore.
+                self._checkpoint_live_bm25(next_bm25)
 
         docs = prep_res.docs_to_index
         num_batches = 0
         try:
             for start in range(0, len(docs), batch_size):
                 batch_docs = docs[start : start + batch_size]
-                is_last = (start + batch_size) >= len(docs)
                 num_batches += 1
 
                 b_parents, b_children = chunker.chunk_documents(batch_docs)
@@ -994,13 +1028,14 @@ class EnterpriseRAGPipeline:
                         ch.dense_vector = vec
 
                 t_b0 = time.perf_counter()
+                batch_bm25 = next_bm25 if reset else next_bm25.clone()
                 texts_by_doc: dict[str, list[str]] = {d.doc_id: [] for d in batch_docs}
                 for ch in b_children:
                     texts_by_doc.setdefault(ch.doc_id, []).append(ch.text)
                 for did, d_texts in texts_by_doc.items():
-                    next_bm25.update_doc_stats(did, d_texts)
+                    batch_bm25.update_doc_stats(did, d_texts)
                 for ch in b_children:
-                    ch.sparse_vector = next_bm25.encode_document(
+                    ch.sparse_vector = batch_bm25.encode_document(
                         ch.text,
                         title_boost_text=_build_title_boost_text(ch),
                         title_boost=title_boost,
@@ -1013,7 +1048,7 @@ class EnterpriseRAGPipeline:
                     total_indexed += self.vector_store.upsert_chunks(
                         b_children,
                         collection_name_override=staging_name,
-                        wait=(True if (not reset or is_last) else bulk_wait),
+                        wait=True,
                         skip_delete_existing=reset,
                     )
                 empty_reindexed = [d.doc_id for d in batch_docs if not texts_by_doc.get(d.doc_id)]
@@ -1029,13 +1064,22 @@ class EnterpriseRAGPipeline:
                 else:
                     t_p0 = time.perf_counter()
                     b_hashes = {d.doc_id: prep_res.doc_signatures[d.doc_id] for d in batch_docs}
+                    committed_doc_ids.update(d.doc_id for d in batch_docs)
+                    batch_src_records = self._ready_source_records(
+                        prep_res.source_records_to_upsert,
+                        committed_doc_ids,
+                        flushed_source_paths,
+                    )
                     self.parent_store.upsert_document_batch(
                         batch_docs,
                         b_parents,
                         doc_hashes=b_hashes,
                         chunk_counts=b_counts,
                         empty_doc_ids=empty_reindexed,
+                        source_records=batch_src_records,
                     )
+                    next_bm25 = batch_bm25
+                    self._checkpoint_live_bm25(next_bm25)
                     parent_ms_total += (time.perf_counter() - t_p0) * 1000
 
             if reset:
@@ -1067,7 +1111,9 @@ class EnterpriseRAGPipeline:
                     self.vector_store.drop_collection(old_backing)
                 self.vector_store.cleanup_orphaned_staging_collections()
             elif reset:
-                self.vector_store.end_bulk_load()
+                if bulk_load_active:
+                    self.vector_store.end_bulk_load()
+                    bulk_load_active = False
                 t_p0 = time.perf_counter()
                 all_hashes = {d.doc_id: prep_res.doc_signatures[d.doc_id] for d in docs}
                 self.parent_store.replace_all(
@@ -1080,10 +1126,16 @@ class EnterpriseRAGPipeline:
                     vacuum=vacuum_reset,
                 )
                 parent_ms_total += (time.perf_counter() - t_p0) * 1000
-            elif prep_res.source_records_to_upsert:
-                t_p0 = time.perf_counter()
-                self.parent_store.upsert_source_file_records(prep_res.source_records_to_upsert)
-                parent_ms_total += (time.perf_counter() - t_p0) * 1000
+            else:
+                remaining_records = {
+                    k: v
+                    for k, v in prep_res.source_records_to_upsert.items()
+                    if k not in flushed_source_paths
+                }
+                if remaining_records:
+                    t_p0 = time.perf_counter()
+                    self.parent_store.upsert_source_file_records(remaining_records)
+                    parent_ms_total += (time.perf_counter() - t_p0) * 1000
         except Exception:
             if use_staged and staging_name is not None:
                 if promoted:
@@ -1091,6 +1143,9 @@ class EnterpriseRAGPipeline:
                 else:
                     self.vector_store.abort_staged_collection(staging_name)
             raise
+        finally:
+            if bulk_load_active:
+                self.vector_store.end_bulk_load()
 
         return self._commit_bm25_and_summarize(
             next_bm25=next_bm25,
@@ -1124,7 +1179,6 @@ class EnterpriseRAGPipeline:
         title_boost = self.config.vector_store.bm25_title_boost
         vacuum_reset = self.config.vector_store.sqlite_vacuum_after_reset
         use_staged = reset and self.config.vector_store.use_collection_aliases
-        bulk_wait = not self.config.vector_store.bulk_defer_indexing
 
         embed_stats: dict[str, Any] = {
             "total": 0,
@@ -1140,16 +1194,20 @@ class EnterpriseRAGPipeline:
         parent_ms_total = 0.0
         staged_parents_buffer: list[ParentChunk] = []
         staged_chunk_counts: dict[str, int] = {}
+        committed_doc_ids: set[str] = set()
+        flushed_source_paths: set[str] = set()
 
         staging_name: str | None = None
         old_backing: str | None = None
         promoted = False
+        bulk_load_active = False
         if use_staged:
             staging_name = await asyncio.to_thread(self.vector_store.begin_staged_collection)
             await asyncio.to_thread(self.vector_store.begin_bulk_load, staging_name)
         elif reset:
             await asyncio.to_thread(self.vector_store.ensure_collection, True)
             await asyncio.to_thread(self.vector_store.begin_bulk_load)
+            bulk_load_active = True
         else:
             await asyncio.to_thread(self.vector_store.ensure_collection, False)
             if prep_res.stale_doc_ids:
@@ -1165,13 +1223,14 @@ class EnterpriseRAGPipeline:
                     self.parent_store.delete_source_file_records, prep_res.stale_source_paths
                 )
                 parent_ms_total += (time.perf_counter() - t_p0) * 1000
+            if prep_res.stale_doc_ids:
+                await asyncio.to_thread(self._checkpoint_live_bm25, next_bm25)
 
         docs = prep_res.docs_to_index
         num_batches = 0
         try:
             for start in range(0, len(docs), batch_size):
                 batch_docs = docs[start : start + batch_size]
-                is_last = (start + batch_size) >= len(docs)
                 num_batches += 1
 
                 b_parents, b_children = await asyncio.to_thread(chunker.chunk_documents, batch_docs)
@@ -1188,17 +1247,20 @@ class EnterpriseRAGPipeline:
                     for ch, vec in zip(b_children, b_vecs, strict=True):
                         ch.dense_vector = vec
 
+                batch_bm25 = next_bm25 if reset else next_bm25.clone()
+
                 def _encode_batch_bm25(
                     b_docs: list[RawDocument] = batch_docs,
                     b_chs: list[ChildChunk] = b_children,
+                    b_enc: BM25SparseEncoder = batch_bm25,
                 ) -> tuple[dict[str, list[str]], int]:
                     by_doc: dict[str, list[str]] = {d.doc_id: [] for d in b_docs}
                     for ch in b_chs:
                         by_doc.setdefault(ch.doc_id, []).append(ch.text)
                     for did, d_texts in by_doc.items():
-                        next_bm25.update_doc_stats(did, d_texts)
+                        b_enc.update_doc_stats(did, d_texts)
                     for ch in b_chs:
-                        ch.sparse_vector = next_bm25.encode_document(
+                        ch.sparse_vector = b_enc.encode_document(
                             ch.text,
                             title_boost_text=_build_title_boost_text(ch),
                             title_boost=title_boost,
@@ -1217,7 +1279,7 @@ class EnterpriseRAGPipeline:
                         b_children,
                         None,
                         staging_name,
-                        wait=(True if (not reset or is_last) else bulk_wait),
+                        wait=True,
                         skip_delete_existing=reset,
                     )
                     total_indexed += upserted
@@ -1234,6 +1296,12 @@ class EnterpriseRAGPipeline:
                 else:
                     t_p0 = time.perf_counter()
                     b_hashes = {d.doc_id: prep_res.doc_signatures[d.doc_id] for d in batch_docs}
+                    committed_doc_ids.update(d.doc_id for d in batch_docs)
+                    batch_src_records = self._ready_source_records(
+                        prep_res.source_records_to_upsert,
+                        committed_doc_ids,
+                        flushed_source_paths,
+                    )
                     await asyncio.to_thread(
                         self.parent_store.upsert_document_batch,
                         batch_docs,
@@ -1241,7 +1309,10 @@ class EnterpriseRAGPipeline:
                         doc_hashes=b_hashes,
                         chunk_counts=b_counts,
                         empty_doc_ids=empty_reindexed,
+                        source_records=batch_src_records,
                     )
+                    next_bm25 = batch_bm25
+                    await asyncio.to_thread(self._checkpoint_live_bm25, next_bm25)
                     parent_ms_total += (time.perf_counter() - t_p0) * 1000
 
             if reset:
@@ -1276,7 +1347,9 @@ class EnterpriseRAGPipeline:
                     await asyncio.to_thread(self.vector_store.drop_collection, old_backing)
                 await asyncio.to_thread(self.vector_store.cleanup_orphaned_staging_collections)
             elif reset:
-                await asyncio.to_thread(self.vector_store.end_bulk_load)
+                if bulk_load_active:
+                    await asyncio.to_thread(self.vector_store.end_bulk_load)
+                    bulk_load_active = False
                 t_p0 = time.perf_counter()
                 all_hashes = {d.doc_id: prep_res.doc_signatures[d.doc_id] for d in docs}
                 await asyncio.to_thread(
@@ -1290,13 +1363,19 @@ class EnterpriseRAGPipeline:
                     vacuum=vacuum_reset,
                 )
                 parent_ms_total += (time.perf_counter() - t_p0) * 1000
-            elif prep_res.source_records_to_upsert:
-                t_p0 = time.perf_counter()
-                await asyncio.to_thread(
-                    self.parent_store.upsert_source_file_records,
-                    prep_res.source_records_to_upsert,
-                )
-                parent_ms_total += (time.perf_counter() - t_p0) * 1000
+            else:
+                remaining_records = {
+                    k: v
+                    for k, v in prep_res.source_records_to_upsert.items()
+                    if k not in flushed_source_paths
+                }
+                if remaining_records:
+                    t_p0 = time.perf_counter()
+                    await asyncio.to_thread(
+                        self.parent_store.upsert_source_file_records,
+                        remaining_records,
+                    )
+                    parent_ms_total += (time.perf_counter() - t_p0) * 1000
         except Exception:
             if use_staged and staging_name is not None:
                 if promoted:
@@ -1306,6 +1385,9 @@ class EnterpriseRAGPipeline:
                 else:
                     await asyncio.to_thread(self.vector_store.abort_staged_collection, staging_name)
             raise
+        finally:
+            if bulk_load_active:
+                await asyncio.to_thread(self.vector_store.end_bulk_load)
 
         return await asyncio.to_thread(
             self._commit_bm25_and_summarize,

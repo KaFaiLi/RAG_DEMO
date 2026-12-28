@@ -640,6 +640,22 @@ class QdrantHybridStore:
                 self.collection_name,
                 previous_target,
             )
+        elif self._resolve_alias_target(self.collection_name) == failed_staging:
+            self._run_with_retry(
+                "delete_failed_alias",
+                lambda: self.client.update_collection_aliases(
+                    change_aliases_operations=[
+                        models.DeleteAliasOperation(
+                            delete_alias=models.DeleteAlias(alias_name=self.collection_name)
+                        )
+                    ]
+                ),
+            )
+            logger.warning(
+                "Removed newly created Qdrant alias '%s' after failed promotion of '%s'",
+                self.collection_name,
+                failed_staging,
+            )
         self.abort_staged_collection(failed_staging)
 
     def drop_collection(self, collection_name: str) -> None:

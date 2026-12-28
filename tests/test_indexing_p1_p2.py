@@ -916,3 +916,320 @@ def test_p0_doc_id_collision_disambiguation_across_subdirs_and_extensions(tmp_pa
         assert s2["indexed_documents"] == 0
     finally:
         pipe.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("mode", ["sync", "async"])
+async def test_streaming_incremental_mid_run_failure_and_retry_keeps_bm25_healthy(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    mode: str,
+) -> None:
+    work = tmp_path / f"stream_{mode}"
+    raw = work / "raw"
+    raw.mkdir(parents=True)
+    stale_file = raw / "stale_doc.md"
+    stale_file.write_text(
+        "# Stale Legacy Filing\n\nLegacy obsolete revenue $1.0B.",
+        encoding="utf-8",
+    )
+
+    cfg = _mock_pipeline_config(
+        work,
+        raw,
+        extra_overrides={"project": {"ingest_doc_batch_size": 2}},
+    )
+    pipe = EnterpriseRAGPipeline(cfg)
+    try:
+        # 1. Seed initial 1-doc index
+        if mode == "sync":
+            s0 = pipe.ingest(raw_dir=raw, reset=True, skip_vision=True, embedding_mode="sync")
+        else:
+            s0 = await pipe.aingest(
+                raw_dir=raw, reset=True, skip_vision=True, embedding_mode="async"
+            )
+        assert s0["index_health"]["healthy"] is True
+
+        # 2. Remove stale_doc and add 4 new docs (2 streaming batches of 2)
+        stale_file.unlink()
+        for idx in range(4):
+            (raw / f"new_doc_{idx}.md").write_text(
+                f"# New Filing {idx}\n\nDivision {idx} operating profit ${(idx + 2) * 10}.5B.",
+                encoding="utf-8",
+            )
+
+        # Fail on batch 2 of embedding after stale_doc prune & batch 1 commit
+        calls = {"n": 0}
+        orig_sync_embed = pipe.embedder.embed_texts
+        orig_async_embed = pipe.embedder.aembed_texts
+
+        def _flaky_sync(texts: list[str]) -> tuple[list[list[float]], dict[str, Any]]:
+            calls["n"] += 1
+            if calls["n"] == 2:
+                raise RuntimeError("Simulated mid-stream batch 2 failure")
+            return orig_sync_embed(texts)
+
+        async def _flaky_async(texts: list[str]) -> tuple[list[list[float]], dict[str, Any]]:
+            calls["n"] += 1
+            if calls["n"] == 2:
+                raise RuntimeError("Simulated mid-stream batch 2 failure")
+            return await orig_async_embed(texts)
+
+        if mode == "sync":
+            monkeypatch.setattr(pipe.embedder, "embed_texts", _flaky_sync)
+            with pytest.raises(RuntimeError, match="Simulated mid-stream batch 2 failure"):
+                pipe.ingest(
+                    raw_dir=raw,
+                    reset=False,
+                    skip_vision=True,
+                    embedding_mode="sync",
+                    allow_mass_prune=True,
+                )
+        else:
+            monkeypatch.setattr(pipe.embedder, "aembed_texts", _flaky_async)
+            with pytest.raises(RuntimeError, match="Simulated mid-stream batch 2 failure"):
+                await pipe.aingest(
+                    raw_dir=raw,
+                    reset=False,
+                    skip_vision=True,
+                    embedding_mode="async",
+                    allow_mass_prune=True,
+                )
+
+        # Mid-failure checkpoint: stale_doc already removed & batch 1 committed cleanly
+        assert "stale_doc" not in pipe.bm25.doc_token_stats
+        assert len(pipe.bm25.doc_token_stats) == 2
+        assert pipe.reconcile_index().healthy is True
+
+        # 3. Retry cleanly -> batch 1 skipped pre-parse, batch 2 indexed, full health == True
+        monkeypatch.setattr(pipe.embedder, "embed_texts", orig_sync_embed)
+        monkeypatch.setattr(pipe.embedder, "aembed_texts", orig_async_embed)
+        if mode == "sync":
+            s_retry = pipe.ingest(
+                raw_dir=raw,
+                reset=False,
+                skip_vision=True,
+                embedding_mode="sync",
+                allow_mass_prune=True,
+            )
+        else:
+            s_retry = await pipe.aingest(
+                raw_dir=raw,
+                reset=False,
+                skip_vision=True,
+                embedding_mode="async",
+                allow_mass_prune=True,
+            )
+        assert s_retry["skipped_pre_parse_files"] == 2
+        assert s_retry["indexed_documents"] == 2
+        assert s_retry["index_health"]["healthy"] is True
+        report = pipe.reconcile_index()
+        assert report.healthy is True
+        assert report.parent_store_documents == 4
+        assert report.bm25_num_chunks == report.parent_store_expected_chunks == report.qdrant_points
+    finally:
+        await pipe.aclose()
+
+
+def test_parent_store_failed_single_table_write_rolls_back_cleanly(tmp_path: Path) -> None:
+    pstore = ParentStore(tmp_path / "tx_rollback.db")
+    try:
+        doc1 = RawDocument(
+            doc_id="doc1",
+            content="Original doc1",
+            metadata=DocumentMetadata(
+                doc_id="doc1", title="Original Doc 1", source_path="doc1.md", doc_hash="h1"
+            ),
+        )
+        p1 = ParentChunk(
+            parent_id="p1",
+            doc_id="doc1",
+            parent_index=0,
+            text="Original parent 1",
+            token_count=5,
+            metadata=doc1.metadata,
+        )
+        pstore.upsert_documents([doc1], doc_hashes={"doc1": "h1"}, chunk_counts={"doc1": 1})
+        pstore.upsert_parents([p1])
+
+        # Trigger FK violation AFTER DELETE FROM parents inside upsert_parents()
+        bad_parent = ParentChunk(
+            parent_id="p_bad",
+            doc_id="missing_doc",
+            parent_index=0,
+            text="Orphan",
+            token_count=2,
+            metadata=DocumentMetadata(doc_id="missing_doc", title="Missing", source_path="m.md"),
+        )
+        p1_updated = ParentChunk(
+            parent_id="p1_new",
+            doc_id="doc1",
+            parent_index=0,
+            text="Should be rolled back",
+            token_count=4,
+            metadata=doc1.metadata,
+        )
+        with pytest.raises(sqlite3.IntegrityError):
+            pstore.upsert_parents([p1_updated, bad_parent])
+
+        # Transaction must be cleanly rolled back: original p1 intact & connection not wedged!
+        assert pstore._conn.in_transaction is False
+        assert set(pstore.get_parents(["p1"]).keys()) == {"p1"}
+
+        # Subsequent BEGIN IMMEDIATE transactions (upsert_document_batch & replace_all) succeed
+        pstore.upsert_document_batch(
+            [doc1],
+            [p1_updated],
+            doc_hashes={"doc1": "h2"},
+            chunk_counts={"doc1": 1},
+        )
+        assert set(pstore.get_parents(["p1_new"]).keys()) == {"p1_new"}
+
+        pstore.replace_all([doc1], [p1], doc_hashes={"doc1": "h3"}, chunk_counts={"doc1": 1})
+        assert set(pstore.get_parents(["p1"]).keys()) == {"p1"}
+    finally:
+        pstore.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("mode", ["sync", "async"])
+async def test_bulk_load_waits_on_final_batch_and_restores_indexing_threshold_on_failure(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    mode: str,
+) -> None:
+    if mode == "sync":
+        # 1. Non-streaming reset=True passes wait=True and always calls end_bulk_load() on failure
+        raw_ns = tmp_path / "ns_raw"
+        raw_ns.mkdir()
+        (raw_ns / "d1.md").write_text("# Doc 1\n\nRevenue $10.0B.", encoding="utf-8")
+        cfg_ns = _mock_pipeline_config(
+            tmp_path / "ns",
+            raw_ns,
+            extra_overrides={
+                "vector_store": {
+                    "use_collection_aliases": False,
+                    "bulk_defer_indexing": True,
+                }
+            },
+        )
+        pipe_ns = EnterpriseRAGPipeline(cfg_ns)
+        try:
+            wait_flags: list[bool] = []
+            bulk_events: list[str] = []
+            orig_upsert = pipe_ns.vector_store.upsert_chunks
+
+            def _spy_upsert(*args: Any, **kwargs: Any) -> int:
+                wait_flags.append(bool(kwargs.get("wait", True)))
+                return orig_upsert(*args, **kwargs)
+
+            monkeypatch.setattr(pipe_ns.vector_store, "upsert_chunks", _spy_upsert)
+            monkeypatch.setattr(
+                pipe_ns.vector_store,
+                "begin_bulk_load",
+                lambda *_a, **_k: bulk_events.append("begin"),
+            )
+            monkeypatch.setattr(
+                pipe_ns.vector_store,
+                "end_bulk_load",
+                lambda *_a, **_k: bulk_events.append("end"),
+            )
+            pipe_ns.ingest(raw_dir=raw_ns, reset=True, skip_vision=True, embedding_mode="sync")
+            assert wait_flags == [True]
+            assert bulk_events == ["begin", "end"]
+
+            # Simulate failure inside upsert_chunks -> end_bulk_load() STILL runs in finally
+            bulk_events.clear()
+
+            def _fail_upsert(*_args: Any, **_kwargs: Any) -> int:
+                raise RuntimeError("Simulated Qdrant upsert failure")
+
+            monkeypatch.setattr(pipe_ns.vector_store, "upsert_chunks", _fail_upsert)
+            with pytest.raises(RuntimeError, match="Simulated Qdrant upsert failure"):
+                pipe_ns.ingest(raw_dir=raw_ns, reset=True, skip_vision=True, embedding_mode="sync")
+            assert bulk_events == ["begin", "end"]
+        finally:
+            pipe_ns.close()
+
+    # 2. Streaming sync & async reset=True call end_bulk_load() on mid-stream failure
+    work = tmp_path / f"bulk_stream_{mode}"
+    raw = work / "raw"
+    raw.mkdir(parents=True)
+    for idx in range(4):
+        (raw / f"doc_{idx}.md").write_text(
+            f"# Doc {idx}\n\nFinancial liquidity ${idx + 5}.0B.",
+            encoding="utf-8",
+        )
+    cfg = _mock_pipeline_config(
+        work,
+        raw,
+        extra_overrides={
+            "project": {"ingest_doc_batch_size": 2},
+            "vector_store": {
+                "use_collection_aliases": False,
+                "bulk_defer_indexing": True,
+            },
+        },
+    )
+    pipe = EnterpriseRAGPipeline(cfg)
+    try:
+        events: list[str] = []
+        seen_waits: list[bool] = []
+        orig_up = pipe.vector_store.upsert_chunks
+        calls = {"n": 0}
+
+        def _fail_second(*args: Any, **kwargs: Any) -> int:
+            calls["n"] += 1
+            seen_waits.append(bool(kwargs.get("wait", True)))
+            if calls["n"] == 2:
+                raise RuntimeError("Simulated batch 2 Qdrant error")
+            return orig_up(*args, **kwargs)
+
+        monkeypatch.setattr(
+            pipe.vector_store, "begin_bulk_load", lambda *_a, **_k: events.append("begin")
+        )
+        monkeypatch.setattr(
+            pipe.vector_store, "end_bulk_load", lambda *_a, **_k: events.append("end")
+        )
+        monkeypatch.setattr(pipe.vector_store, "upsert_chunks", _fail_second)
+
+        if mode == "sync":
+            with pytest.raises(RuntimeError, match="Simulated batch 2 Qdrant error"):
+                pipe.ingest(raw_dir=raw, reset=True, skip_vision=True, embedding_mode="sync")
+        else:
+            with pytest.raises(RuntimeError, match="Simulated batch 2 Qdrant error"):
+                await pipe.aingest(
+                    raw_dir=raw, reset=True, skip_vision=True, embedding_mode="async"
+                )
+        assert seen_waits == [True, True]
+        assert events == ["begin", "end"]
+    finally:
+        await pipe.aclose()
+
+
+def test_rollback_alias_cleans_up_initial_alias_when_previous_target_is_none(
+    tmp_path: Path,
+) -> None:
+    bm25 = BM25SparseEncoder()
+    store = QdrantHybridStore(
+        VectorStoreConfig(
+            collection_name="initial_alias_col",
+            storage_path=str(tmp_path / "q"),
+            use_collection_aliases=True,
+        ),
+        vector_dim=16,
+        bm25_encoder=bm25,
+        storage_path=tmp_path / "q",
+    )
+    try:
+        staging = store.begin_staged_collection()
+        old_backing = store.promote_staged_collection(staging, drop_old=False)
+        assert old_backing is None
+        assert store._resolve_alias_target("initial_alias_col") == staging
+
+        store.rollback_alias(old_backing, staging)
+        assert store._resolve_alias_target("initial_alias_col") is None
+        assert store.list_orphaned_staging_collections() == []
+        assert store.collection_exists() is False
+    finally:
+        store.close()

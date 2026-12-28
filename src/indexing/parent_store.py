@@ -7,6 +7,7 @@ import json
 import re
 import sqlite3
 import threading
+from collections.abc import Iterator
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -192,14 +193,26 @@ class ParentStore:
         self._conn.execute(f"PRAGMA user_version = {_SCHEMA_VERSION};")
         self._conn.commit()
 
-    def clear(self, *, vacuum: bool = False) -> None:
+    @contextlib.contextmanager
+    def _write_tx(self) -> Iterator[sqlite3.Connection]:
+        """Acquire ``_write_lock`` and run an atomic ``BEGIN IMMEDIATE`` transaction."""
         with self._write_lock:
-            self._conn.execute("DELETE FROM parents")
-            self._conn.execute("DELETE FROM documents")
-            self._conn.execute("DELETE FROM documents_fts")
-            self._conn.execute("DELETE FROM source_files")
-            self._conn.execute("DELETE FROM store_metadata")
-            self._conn.commit()
+            self._conn.execute("BEGIN IMMEDIATE")
+            try:
+                yield self._conn
+            except Exception:
+                self._conn.rollback()
+                raise
+            else:
+                self._conn.commit()
+
+    def clear(self, *, vacuum: bool = False) -> None:
+        with self._write_tx() as conn:
+            conn.execute("DELETE FROM parents")
+            conn.execute("DELETE FROM documents")
+            conn.execute("DELETE FROM documents_fts")
+            conn.execute("DELETE FROM source_files")
+            conn.execute("DELETE FROM store_metadata")
         self.maintenance(vacuum=vacuum)
 
     def _exec_upsert_documents(
@@ -364,33 +377,27 @@ class ParentStore:
     ) -> None:
         """Atomically replace all catalog, parent, FTS, source-file & KV rows in one transaction."""
         now_iso = datetime.now(UTC).isoformat()
-        with self._write_lock:
-            try:
-                self._conn.execute("BEGIN IMMEDIATE")
-                self._conn.execute("DELETE FROM parents")
-                self._conn.execute("DELETE FROM documents")
-                self._conn.execute("DELETE FROM documents_fts")
-                self._conn.execute("DELETE FROM source_files")
-                self._conn.execute("DELETE FROM store_metadata")
-                self._exec_upsert_documents(docs, doc_hashes, chunk_counts, now_iso)
-                self._exec_upsert_parents(parents)
-                if source_records:
-                    self._exec_upsert_source_records(source_records, now_iso)
-                if kv_items:
-                    self._conn.executemany(
-                        """
-                        INSERT INTO store_metadata (key, value_json, updated_at)
-                        VALUES (?, ?, ?)
-                        ON CONFLICT(key) DO UPDATE SET
-                            value_json = excluded.value_json,
-                            updated_at = excluded.updated_at
-                        """,
-                        [(k, json.dumps(v), now_iso) for k, v in kv_items.items()],
-                    )
-                self._conn.commit()
-            except Exception:
-                self._conn.rollback()
-                raise
+        with self._write_tx() as conn:
+            conn.execute("DELETE FROM parents")
+            conn.execute("DELETE FROM documents")
+            conn.execute("DELETE FROM documents_fts")
+            conn.execute("DELETE FROM source_files")
+            conn.execute("DELETE FROM store_metadata")
+            self._exec_upsert_documents(docs, doc_hashes, chunk_counts, now_iso)
+            self._exec_upsert_parents(parents)
+            if source_records:
+                self._exec_upsert_source_records(source_records, now_iso)
+            if kv_items:
+                conn.executemany(
+                    """
+                    INSERT INTO store_metadata (key, value_json, updated_at)
+                    VALUES (?, ?, ?)
+                    ON CONFLICT(key) DO UPDATE SET
+                        value_json = excluded.value_json,
+                        updated_at = excluded.updated_at
+                    """,
+                    [(k, json.dumps(v), now_iso) for k, v in kv_items.items()],
+                )
         self.maintenance(vacuum=vacuum)
 
     def upsert_document_batch(
@@ -407,26 +414,20 @@ class ParentStore:
         if not docs and not parents and not empty_doc_ids and not source_records:
             return
         now_iso = datetime.now(UTC).isoformat()
-        with self._write_lock:
-            try:
-                self._conn.execute("BEGIN IMMEDIATE")
-                self._exec_upsert_documents(docs, doc_hashes, chunk_counts, now_iso)
-                self._exec_upsert_parents(parents)
-                if empty_doc_ids:
-                    unique_empty = list(dict.fromkeys(empty_doc_ids))
-                    for i in range(0, len(unique_empty), 200):
-                        batch = unique_empty[i : i + 200]
-                        placeholders = ",".join("?" for _ in batch)
-                        self._conn.execute(
-                            f"DELETE FROM parents WHERE doc_id IN ({placeholders})",
-                            batch,
-                        )
-                if source_records:
-                    self._exec_upsert_source_records(source_records, now_iso)
-                self._conn.commit()
-            except Exception:
-                self._conn.rollback()
-                raise
+        with self._write_tx() as conn:
+            self._exec_upsert_documents(docs, doc_hashes, chunk_counts, now_iso)
+            self._exec_upsert_parents(parents)
+            if empty_doc_ids:
+                unique_empty = list(dict.fromkeys(empty_doc_ids))
+                for i in range(0, len(unique_empty), 200):
+                    batch = unique_empty[i : i + 200]
+                    placeholders = ",".join("?" for _ in batch)
+                    conn.execute(
+                        f"DELETE FROM parents WHERE doc_id IN ({placeholders})",
+                        batch,
+                    )
+            if source_records:
+                self._exec_upsert_source_records(source_records, now_iso)
 
     def upsert_documents(
         self,
@@ -438,31 +439,28 @@ class ParentStore:
         if not docs:
             return
         now_iso = datetime.now(UTC).isoformat()
-        with self._write_lock:
+        with self._write_tx():
             self._exec_upsert_documents(docs, doc_hashes, chunk_counts, now_iso)
-            self._conn.commit()
 
     def upsert_parents(self, parents: list[ParentChunk]) -> None:
         if not parents:
             return
-        with self._write_lock:
+        with self._write_tx():
             self._exec_upsert_parents(parents)
-            self._conn.commit()
 
     def delete_parents_for_docs(self, doc_ids: list[str]) -> None:
         """Delete parent chunks for specific ``doc_id``s without removing their document row."""
         if not doc_ids:
             return
         unique_ids = list(dict.fromkeys(doc_ids))
-        with self._write_lock:
+        with self._write_tx() as conn:
             for i in range(0, len(unique_ids), 200):
                 batch = unique_ids[i : i + 200]
                 placeholders = ",".join("?" for _ in batch)
-                self._conn.execute(
+                conn.execute(
                     f"DELETE FROM parents WHERE doc_id IN ({placeholders})",
                     batch,
                 )
-            self._conn.commit()
 
     def get_doc_hashes(self) -> dict[str, str | None]:
         """Return ``{doc_id: doc_hash}`` for all indexed documents."""
@@ -476,20 +474,19 @@ class ParentStore:
             return 0
         unique_ids = list(dict.fromkeys(doc_ids))
         deleted = 0
-        with self._write_lock:
+        with self._write_tx() as conn:
             for i in range(0, len(unique_ids), 200):
                 batch = unique_ids[i : i + 200]
                 placeholders = ",".join("?" for _ in batch)
-                self._conn.execute(
+                conn.execute(
                     f"DELETE FROM documents_fts WHERE doc_id IN ({placeholders})",
                     batch,
                 )
-                cur = self._conn.execute(
+                cur = conn.execute(
                     f"DELETE FROM documents WHERE doc_id IN ({placeholders})",
                     batch,
                 )
                 deleted += cur.rowcount if cur.rowcount > 0 else 0
-            self._conn.commit()
         if deleted >= _BULK_DELETE_CHECKPOINT_THRESHOLD:
             self.maintenance(vacuum=False)
         return deleted
@@ -639,31 +636,8 @@ class ParentStore:
         if not records:
             return
         now_iso = datetime.now(UTC).isoformat()
-        rows = [
-            (
-                src_path,
-                file_sha256,
-                pipeline_sig,
-                json.dumps(list(dict.fromkeys(doc_ids))),
-                now_iso,
-            )
-            for src_path, (file_sha256, pipeline_sig, doc_ids) in records.items()
-        ]
-        with self._write_lock:
-            self._conn.executemany(
-                """
-                INSERT INTO source_files (
-                    source_path, file_sha256, pipeline_sig, doc_ids_json, updated_at
-                ) VALUES (?, ?, ?, ?, ?)
-                ON CONFLICT(source_path) DO UPDATE SET
-                    file_sha256 = excluded.file_sha256,
-                    pipeline_sig = excluded.pipeline_sig,
-                    doc_ids_json = excluded.doc_ids_json,
-                    updated_at = excluded.updated_at
-                """,
-                rows,
-            )
-            self._conn.commit()
+        with self._write_tx():
+            self._exec_upsert_source_records(records, now_iso)
 
     def delete_source_file_records(self, source_paths: list[str]) -> int:
         """Delete removed source-file tracking records."""
@@ -671,16 +645,15 @@ class ParentStore:
             return 0
         unique_paths = list(dict.fromkeys(source_paths))
         deleted = 0
-        with self._write_lock:
+        with self._write_tx() as conn:
             for i in range(0, len(unique_paths), 200):
                 batch = unique_paths[i : i + 200]
                 placeholders = ",".join("?" for _ in batch)
-                cur = self._conn.execute(
+                cur = conn.execute(
                     f"DELETE FROM source_files WHERE source_path IN ({placeholders})",
                     batch,
                 )
                 deleted += cur.rowcount if cur.rowcount > 0 else 0
-            self._conn.commit()
         return deleted
 
     # ------------------------------------------------------------------ shared KV metadata
@@ -699,8 +672,8 @@ class ParentStore:
     def set_kv(self, key: str, value: dict[str, Any]) -> None:
         """Persist a JSON dict in ``store_metadata``."""
         now_iso = datetime.now(UTC).isoformat()
-        with self._write_lock:
-            self._conn.execute(
+        with self._write_tx() as conn:
+            conn.execute(
                 """
                 INSERT INTO store_metadata (key, value_json, updated_at)
                 VALUES (?, ?, ?)
@@ -710,7 +683,6 @@ class ParentStore:
                 """,
                 (key, json.dumps(value), now_iso),
             )
-            self._conn.commit()
 
     # ------------------------------------------------------------------ stats & maintenance
     def get_stats(self) -> dict[str, int]:
