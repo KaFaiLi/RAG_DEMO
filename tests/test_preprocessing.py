@@ -306,6 +306,58 @@ def test_metadata_extraction_and_qa_sampler(tmp_path: Path) -> None:
     assert doc.metadata.doc_date == date(2026, 7, 29)
     assert doc.metadata.fiscal_period == "FY26 Q4"
 
+    # Regression checks: SEC 10-K issuers, DBT framework, and HKMA SPM without manifest overrides
+    sec_blk_doc = RawDocument(
+        doc_id="sec_blk_fy23_10k_financial_report",
+        content="# Consolidated Statements of Income\n\nFY23 10-K financial report.",
+        metadata=DocumentMetadata(
+            doc_id="sec_blk_fy23_10k_financial_report",
+            title="",
+            source_path="sec_blk_fy23_10k_financial_report.xlsx",
+            file_format="xlsx",
+        ),
+    )
+    enrich_metadata(sec_blk_doc)
+    assert sec_blk_doc.metadata.company == "BlackRock"
+    assert sec_blk_doc.metadata.doc_type == "10k_financials"
+
+    for fname, expected_company in (
+        ("sec_visa_fy24_10k_financial_report.xlsx", "Visa"),
+        ("sec_ma_fy24_10k_financial_report.xlsx", "Mastercard"),
+        ("sec_axp_fy24_10k_financial_report.xlsx", "American Express"),
+        ("sec_schw_fy24_10k_financial_report.xlsx", "Charles Schwab"),
+        ("dbt_insolvency_service_framework.docx", "UK Dept for Business & Trade"),
+    ):
+        probe = RawDocument(
+            doc_id=Path(fname).stem,
+            content="# Sample Document\n\nRegulatory or financial report text.",
+            metadata=DocumentMetadata(
+                doc_id=Path(fname).stem,
+                title="",
+                source_path=fname,
+                file_format=Path(fname).suffix.lstrip("."),
+            ),
+        )
+        enrich_metadata(probe)
+        assert probe.metadata.company == expected_company
+
+    hkma_doc = RawDocument(
+        doc_id="hkma_spm_ca_g5_supervisory_review_2026",
+        content=(
+            "# Supervisory Policy Manual CA-G-5\n\n"
+            "Supervisory Review Process and sound risk management practice."
+        ),
+        metadata=DocumentMetadata(
+            doc_id="hkma_spm_ca_g5_supervisory_review_2026",
+            title="",
+            source_path="hkma_spm_ca_g5_supervisory_review_2026.pdf",
+            file_format="pdf",
+        ),
+    )
+    enrich_metadata(hkma_doc)
+    assert hkma_doc.metadata.company == "HKMA"
+    assert hkma_doc.metadata.doc_type == "hkma_spm_module"
+
     sample_path = tmp_path / "qa_sample.jsonl"
     records = export_qa_sample([doc] * 25, sample_path, sample_ratio=0.05)
     assert len(records) == 2  # ceil(25 * 0.05)
