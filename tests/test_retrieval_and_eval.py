@@ -165,7 +165,8 @@ def test_bm25_financial_tokenizer_special_cases_and_title_boost() -> None:
     assert "银行" in trad_tokens  # bigram
     assert "压力" in trad_tokens
 
-    # BM25F additive title boost increases title term weight without distorting body dl
+    # BM25F saturated title boost increases title term weight without distorting body dl,
+    # strips redundant leading [citation] headers, and stays strictly bounded < k1 + 1.
     enc = BM25SparseEncoder(k1=1.5, b=0.75)
     body = "Quarterly operating margin improved across enterprise cloud workloads."
     plain_vec = enc.encode_document(body)
@@ -173,7 +174,15 @@ def test_bm25_financial_tokenizer_special_cases_and_title_boost() -> None:
     body_term_id = hash_term("workloads")
     title_term_id = hash_term("azure")
     assert boosted_vec[body_term_id] == pytest.approx(plain_vec[body_term_id])
-    assert boosted_vec[title_term_id] == pytest.approx(1.5)
+    expected_saturated = (1.5 * (1.5 + 1.0)) / (1.5 + 1.5)
+    assert boosted_vec[title_term_id] == pytest.approx(expected_saturated, rel=1e-4)
+    # Overlap between body + title saturates cleanly below k1 + 1 (= 2.5)
+    overlap_vec = enc.encode_document(
+        "[Microsoft Azure | FY26]\n" + body + " Azure Azure Azure",
+        title_boost_text="Microsoft Azure",
+        title_boost=1.5,
+    )
+    assert overlap_vec[title_term_id] < (enc.k1 + 1.0)
 
 
 def test_incremental_bm25_and_qdrant_modifier_idf_exact_scoring(tmp_path: Path) -> None:
@@ -1306,6 +1315,7 @@ def test_failed_staged_alias_rebuild_preserves_live_bm25_and_index(
         assert s1["indexed_documents"] == 1
         live_bm25 = pipe.bm25
         live_stats = dict(live_bm25.doc_token_stats)
+        assert isinstance(pipe.vector_store, QdrantHybridStore)
         live_backing = pipe.vector_store._resolve_alias_target("staged_live")
         assert live_backing is not None
 
@@ -1315,7 +1325,7 @@ def test_failed_staged_alias_rebuild_preserves_live_bm25_and_index(
             encoding="utf-8",
         )
 
-        def _boom(_staging_name: str) -> None:
+        def _boom(_staging_name: str, **_kwargs: Any) -> str | None:
             raise RuntimeError("Simulated alias promotion failure")
 
         monkeypatch.setattr(pipe.vector_store, "promote_staged_collection", _boom)

@@ -14,6 +14,11 @@ project:
   parsed_docs_path: "data/processed/parsed_docs.jsonl"
   dedup_report_path: "data/processed/dedup_report.json"
   embedding_batch_state_path: "data/processed/embedding_batch_state.json"
+  company_aliases_path: "config/company_aliases.yaml"
+  ingest_doc_batch_size: 32         # Stream docs in bounded-memory batches (0 disables batching)
+  ingest_lock_path: "data/processed/.ingest.lock"
+  ingest_lock_timeout_seconds: 0.0  # Fail fast if another ingestion run holds the lock (>0 waits)
+  max_stale_prune_ratio: 0.50       # Guard against accidental mass deletion on unmounted/empty dirs
 
 azure_openai:
   # Credentials and deployment names are loaded from environment / .env
@@ -125,6 +130,13 @@ vector_store:
   storage_path: "data/qdrant_storage"
   collection_name: "finance_enterprise_rag"
   url: null                         # Set QDRANT_URL env var for remote Qdrant server
+  prefer_grpc: false                # Use gRPC transport for remote Qdrant servers
+  timeout_seconds: 30               # Request timeout for remote Qdrant operations
+  max_retries: 3                    # Transient retries with exponential backoff on remote Qdrant
+  retry_base_seconds: 0.5
+  retry_max_seconds: 10.0
+  upsert_batch_size: 128            # Points per upsert call
+  bulk_defer_indexing: true         # Defer remote HNSW indexing + wait=False during bulk rebuilds
   distance: "cosine"
   hnsw_m: 16
   hnsw_ef_construction: 200
@@ -140,11 +152,16 @@ vector_store:
   dense_weight: 1.0
   sparse_weight: 1.0
   use_native_hybrid: true           # Single-request Qdrant Query API prefetch + fusion
+  use_grouped_search: false         # Cap coarse hits per doc_id natively via query_points_groups
+  grouped_search_group_size: 2
   use_collection_aliases: false     # Zero-downtime staging collection + atomic alias swap on --reset
   coarse_top_k: 100
   bm25_k1: 1.5
   bm25_b: 0.75
-  bm25_title_boost: 1.5             # Additive BM25F title/company/section term boost
+  bm25_title_boost: 1.5             # Saturated BM25F title/company/section field weight
+  bm25_avg_doc_len_drift_threshold: 0.25  # Warn/flag when incremental avg_doc_len drifts > 25%
+  store_bm25_in_parent_store: true  # Mirror BM25 stats in ParentStore KV for shared/replica access
+  sqlite_vacuum_after_reset: false  # Run SQLite VACUUM after full reset (WAL truncate always runs)
 
 reranker:
   enabled: true

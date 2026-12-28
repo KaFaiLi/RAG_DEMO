@@ -95,7 +95,9 @@ When developing a **feature**, **bug fix**, **refactor**, or any change that mod
 ## Repository Map & Data Flow
 
 ```text
-config/config.yaml                # Default hyperparameters, paths, and provider switches
+config/
+├── config.yaml                   # Default hyperparameters, paths, and provider switches
+└── company_aliases.yaml          # Unified canonical company alias & extraction keyword registry
 src/
 ├── config.py                     # AppConfig (Pydantic v2) + load_config() (YAML + .env + deep-merge overrides)
 ├── schemas.py                    # Pydantic v2 contracts (RawDocument, ParentChunk, ChildChunk, RetrievalFilter, etc.)
@@ -122,10 +124,12 @@ src/
 │   ├── azure_batch.py            # Offline AzureBatchEmbedder targeting strictly Azure OpenAI v1 /v1/embeddings (50k sharding, atomic resume state)
 │   └── contextual.py             # Optional async ContextualEnricher (no-op when disabled/mock, SQLite-cached)
 ├── indexing/
-│   ├── bm25.py                   # Stateless uint32 feature-hashed BM25SparseEncoder (Modifier.IDF, financial/CJK tokenizer, Trad->Simp, BM25F title boost)
-│   ├── parent_store.py           # SQLite v2 ParentStore (WAL, FK ON DELETE CASCADE, FTS5 documents_fts, ordered parent_index & neighbor hydration)
-│   ├── protocol.py               # HybridVectorStore Protocol contract
-│   └── vector_store.py           # QdrantHybridStore (Modifier.IDF, native RRF/DBSF fusion, grouped search, quantization, alias swaps, alias pre-filters)
+│   ├── bm25.py                   # Stateless uint32 feature-hashed BM25F encoder (Modifier.IDF, saturated title boost, 250-char Trad->Simp CJK, drift tracking)
+│   ├── entity_registry.py        # Shared YAML company alias loader used by metadata_extractor, Qdrant & ParentStore
+│   ├── ingest_lock.py            # Cross-platform advisory file + thread mutex guarding offline index writes
+│   ├── parent_store.py           # SQLite v2 ParentStore (concurrent WAL reads, atomic _write_tx/replace_all, FK cascade, FTS5, pre-parse source_files & KV)
+│   ├── protocol.py               # HybridVectorStore & ParentStoreProtocol contracts
+│   └── vector_store.py           # QdrantHybridStore (Modifier.IDF, RRF/DBSF, grouped search, quantization, tenant/ACL pre-filters, upsert-then-prune, alias rollback)
 ├── retrieval/
 │   ├── query_optimizer.py        # Query rewriting (anchored to reference_date), Multi-Query Expansion, and HyDE
 │   ├── hybrid_search.py          # Native Qdrant hybrid fusion or parallel dense+sparse weighted RRF (record_stage_traces for eval)
@@ -180,7 +184,7 @@ data/
   - Always wrap `EnterpriseRAGPipeline` (or direct `QdrantHybridStore` / SQLite store instances in tests) in `try: ... finally: pipeline.close()` so file locks release cleanly and parallel processes or `pytest` `tmp_path` teardown do not fail on Windows.
 - **Cache Keys, Delta Sync & Idempotent Re-Ingestion**:
   - Embedding cache v2 (`PRAGMA user_version = 2`, `float32` BLOB) uses role-namespaced keys `{role}:{sha256(normalize_text_for_cache(text))}:{model_version}` (`role` in `{"doc", "query"}`) and a canonical `model_version` shared across real-time and Azure Batch deployments (legacy v1 fails loudly). Vision cache keys follow `sha256(image_bytes):{ocr_engine}:{vision_model_version}`.
-  - `BM25SparseEncoder` uses stateless BLAKE2b `uint32` hashing (`hash_term`) paired with Qdrant `Modifier.IDF` (never multiply IDF client-side; legacy v1 JSON fails loudly). Incremental `reset=False` runs skip unchanged docs via composite signatures (including `enable_contextual_enrichment`; `--force-reindex` bypasses) and prune removed files across Qdrant, `ParentStore`, and BM25 stats when `limit is None`.
+  - `BM25SparseEncoder` uses stateless BLAKE2b `uint32` hashing (`hash_term`) paired with Qdrant `Modifier.IDF` (never multiply IDF client-side; legacy v1 JSON fails loudly). Incremental `reset=False` runs skip unchanged files pre-parse via `ParentStore.source_files` + composite signatures (`--force-reindex` bypasses), guard against empty-dir / mass pruning (`--allow-mass-prune` overrides), and verify cross-store consistency via `reconcile_index()`.
   - `ParentStore` v2 enforces `PRAGMA foreign_keys=ON` (`ON DELETE CASCADE` on `parents.doc_id -> documents.doc_id`) and FTS5 prefix catalog search. Always call `upsert_documents` before `upsert_parents`, and use `ON CONFLICT(doc_id) DO UPDATE` (never `INSERT OR REPLACE`) on `documents` so updates never cascade-delete `parents`.
   - Qdrant points use deterministic `uuid.uuid5(_NAMESPACE, child_id)` with streaming batch upserts and optional zero-downtime staging collection + atomic alias swap (`vector_store.use_collection_aliases: true`).
 - **Deterministic `doc_id` Alignment with Golden Evaluation**:

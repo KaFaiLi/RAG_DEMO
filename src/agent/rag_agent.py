@@ -143,9 +143,28 @@ def build_rag_agent(pipeline: EnterpriseRAGPipeline) -> Any:
     def list_indexed_documents(
         file_format: str | None = None,
         company: str | None = None,
+        query: str | None = None,
     ) -> str:
-        """List documents currently indexed in the RAG knowledge base with format, date & image counts."""
-        docs = pipeline.parent_store.list_documents(file_format=file_format, company=company)
+        """List or FTS5-search indexed documents with format, company, date & image counts."""
+        if query and query.strip():
+            docs = pipeline.parent_store.search_documents_fts(query.strip(), limit=25)
+            if file_format:
+                fmt_l = file_format.strip().lower()
+                docs = [d for d in docs if str(d.get("file_format", "")).lower() == fmt_l]
+            if company:
+                aliases = set(
+                    pipeline.entity_registry.aliases_for(company)
+                    if hasattr(pipeline, "entity_registry")
+                    else [company.strip().lower()]
+                )
+                comp_l = company.strip().lower()
+                docs = [
+                    d
+                    for d in docs
+                    if (c_val := str(d.get("company") or "").lower()) in aliases or comp_l in c_val
+                ]
+        else:
+            docs = pipeline.parent_store.list_documents(file_format=file_format, company=company)
         if not docs:
             return "No indexed documents matched the criteria."
         lines = [

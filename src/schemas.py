@@ -72,6 +72,9 @@ class DocumentMetadata(BaseModel):
     image_count: int = 0
     attachment_count: int = 0
     doc_hash: str | None = None
+    tenant_id: str | None = None
+    acl_groups: list[str] = Field(default_factory=list)
+    sensitivity: str | None = None
     extra: dict[str, Any] = Field(default_factory=dict)
 
 
@@ -121,6 +124,9 @@ class RetrievalFilter(BaseModel):
     doc_ids: list[str] | None = None
     has_tables: bool | None = None
     has_images: bool | None = None
+    tenant_id: str | None = None
+    acl_groups: list[str] | None = None
+    sensitivities: list[str] | None = None
 
     def is_empty(self) -> bool:
         return not any(
@@ -135,6 +141,9 @@ class RetrievalFilter(BaseModel):
                 self.doc_ids,
                 self.has_tables,
                 self.has_images,
+                self.tenant_id,
+                self.acl_groups,
+                self.sensitivities,
             )
         )
 
@@ -234,3 +243,19 @@ class EmbeddingBatchState(BaseModel):
     status: str = "submitted"
     created_at: str = Field(default_factory=lambda: datetime.now(UTC).isoformat())
     updated_at: str = Field(default_factory=lambda: datetime.now(UTC).isoformat())
+
+
+class IndexHealthReport(BaseModel):
+    """Cross-store reconciliation & drift telemetry produced after indexing or on demand."""
+
+    healthy: bool
+    qdrant_points: int
+    parent_store_documents: int
+    parent_store_parents: int
+    parent_store_expected_chunks: int
+    bm25_num_chunks: int
+    bm25_avg_doc_len: float
+    bm25_avg_doc_len_drift_ratio: float = 0.0
+    orphaned_staging_collections: list[str] = Field(default_factory=list)
+    issues: list[str] = Field(default_factory=list)
+    checked_at: datetime = Field(default_factory=lambda: datetime.now(UTC))
