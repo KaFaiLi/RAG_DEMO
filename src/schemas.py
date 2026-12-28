@@ -1,0 +1,214 @@
+"""Pydantic v2 data contracts enforced across every stage of the RAG pipeline."""
+
+from __future__ import annotations
+
+from datetime import UTC, date, datetime
+from typing import Any, Literal
+
+from pydantic import BaseModel, Field
+
+
+class ImageAsset(BaseModel):
+    """Metadata and extracted textual/visual understanding for an embedded or standalone image."""
+
+    image_id: str
+    parent_doc_id: str
+    image_path: str
+    source_location: str = Field(
+        default="",
+        description="Origin inside the document, e.g., 'page_3', 'slide_5', 'sheet_Revenue', 'cid:chart1'.",
+    )
+    width: int = 0
+    height: int = 0
+    sha256: str = ""
+    table_detected: bool = False
+    description: str | None = None
+    ocr_text: str | None = None
+    vision_model: str | None = None
+
+
+class AttachmentAsset(BaseModel):
+    """Metadata for an attachment extracted from an email (.msg / .eml)."""
+
+    filename: str
+    saved_path: str
+    content_type: str | None = None
+    size_bytes: int = 0
+    nested_doc_id: str | None = None
+
+
+class DocumentMetadata(BaseModel):
+    """Rich metadata schema for citations, pre-filtering, and lineage tracking."""
+
+    doc_id: str
+    title: str
+    section: str | None = None
+    doc_date: date | None = None
+    doc_type: str | None = None
+    source_path: str
+    page_num: int | None = None
+
+    # Extended enterprise finance & multimodal fields
+    file_format: str = "txt"
+    company: str | None = None
+    fiscal_period: str | None = None
+    category: str | None = None
+    source_url: str | None = None
+    slide_num: int | None = None
+    sheet_name: str | None = None
+    total_pages: int | None = None
+    total_sheets: int | None = None
+    email_from: str | None = None
+    email_to: str | None = None
+    email_cc: str | None = None
+    email_subject: str | None = None
+    parent_email_doc_id: str | None = None
+    has_tables: bool = False
+    has_images: bool = False
+    image_count: int = 0
+    attachment_count: int = 0
+    doc_hash: str | None = None
+    extra: dict[str, Any] = Field(default_factory=dict)
+
+
+class RawDocument(BaseModel):
+    """Parsed document ready for QA sampling, deduplication, and chunking."""
+
+    doc_id: str
+    content: str
+    metadata: DocumentMetadata
+    images: list[ImageAsset] = Field(default_factory=list)
+    attachments: list[AttachmentAsset] = Field(default_factory=list)
+
+
+class ParentChunk(BaseModel):
+    """Large semantic context window (~1024 tokens) stored for hydration after reranking."""
+
+    parent_id: str
+    doc_id: str
+    text: str
+    token_count: int = 0
+    metadata: DocumentMetadata
+
+
+class ChildChunk(BaseModel):
+    """Fine-grained retrieval unit (~256 tokens) indexed in both dense and sparse stores."""
+
+    child_id: str
+    parent_id: str
+    doc_id: str
+    text: str
+    token_count: int = 0
+    dense_vector: list[float] | None = None
+    sparse_vector: dict[int, float] | None = None
+    metadata: DocumentMetadata
+
+
+class RetrievalFilter(BaseModel):
+    """Pre-filter criteria executed before ANN vector search in Qdrant."""
+
+    doc_types: list[str] | None = None
+    file_formats: list[str] | None = None
+    companies: list[str] | None = None
+    fiscal_periods: list[str] | None = None
+    date_from: date | None = None
+    date_to: date | None = None
+    doc_ids: list[str] | None = None
+    has_tables: bool | None = None
+    has_images: bool | None = None
+
+    def is_empty(self) -> bool:
+        return not any(
+            v is not None and v != []
+            for v in (
+                self.doc_types,
+                self.file_formats,
+                self.companies,
+                self.fiscal_periods,
+                self.date_from,
+                self.date_to,
+                self.doc_ids,
+                self.has_tables,
+                self.has_images,
+            )
+        )
+
+
+class RetrievalResult(BaseModel):
+    """Hydrated retrieval hit returned by hybrid search / reranker pipelines."""
+
+    child_id: str
+    parent_id: str
+    doc_id: str
+    child_text: str = ""
+    parent_text: str
+    score: float
+    source: Literal["dense", "sparse", "hybrid_rrf", "reranked"]
+    metadata: DocumentMetadata
+    stage_scores: dict[str, float] = Field(default_factory=dict)
+
+
+class SearchTrace(BaseModel):
+    """Stage-by-stage trace recorded for evaluation debugging and bad-case attribution."""
+
+    raw_query: str
+    rewritten_query: str | None = None
+    sub_queries: list[str] = Field(default_factory=list)
+    hyde_document: str | None = None
+    dense_top10: list[str] = Field(default_factory=list)
+    sparse_top10: list[str] = Field(default_factory=list)
+    rrf_top10: list[str] = Field(default_factory=list)
+    rerank_top10: list[str] = Field(default_factory=list)
+    timings_ms: dict[str, float] = Field(default_factory=dict)
+
+
+class DedupReport(BaseModel):
+    """Summary of MinHash + LSH near-duplicate removal."""
+
+    total_input: int
+    total_kept: int
+    total_dropped: int
+    jaccard_threshold: float
+    dropped_ids: list[str] = Field(default_factory=list)
+    duplicate_pairs: list[dict[str, Any]] = Field(default_factory=list)
+
+
+class GoldenQuery(BaseModel):
+    """Offline evaluation item grounded in the indexed corpus."""
+
+    query_id: str
+    query: str
+    expected_doc_ids: list[str]
+    relevance_grades: dict[str, int] = Field(default_factory=dict)
+    filters: RetrievalFilter | None = None
+    tags: list[str] = Field(default_factory=list)
+    notes: str | None = None
+
+
+class BadCaseRecord(BaseModel):
+    """Failed query (Hit Rate@5 == 0) written to data/eval/bad_cases.jsonl."""
+
+    query_id: str
+    raw_query: str
+    expected_doc_ids: list[str]
+    tags: list[str] = Field(default_factory=list)
+    rewritten_query: str | None = None
+    dense_top10: list[str] = Field(default_factory=list)
+    sparse_top10: list[str] = Field(default_factory=list)
+    rrf_top10: list[str] = Field(default_factory=list)
+    rerank_top10: list[str] = Field(default_factory=list)
+    failure_stage: str = "unknown"
+
+
+class EvalReport(BaseModel):
+    """Aggregated offline evaluation metrics for a retrieval configuration."""
+
+    mode: str
+    timestamp: datetime = Field(default_factory=lambda: datetime.now(UTC))
+    total_queries: int
+    recall_at_k: dict[str, float]
+    hit_rate_at_k: dict[str, float]
+    mrr: float
+    ndcg_at_10: float
+    bad_case_count: int
+    avg_latency_ms: float = 0.0

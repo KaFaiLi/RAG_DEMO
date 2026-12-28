@@ -1,0 +1,32 @@
+# Python & uv
+.venv/
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+.ruff_cache/
+dist/
+build/
+
+# Secrets
+.env
+.env.local
+
+# Generated runtime data / vector DB / caches
+data/raw/*
+!data/raw/manifest.json
+data/processed/
+data/qdrant_storage/
+data/embedding_cache.db
+data/vision_cache.db
+data/parent_store.db
+data/eval/bad_cases.jsonl
+data/eval/reports/
+*.db-shm
+*.db-wal
+
+# OS / IDE
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/

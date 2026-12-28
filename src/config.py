@@ -1,0 +1,209 @@
+"""Centralized configuration loader combining config/config.yaml and .env secrets."""
+
+from __future__ import annotations
+
+import os
+from pathlib import Path
+from typing import Any, Literal
+
+import yaml
+from dotenv import load_dotenv
+from pydantic import BaseModel, Field
+
+load_dotenv(override=False)
+
+PROJECT_ROOT = Path(__file__).resolve().parent.parent
+
+
+class ProjectConfig(BaseModel):
+    name: str = "enterprise-finance-rag"
+    raw_data_dir: str = "data/raw"
+    processed_dir: str = "data/processed"
+    images_dir: str = "data/processed/images"
+    eval_dir: str = "data/eval"
+    manifest_path: str = "data/raw/manifest.json"
+    parent_store_path: str = "data/parent_store.db"
+    bm25_stats_path: str = "data/processed/bm25_stats.json"
+    parsed_docs_path: str = "data/processed/parsed_docs.jsonl"
+    dedup_report_path: str = "data/processed/dedup_report.json"
+
+
+class AzureOpenAIConfig(BaseModel):
+    api_version_default: str = "2025-04-01-preview"
+    max_retries: int = 4
+    timeout_seconds: int = 60
+    temperature: float = 0.0
+
+
+class PreprocessingConfig(BaseModel):
+    ocr_engine: Literal["azure_vision", "paddleocr", "none"] = "azure_vision"
+    enable_vision_descriptions: bool = True
+    max_images_per_doc: int = 12
+    min_image_width: int = 120
+    min_image_height: int = 80
+    enhance_images_for_ocr: bool = True
+    qa_sample_ratio: float = 0.05
+    qa_sample_path: str = "data/processed/qa_sample.jsonl"
+    dedup_jaccard_threshold: float = 0.85
+    dedup_num_perm: int = 128
+    dedup_scope: Literal["document", "chunk"] = "document"
+    max_xlsx_rows_per_chunk_block: int = 45
+    max_xlsx_sheets_per_workbook: int = 40
+    excel_priority_sheets_first: bool = True
+    use_llm_metadata_fallback: bool = False
+    vision_cache_path: str = "data/vision_cache.db"
+
+
+class ChunkingConfig(BaseModel):
+    parent_token_size: int = 1024
+    parent_max_token_size: int = 1200
+    child_token_size: int = 256
+    child_overlap_ratio: float = 0.15
+    tiktoken_encoding: str = "cl100k_base"
+    separators: list[str] = Field(
+        default_factory=lambda: [
+            "\n# ",
+            "\n## ",
+            "\n### ",
+            "\n\n",
+            "\n",
+            "。",
+            "！",
+            "？",
+            "；",
+            ". ",
+            " ",
+        ]
+    )
+
+
+class EmbeddingConfig(BaseModel):
+    provider: Literal["azure", "mock"] = "azure"
+    model_name: str = "text-embedding-3-large"
+    dimensions: int = 3072
+    mock_dimensions: int = 256
+    max_tokens: int = 8191
+    batch_size: int = 32
+    max_concurrency: int = 4
+    cache_path: str = "data/embedding_cache.db"
+
+    @property
+    def active_dimensions(self) -> int:
+        if self.provider == "mock":
+            return self.mock_dimensions
+        env_dim = os.getenv("AZURE_OPENAI_EMBEDDING_DIMENSIONS")
+        if env_dim and env_dim.strip().isdigit():
+            return int(env_dim.strip())
+        return self.dimensions
+
+
+class LLMConfig(BaseModel):
+    provider: Literal["azure", "mock"] = "azure"
+    model_name: str = "gpt-4o"
+    fast_model_name: str = "gpt-4o-mini"
+    vision_model_name: str = "gpt-4o"
+
+
+class VectorStoreConfig(BaseModel):
+    backend: Literal["qdrant"] = "qdrant"
+    storage_path: str = "data/qdrant_storage"
+    collection_name: str = "finance_enterprise_rag"
+    url: str | None = None
+    distance: Literal["cosine", "dot", "euclid"] = "cosine"
+    index_type: Literal["hnsw", "ivf_pq", "diskann"] = "hnsw"
+    hnsw_m: int = 16
+    hnsw_ef_construction: int = 200
+    hnsw_ef: int = 64
+    rrf_k: int = 60
+    coarse_top_k: int = 100
+    bm25_k1: float = 1.5
+    bm25_b: float = 0.75
+
+
+class RerankerConfig(BaseModel):
+    enabled: bool = True
+    provider: Literal["azure_llm", "cross_encoder", "lexical", "none"] = "azure_llm"
+    model_name: str = "gpt-4o-mini"
+    candidate_limit: int = 20
+    final_top_k: int = 5
+    max_chunks_per_doc: int = 2
+
+
+class QueryOptimizerConfig(BaseModel):
+    enable_rewriting: bool = True
+    enable_hyde: bool = False
+    enable_multi_query: bool = False
+    multi_query_count: int = 3
+    reference_date: str = "2026-12-27"
+
+
+class AgentConfig(BaseModel):
+    max_iterations: int = 8
+    default_top_k: int = 6
+    enable_excel_tool: bool = True
+    enable_image_tool: bool = True
+    enable_calculator_tool: bool = True
+
+
+class EvaluationConfig(BaseModel):
+    golden_dataset_path: str = "data/eval/golden.jsonl"
+    bad_cases_path: str = "data/eval/bad_cases.jsonl"
+    reports_dir: str = "data/eval/reports"
+    recall_ks: list[int] = Field(default_factory=lambda: [5, 10, 50, 100])
+    hit_rate_ks: list[int] = Field(default_factory=lambda: [1, 3, 5, 10])
+    ndcg_k: int = 10
+
+
+class AppConfig(BaseModel):
+    project: ProjectConfig = Field(default_factory=ProjectConfig)
+    azure_openai: AzureOpenAIConfig = Field(default_factory=AzureOpenAIConfig)
+    preprocessing: PreprocessingConfig = Field(default_factory=PreprocessingConfig)
+    chunking: ChunkingConfig = Field(default_factory=ChunkingConfig)
+    embedding: EmbeddingConfig = Field(default_factory=EmbeddingConfig)
+    llm: LLMConfig = Field(default_factory=LLMConfig)
+    vector_store: VectorStoreConfig = Field(default_factory=VectorStoreConfig)
+    reranker: RerankerConfig = Field(default_factory=RerankerConfig)
+    query_optimizer: QueryOptimizerConfig = Field(default_factory=QueryOptimizerConfig)
+    agent: AgentConfig = Field(default_factory=AgentConfig)
+    evaluation: EvaluationConfig = Field(default_factory=EvaluationConfig)
+    root_dir: Path = PROJECT_ROOT
+
+    def resolve_path(self, rel_or_abs: str | Path) -> Path:
+        p = Path(rel_or_abs)
+        return p if p.is_absolute() else (self.root_dir / p)
+
+
+def _deep_merge(base: dict[str, Any], override: dict[str, Any]) -> dict[str, Any]:
+    merged = dict(base)
+    for k, v in override.items():
+        if isinstance(v, dict) and isinstance(merged.get(k), dict):
+            merged[k] = _deep_merge(merged[k], v)
+        else:
+            merged[k] = v
+    return merged
+
+
+def load_config(
+    config_path: str | Path | None = None,
+    overrides: dict[str, Any] | None = None,
+) -> AppConfig:
+    """Load YAML config with optional env var and programmatic overrides."""
+    load_dotenv(override=False)
+    path_str = config_path or os.getenv("RAG_CONFIG_PATH") or "config/config.yaml"
+    cfg_path = Path(path_str)
+    if not cfg_path.is_absolute():
+        cfg_path = PROJECT_ROOT / cfg_path
+
+    raw: dict[str, Any] = {}
+    if cfg_path.exists():
+        loaded = yaml.safe_load(cfg_path.read_text(encoding="utf-8"))
+        if isinstance(loaded, dict):
+            raw = loaded
+
+    if env_qdrant_url := os.getenv("QDRANT_URL"):
+        raw.setdefault("vector_store", {})["url"] = env_qdrant_url
+
+    if overrides:
+        raw = _deep_merge(raw, overrides)
+
+    return AppConfig.model_validate(raw)

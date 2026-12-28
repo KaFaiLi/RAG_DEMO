@@ -1,0 +1,123 @@
+"""Offline evaluation CLI running golden QA dataset across dense/sparse/hybrid/rerank modes."""
+
+from __future__ import annotations
+
+import argparse
+import logging
+import time
+from typing import Any
+
+from rich.console import Console
+from rich.table import Table
+from src.config import load_config
+from src.evaluation.metrics import (
+    compute_eval_report,
+    load_golden_dataset,
+    save_eval_report,
+    write_bad_cases,
+)
+from src.pipeline import EnterpriseRAGPipeline
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description="Evaluate Enterprise Finance RAG pipeline.")
+    parser.add_argument("--config", type=str, default=None)
+    parser.add_argument("--golden", type=str, default=None, help="Path to golden.jsonl")
+    parser.add_argument("--provider", choices=["azure", "mock"], default=None)
+    parser.add_argument(
+        "--modes",
+        nargs="+",
+        default=["dense", "sparse", "hybrid", "hybrid_rerank"],
+        choices=["dense", "sparse", "hybrid", "hybrid_rerank"],
+    )
+    parser.add_argument("--log-level", type=str, default="WARNING")
+    args = parser.parse_args()
+
+    logging.basicConfig(level=getattr(logging, args.log_level.upper(), logging.WARNING))
+
+    overrides: dict[str, Any] = {}
+    if args.provider:
+        overrides["embedding"] = {"provider": args.provider}
+        overrides["llm"] = {"provider": args.provider}
+        if args.provider == "mock":
+            overrides["reranker"] = {"provider": "lexical"}
+
+    config = load_config(config_path=args.config, overrides=overrides or None)
+    console = Console(width=140)
+    golden_path = config.resolve_path(args.golden or config.evaluation.golden_dataset_path)
+    queries = load_golden_dataset(golden_path)
+    console.print(f"[bold cyan]Loaded {len(queries)} golden queries[/bold cyan] from {golden_path}")
+
+    pipeline = EnterpriseRAGPipeline(config, enable_llm_components=True)
+    reports_dir = config.resolve_path(config.evaluation.reports_dir)
+    bad_cases_path = config.resolve_path(config.evaluation.bad_cases_path)
+
+    table = Table(title=f"RAG Retrieval Benchmark (provider={config.embedding.provider})")
+    table.add_column("Mode", style="bold")
+    for k in config.evaluation.hit_rate_ks:
+        table.add_column(f"HR@{k}")
+    for k in config.evaluation.recall_ks:
+        table.add_column(f"R@{k}")
+    table.add_column("MRR")
+    table.add_column(f"NDCG@{config.evaluation.ndcg_k}")
+    table.add_column("Bad@5")
+    table.add_column("Latency(ms)")
+
+    try:
+        for mode in args.modes:
+            ranked_lists: list[list[str]] = []
+            traces = []
+            latencies: list[float] = []
+            for gq in queries:
+                t0 = time.perf_counter()
+                hits, trace = pipeline.retrieve(
+                    query=gq.query,
+                    filters=gq.filters,
+                    mode=mode,
+                    use_query_optimizer=(mode == "hybrid_rerank"),
+                    apply_rerank=(mode == "hybrid_rerank"),
+                    top_k=max(config.evaluation.recall_ks),
+                    # Disable per-doc cap only when computing deep Recall@50/100 accurately
+                )
+                latencies.append((time.perf_counter() - t0) * 1000)
+                ranked_lists.append([h.doc_id for h in hits])
+                traces.append(trace)
+
+            report, bad_cases = compute_eval_report(
+                mode=mode,
+                queries=queries,
+                ranked_lists=ranked_lists,
+                traces=traces,
+                recall_ks=config.evaluation.recall_ks,
+                hit_rate_ks=config.evaluation.hit_rate_ks,
+                ndcg_k=config.evaluation.ndcg_k,
+                latencies_ms=latencies,
+            )
+            save_eval_report(report, reports_dir / f"eval_{mode}_{config.embedding.provider}.json")
+            if mode == args.modes[-1]:
+                write_bad_cases(bad_cases, bad_cases_path)
+
+            row = [mode]
+            row.extend(
+                f"{report.hit_rate_at_k[f'HR@{k}']:.3f}" for k in config.evaluation.hit_rate_ks
+            )
+            row.extend(f"{report.recall_at_k[f'R@{k}']:.3f}" for k in config.evaluation.recall_ks)
+            row.extend(
+                [
+                    f"{report.mrr:.3f}",
+                    f"{report.ndcg_at_10:.3f}",
+                    str(report.bad_case_count),
+                    f"{report.avg_latency_ms:.1f}",
+                ]
+            )
+            table.add_row(*row)
+    finally:
+        pipeline.close()
+
+    console.print(table)
+    console.print(f"Reports saved to {reports_dir}; bad cases written to {bad_cases_path}")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

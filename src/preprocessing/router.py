@@ -1,0 +1,316 @@
+"""Unified document parser router handling PDF, XLSX, PPTX, DOCX, MSG, EML, Images, and text."""
+
+from __future__ import annotations
+
+import csv
+import hashlib
+import io
+import json
+import logging
+from pathlib import Path
+from typing import Any
+
+from src.config import AppConfig
+from src.preprocessing.image_processor import ImageAnalyzer
+from src.preprocessing.ocr_parser import (
+    parse_image_document,
+    parse_pdf_document,
+    rows_to_markdown_table,
+)
+from src.preprocessing.office_parsers import (
+    parse_docx_document,
+    parse_eml_document,
+    parse_msg_document,
+    parse_pptx_document,
+    parse_xlsx_document,
+)
+from src.schemas import DocumentMetadata, RawDocument
+
+logger = logging.getLogger(__name__)
+
+SUPPORTED_EXTENSIONS = {
+    ".pdf",
+    ".xlsx",
+    ".xlsm",
+    ".pptx",
+    ".docx",
+    ".msg",
+    ".eml",
+    ".png",
+    ".jpg",
+    ".jpeg",
+    ".webp",
+    ".tiff",
+    ".bmp",
+    ".md",
+    ".txt",
+    ".csv",
+}
+
+
+def compute_file_sha256(path: Path) -> str:
+    h = hashlib.sha256()
+    with path.open("rb") as f:
+        for chunk in iter(lambda: f.read(65536), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def make_doc_id(path: Path, prefix: str = "") -> str:
+    slug = "".join(ch.lower() if ch.isalnum() else "_" for ch in path.stem).strip("_")
+    slug = "_".join(part for part in slug.split("_") if part)[:48]
+    if prefix:
+        return f"{prefix}__{slug}"
+    return slug or hashlib.sha256(str(path).encode("utf-8")).hexdigest()[:12]
+
+
+def _load_manifest_map(manifest_path: Path) -> dict[str, dict[str, Any]]:
+    if not manifest_path.exists():
+        return {}
+    try:
+        data = json.loads(manifest_path.read_text(encoding="utf-8"))
+        entries = data.get("files", [])
+        return {str(e["filename"]): e for e in entries if "filename" in e}
+    except Exception as exc:
+        logger.warning("Failed to read manifest %s: %s", manifest_path, exc)
+        return {}
+
+
+def _parse_text_or_csv(path: Path, doc_id: str, source_url: str | None = None) -> RawDocument:
+    ext = path.suffix.lstrip(".").lower()
+    raw = path.read_text(encoding="utf-8", errors="replace")
+    has_tables = False
+    if ext == "csv":
+        reader = csv.reader(io.StringIO(raw))
+        rows = list(reader)[:1000]
+        md = rows_to_markdown_table(rows)
+        content = f"# {path.stem.replace('_', ' ').title()}\n\n{md}" if md else raw
+        has_tables = bool(md)
+    else:
+        content = raw
+
+    metadata = DocumentMetadata(
+        doc_id=doc_id,
+        title=path.stem.replace("_", " ").title(),
+        source_path=str(path),
+        file_format=ext,
+        source_url=source_url,
+        has_tables=has_tables,
+    )
+    return RawDocument(doc_id=doc_id, content=content, metadata=metadata)
+
+
+def _enrich_doc_with_vision(
+    doc: RawDocument,
+    analyzer: ImageAnalyzer | None,
+    max_images: int,
+) -> RawDocument:
+    """Replace ``[IMAGE_REF:<id>]`` markers with Vision/OCR descriptions inline."""
+    if not doc.images:
+        return doc
+
+    analyzed_blocks: list[str] = []
+    content = doc.content
+    context_hint = f"{doc.metadata.title} ({doc.metadata.file_format})"
+
+    for asset in doc.images[:max_images]:
+        if analyzer is not None and analyzer.ocr_engine != "none":
+            analyzer.analyze(asset, context_hint=context_hint)
+        marker = f"[IMAGE_REF:{asset.image_id}]"
+        if asset.description:
+            replacement = (
+                f"\n> **Visual Content ({asset.source_location} | "
+                f"{asset.width}x{asset.height} | model={asset.vision_model or 'ocr'}):**\n"
+                + "\n".join(f"> {line}" for line in asset.description.splitlines())
+                + "\n"
+            )
+            if marker in content:
+                content = content.replace(marker, replacement)
+            else:
+                analyzed_blocks.append(replacement)
+        else:
+            # Keep compact metadata reference even when Vision/OCR is disabled
+            fallback = (
+                f"[Extracted Image: {asset.source_location} | {asset.width}x{asset.height}px | "
+                f"table_detected={asset.table_detected} | file={Path(asset.image_path).name}]"
+            )
+            if marker in content:
+                content = content.replace(marker, fallback)
+
+    if analyzed_blocks:
+        content = content + "\n\n## Visual & Chart Transcripts\n\n" + "\n\n".join(analyzed_blocks)
+
+    doc.content = content
+    return doc
+
+
+def parse_single_file(
+    path: Path,
+    config: AppConfig,
+    analyzer: ImageAnalyzer | None = None,
+    manifest_entry: dict[str, Any] | None = None,
+    parent_email_doc_id: str | None = None,
+    doc_id_override: str | None = None,
+    _depth: int = 0,
+) -> list[RawDocument]:
+    """Parse one file (and recursively any non-image email attachments) into ``RawDocument``s."""
+    ext = path.suffix.lower()
+    if ext not in SUPPORTED_EXTENSIONS:
+        logger.debug("Skipping unsupported file extension: %s", path.name)
+        return []
+
+    doc_id = doc_id_override or make_doc_id(path, prefix=parent_email_doc_id or "")
+    images_root = config.resolve_path(config.project.images_dir)
+    attachments_root = config.resolve_path(config.project.processed_dir) / "attachments"
+    prep = config.preprocessing
+    source_url = (
+        str(manifest_entry["url"]) if manifest_entry and manifest_entry.get("url") else None
+    )
+
+    if ext == ".pdf":
+        doc = parse_pdf_document(
+            path=path,
+            doc_id=doc_id,
+            images_root=images_root,
+            min_image_width=prep.min_image_width,
+            min_image_height=prep.min_image_height,
+            max_images_per_doc=prep.max_images_per_doc,
+            source_url=source_url,
+        )
+    elif ext in {".xlsx", ".xlsm"}:
+        doc = parse_xlsx_document(
+            path=path,
+            doc_id=doc_id,
+            images_root=images_root,
+            max_rows_per_block=prep.max_xlsx_rows_per_chunk_block,
+            max_sheets=prep.max_xlsx_sheets_per_workbook,
+            priority_sheets_first=prep.excel_priority_sheets_first,
+            min_image_width=prep.min_image_width,
+            min_image_height=prep.min_image_height,
+            max_images_per_doc=prep.max_images_per_doc,
+            source_url=source_url,
+        )
+    elif ext == ".pptx":
+        doc = parse_pptx_document(
+            path=path,
+            doc_id=doc_id,
+            images_root=images_root,
+            min_image_width=prep.min_image_width,
+            min_image_height=prep.min_image_height,
+            max_images_per_doc=prep.max_images_per_doc,
+            source_url=source_url,
+        )
+    elif ext == ".docx":
+        doc = parse_docx_document(
+            path=path,
+            doc_id=doc_id,
+            images_root=images_root,
+            min_image_width=prep.min_image_width,
+            min_image_height=prep.min_image_height,
+            max_images_per_doc=prep.max_images_per_doc,
+            source_url=source_url,
+        )
+    elif ext == ".msg":
+        doc = parse_msg_document(
+            path=path,
+            doc_id=doc_id,
+            images_root=images_root,
+            attachments_root=attachments_root,
+            min_image_width=min(80, prep.min_image_width),
+            min_image_height=min(60, prep.min_image_height),
+            max_images_per_doc=prep.max_images_per_doc,
+            source_url=source_url,
+        )
+    elif ext == ".eml":
+        doc = parse_eml_document(
+            path=path,
+            doc_id=doc_id,
+            images_root=images_root,
+            attachments_root=attachments_root,
+            min_image_width=min(80, prep.min_image_width),
+            min_image_height=min(60, prep.min_image_height),
+            max_images_per_doc=prep.max_images_per_doc,
+            source_url=source_url,
+        )
+    elif ext in {".png", ".jpg", ".jpeg", ".webp", ".tiff", ".bmp"}:
+        doc = parse_image_document(
+            path=path,
+            doc_id=doc_id,
+            images_root=images_root,
+            source_url=source_url,
+        )
+    else:
+        doc = _parse_text_or_csv(path, doc_id=doc_id, source_url=source_url)
+
+    doc.metadata.doc_hash = compute_file_sha256(path)
+    if parent_email_doc_id:
+        doc.metadata.parent_email_doc_id = parent_email_doc_id
+    if manifest_entry:
+        doc.metadata.company = manifest_entry.get("company") or doc.metadata.company
+        doc.metadata.doc_type = manifest_entry.get("doc_type") or doc.metadata.doc_type
+        doc.metadata.category = manifest_entry.get("category") or doc.metadata.category
+        if manifest_entry.get("description"):
+            doc.metadata.extra["manifest_description"] = manifest_entry["description"]
+
+    if prep.enable_vision_descriptions:
+        doc = _enrich_doc_with_vision(doc, analyzer=analyzer, max_images=prep.max_images_per_doc)
+    else:
+        doc = _enrich_doc_with_vision(doc, analyzer=None, max_images=prep.max_images_per_doc)
+
+    results = [doc]
+
+    # Recursively parse extracted email file attachments (depth-capped to prevent loops)
+    if _depth < 2 and doc.attachments:
+        for att in doc.attachments:
+            att_path = Path(att.saved_path)
+            if att_path.exists() and att_path.suffix.lower() in SUPPORTED_EXTENSIONS:
+                try:
+                    nested_docs = parse_single_file(
+                        path=att_path,
+                        config=config,
+                        analyzer=analyzer,
+                        parent_email_doc_id=doc.doc_id,
+                        _depth=_depth + 1,
+                    )
+                    if nested_docs:
+                        att.nested_doc_id = nested_docs[0].doc_id
+                        results.extend(nested_docs)
+                except Exception as exc:
+                    logger.warning(
+                        "Failed parsing email attachment %s from %s: %s",
+                        att.filename,
+                        doc.doc_id,
+                        exc,
+                    )
+
+    return results
+
+
+def parse_directory(
+    raw_dir: Path,
+    config: AppConfig,
+    analyzer: ImageAnalyzer | None = None,
+    limit: int | None = None,
+) -> list[RawDocument]:
+    """Parse all supported documents under ``raw_dir`` deterministically."""
+    manifest_map = _load_manifest_map(config.resolve_path(config.project.manifest_path))
+    files = sorted(
+        p for p in raw_dir.rglob("*") if p.is_file() and p.suffix.lower() in SUPPORTED_EXTENSIONS
+    )
+    if limit is not None:
+        files = files[:limit]
+
+    all_docs: list[RawDocument] = []
+    for path in files:
+        logger.info("Parsing [%s] %s", path.suffix.lstrip(".").lower(), path.name)
+        try:
+            docs = parse_single_file(
+                path=path,
+                config=config,
+                analyzer=analyzer,
+                manifest_entry=manifest_map.get(path.name),
+            )
+            all_docs.extend(docs)
+        except Exception as exc:
+            logger.exception("Failed to parse %s: %s", path.name, exc)
+    return all_docs
