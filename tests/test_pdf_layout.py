@@ -237,7 +237,8 @@ def test_pdf_scanned_and_hybrid_pages_rasterized(tmp_path: Path) -> None:
 
     parsed_scan = parse_pdf_document(scanned_pdf, "scanned", tmp_path / "imgs_scan")
     assert parsed_scan.metadata.extra["pdf_page_kinds"]["scanned"] == 1
-    assert any(img.source_location == "scanned_page_1" for img in parsed_scan.images)
+    assert len(parsed_scan.images) == 1
+    assert parsed_scan.images[0].source_location == "scanned_page_1"
     assert "[IMAGE_REF:" in parsed_scan.content
 
     # 2) Hybrid page: meaningful text + large chart covering >= 50% of page area

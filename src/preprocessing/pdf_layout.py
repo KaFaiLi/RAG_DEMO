@@ -869,7 +869,38 @@ def extract_pdf_layout(
                 )
                 total_running_removed += removed_cnt
 
-                # 2. Extract embedded raster images + their page positions
+                # 2. Assess text quality FIRST (scanned or broken font encoding?)
+                # Running this before embedded image extraction prevents saving a duplicate
+                # orphaned `page_N` image alongside `scanned_page_N` on image-only scanned PDFs.
+                alnum_chars, non_ws_chars, garbled_ratio = _compute_garbled_ratio(lines)
+                is_garbled = non_ws_chars > 0 and garbled_ratio > options.max_garbled_ratio
+                is_scanned = alnum_chars < options.min_text_chars or is_garbled
+
+                if is_scanned:
+                    page_kinds["scanned"] += 1
+                    prev_page_trailing_table = None
+                    parts = [f"## Page {page_num}"]
+                    if len(images) < max_images_per_doc:
+                        pix = page.get_pixmap(dpi=options.raster_dpi)
+                        asset = save_image_asset(
+                            data=pix.tobytes("png"),
+                            out_dir=doc_images_dir,
+                            parent_doc_id=doc_id,
+                            source_location=f"scanned_page_{page_num}",
+                            index=len(images),
+                            min_width=min_image_width,
+                            min_height=min_image_height,
+                        )
+                        if asset and asset.sha256 not in seen_img_hashes:
+                            seen_img_hashes.add(asset.sha256)
+                            images.append(asset)
+                            parts.append(f"[IMAGE_REF:{asset.image_id}]")
+                        elif asset:
+                            Path(asset.image_path).unlink(missing_ok=True)
+                    page_blocks.append("\n\n".join(parts))
+                    continue
+
+                # 3. Extract embedded raster images + their page positions
                 img_elements: list[LayoutElement] = []
                 img_bboxes: list[BBox] = []
                 seen_xrefs_on_page: set[int] = set()
@@ -923,37 +954,6 @@ def extract_pdf_layout(
                             Path(asset.image_path).unlink(missing_ok=True)
                     except Exception:
                         continue
-
-                # 3. Assess text quality (scanned or broken font encoding?)
-                alnum_chars, non_ws_chars, garbled_ratio = _compute_garbled_ratio(lines)
-                is_garbled = non_ws_chars > 0 and garbled_ratio > options.max_garbled_ratio
-                is_scanned = alnum_chars < options.min_text_chars or is_garbled
-
-                if is_scanned:
-                    page_kinds["scanned"] += 1
-                    prev_page_trailing_table = None
-                    parts = [f"## Page {page_num}"]
-                    if len(images) < max_images_per_doc:
-                        pix = page.get_pixmap(dpi=options.raster_dpi)
-                        asset = save_image_asset(
-                            data=pix.tobytes("png"),
-                            out_dir=doc_images_dir,
-                            parent_doc_id=doc_id,
-                            source_location=f"scanned_page_{page_num}",
-                            index=len(images),
-                            min_width=min_image_width,
-                            min_height=min_image_height,
-                        )
-                        if asset and asset.sha256 not in seen_img_hashes:
-                            seen_img_hashes.add(asset.sha256)
-                            images.append(asset)
-                            parts.append(f"[IMAGE_REF:{asset.image_id}]")
-                        elif asset:
-                            Path(asset.image_path).unlink(missing_ok=True)
-                    elif img_elements:
-                        parts.extend(el.image_ref for el in img_elements if el.image_ref)
-                    page_blocks.append("\n\n".join(parts))
-                    continue
 
                 # 4. Fetch vector drawings once per page, then detect & validate tables
                 try:

@@ -255,3 +255,30 @@ def test_no_silent_truncation_on_unpunctuated_cjk_and_oversized_row_and_header()
         parent_token_size=600, child_token_size=120, embedding_max_tokens=256
     ).chunk_document(doc_wide)
     assert [c.child_id for c in wide_children] == [c.child_id for c in wide_children_2]
+
+
+def test_table_row_overlap_trims_to_respect_row_budget() -> None:
+    header = "| Item | Value |"
+    sep = "| --- | --- |"
+    short_rows = [f"| R{i} | {i * 10} |" for i in range(1, 5)]
+    # A long row that fits inside row_budget alone, but NOT together with 2 carried overlap rows.
+    long_row = "| LongDetail | " + ("quarterly capital allocation benchmark " * 8).strip() + " |"
+    md = "## Sheet: OverlapTest\n\n" + "\n".join([header, sep, *short_rows, long_row])
+    doc = RawDocument(
+        doc_id="overlap_tbl",
+        content=md,
+        metadata=DocumentMetadata(doc_id="overlap_tbl", title="Overlap", source_path="o.xlsx"),
+    )
+
+    chunker = ParentChildChunker(
+        parent_token_size=512,
+        child_token_size=80,
+        table_aware=True,
+        table_row_overlap=2,
+    )
+    _, children = chunker.chunk_document(doc)
+    assert len(children) >= 2
+    # Every child keeps the full header and does not shatter long_row across pieces.
+    for c in children:
+        assert header in c.text
+    assert any(long_row in c.text for c in children)

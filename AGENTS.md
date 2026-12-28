@@ -7,7 +7,7 @@ Guidance for AI coding agents working in `enterprise-finance-rag` (`RAG_DEMO`).
 A production-grade **LangChain v1 + Azure OpenAI** multimodal Retrieval-Augmented Generation (RAG) pipeline for complex corporate finance, business, and regulatory documents (`.xlsx`/`.xlsm`, `.pptx`, `.docx`, `.pdf`, `.msg`/`.eml`, `.png`/`.jpg`/`.webp`/`.tiff`, `.csv`/`.md`/`.txt`).
 
 - **Runtime & Package Manager**: Python `>=3.11`, managed exclusively with **`uv`** (`pyproject.toml` + `uv.lock`).
-- **Core Stack**: `langchain>=1.0`, `langchain-core`, `langchain-openai`, `langchain-text-splitters`, `tiktoken`, `pydantic>=2.10`, `qdrant-client`, `datasketch`, `pymupdf`, `pdfplumber`, `openpyxl`, `python-pptx`, `python-docx`, `extract-msg`, `pillow`, `numpy`.
+- **Core Stack**: `langchain>=1.0`, `langchain-core`, `langchain-openai`, `langchain-text-splitters`, `tiktoken`, `pydantic>=2.10`, `qdrant-client`, `datasketch`, `pymupdf`, `openpyxl`, `python-pptx`, `python-docx`, `extract-msg`, `pillow`, `numpy`.
 - **Storage Layer**: Qdrant dual index (Dense HNSW + Sparse BM25) on local disk (`data/qdrant_storage`) or remote `QDRANT_URL`, paired with thread-safe SQLite WAL databases (`data/embedding_cache.db`, `data/vision_cache.db`, `data/parent_store.db`) and persisted BM25 corpus statistics (`data/processed/bm25_stats.json`).
 
 ---
@@ -102,15 +102,19 @@ src/
 ├── pipeline.py                   # EnterpriseRAGPipeline facade (ingest/retrieve/close) & EnterpriseHybridRetriever
 ├── preprocessing/
 │   ├── router.py                 # Format dispatcher, make_doc_id(), manifest lookup, recursive email attachments (_depth < 2)
-│   ├── office_parsers.py         # XLSX (sheet priority, merged headers, row windowing), PPTX (tables/charts/notes), DOCX, MSG, EML
-│   ├── ocr_parser.py             # PDF (pymupdf text + pdfplumber tables + <40-char scanned page rasterization) & standalone images
+│   ├── office_parsers.py         # XLSX (sheet priority, multi-row merged headers, col cap, formula diagnostics), PPTX, DOCX, MSG, EML
+│   ├── table_render.py           # Shared windowed Markdown table & headerless list renderer (reused by XLSX & CSV)
+│   ├── pdf_layout.py             # Generic PyMuPDF layout engine (digital/scanned/garbled/hybrid/vector charts, ruled+borderless tables w/ dedup, XY-cut multi-column, headers/footers, cross-page tables)
+│   ├── ocr_parser.py             # Thin PDF parser wrapper (`preprocessing.pdf` config) & standalone image parser
 │   ├── image_processor.py        # Pillow/NumPy enhancement, orthogonal grid table detection, ImageAnalyzer (hybrid / Vision LLM / OCR)
 │   ├── ocr_backends.py           # Pluggable OCRBackend protocol & registry (PaddleOCR v3/v2, DeepSeek-OCR, generic HTTP OCR)
 │   ├── ocr_router.py             # LangChainDecisionsRouter (Azure/OpenAI Decisions API) & HeuristicDecider for per-image routing
 │   ├── metadata_extractor.py     # Deterministic date/company/doc_type/fiscal_period rules + optional structured LLM fallback
 │   ├── deduplicator.py           # datasketch MinHash + LSH near-duplicate removal (Jaccard >= 0.85, EN word + CJK char shingles)
 │   └── qa_sampler.py             # Prioritized 5% human QA JSONL sampler favoring tables & images
-├── chunking/parent_child.py      # ParentChildChunker (~1024-tok parents capped at 1200; ~256-tok children w/ 15% overlap & context prefix)
+├── chunking/
+│   ├── parent_child.py           # Structure- & table-aware ParentChildChunker (~1024-tok parents capped at 1200; exact per-child slide/page/sheet metadata, ~256-tok children w/ context prefix)
+│   └── table_splitter.py         # Row-wise Markdown table splitter repeating header + separator in every parent & child chunk
 ├── embedding/embedder.py         # CachedBatchEmbedder (in-call dedup, tenacity retry, ThreadPoolExecutor, SQLite persistence)
 ├── indexing/
 │   ├── bm25.py                   # Persisted BM25SparseEncoder (EN financial numbers/tickers + CJK bigrams)

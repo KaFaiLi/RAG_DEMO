@@ -134,9 +134,13 @@ def split_table_block(
             continue
         if group and group_tokens + row_tokens > row_budget:
             pieces.append(emit(group))
-            keep = group[-row_overlap:] if 0 < row_overlap < len(group) else []
-            group = list(keep)
-            group_tokens = sum(count(r) + 1 for r in group)
+            keep = list(group[-row_overlap:]) if 0 < row_overlap < len(group) else []
+            keep_tokens = sum(count(r) + 1 for r in keep)
+            while keep and keep_tokens + row_tokens > row_budget:
+                dropped = keep.pop(0)
+                keep_tokens -= count(dropped) + 1
+            group = keep
+            group_tokens = keep_tokens
         group.append(row)
         group_tokens += row_tokens
     if group:

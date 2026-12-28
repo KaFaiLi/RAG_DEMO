@@ -24,7 +24,6 @@ dependencies = [
     "numpy>=2.0.0",
     # Complex Document & Multimodal Parsing
     "pymupdf>=1.25.0",
-    "pdfplumber>=0.11.4",
     "openpyxl>=3.1.5",
     "python-pptx>=1.0.2",
     "python-docx>=1.1.2",
@@ -137,7 +136,6 @@ module = [
     "markdownify.*",
     "openpyxl.*",
     "paddleocr.*",
-    "pdfplumber.*",
     "pptx.*",
     "pymupdf.*",
 ]
