@@ -241,7 +241,8 @@ class QdrantHybridStore:
         return None
 
     def _dense_search_params(self) -> models.SearchParams | None:
-        hnsw_ef = self.config.hnsw_ef if self.config.url else None
+        if not self.config.url:
+            return None
         quant_params = (
             models.QuantizationSearchParams(
                 rescore=self.config.quantization_rescore,
@@ -250,9 +251,7 @@ class QdrantHybridStore:
             if self.config.quantization != "none"
             else None
         )
-        if hnsw_ef is None and quant_params is None:
-            return None
-        return models.SearchParams(hnsw_ef=hnsw_ef, quantization=quant_params)
+        return models.SearchParams(hnsw_ef=self.config.hnsw_ef, quantization=quant_params)
 
     def _build_fusion_query(self) -> models.RrfQuery | models.FusionQuery:
         if self.config.fusion_mode == "dbsf":

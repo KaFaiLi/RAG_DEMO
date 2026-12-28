@@ -11,6 +11,7 @@ from typing import Any
 from rich.console import Console
 from rich.table import Table
 from src.config import load_config
+from src.embedding.azure_batch import BatchPendingError
 from src.pipeline import EnterpriseRAGPipeline
 
 
@@ -25,6 +26,18 @@ def main() -> int:
         choices=["azure", "mock"],
         default=None,
         help="Override LLM & embedding provider ('azure' or 'mock' for offline testing)",
+    )
+    parser.add_argument(
+        "--embedding-mode",
+        choices=["async", "sync", "azure_batch"],
+        default=None,
+        help="Override offline embedding execution mode (defaults to config.yaml embedding.mode)",
+    )
+    parser.add_argument(
+        "--resume-batch",
+        type=str,
+        default=None,
+        help="Resume polling & indexing for a pending Azure OpenAI v1 Batch job ID",
     )
     parser.add_argument(
         "--skip-vision",
@@ -52,17 +65,26 @@ def main() -> int:
 
     overrides: dict[str, Any] = {}
     if args.provider:
-        overrides["embedding"] = {"provider": args.provider}
+        overrides.setdefault("embedding", {})["provider"] = args.provider
         overrides["llm"] = {"provider": args.provider}
         if args.provider == "mock":
             overrides["reranker"] = {"provider": "lexical"}
+    if args.embedding_mode:
+        overrides.setdefault("embedding", {})["mode"] = args.embedding_mode
 
     config = load_config(config_path=args.config, overrides=overrides or None)
+    if (
+        config.embedding.provider == "mock"
+        and args.embedding_mode is None
+        and config.embedding.mode == "azure_batch"
+    ):
+        config.embedding.mode = "async"
     console = Console()
     console.print(
         f"[bold cyan]Starting ingestion[/bold cyan] "
-        f"(provider={config.embedding.provider}, dims={config.embedding.active_dimensions}, "
-        f"reset={args.reset}, force_reindex={args.force_reindex}, skip_vision={args.skip_vision})"
+        f"(provider={config.embedding.provider}, mode={config.embedding.mode}, "
+        f"dims={config.embedding.active_dimensions}, reset={args.reset}, "
+        f"force_reindex={args.force_reindex}, skip_vision={args.skip_vision})"
     )
 
     pipeline = EnterpriseRAGPipeline(config, enable_llm_components=True)
@@ -73,7 +95,24 @@ def main() -> int:
             skip_vision=args.skip_vision,
             limit=args.limit,
             force_reindex=args.force_reindex,
+            embedding_mode=args.embedding_mode,
+            resume_batch_id=args.resume_batch,
         )
+    except BatchPendingError as exc:
+        primary_batch = exc.batch_ids[0] if exc.batch_ids else "<batch_id>"
+        console.print(
+            "[bold yellow]Azure OpenAI Batch embedding job is still in progress.[/bold yellow]\n"
+            f"  Tracked batch_ids : {', '.join(exc.batch_ids)}\n"
+            f"  State persisted   : {exc.state_path}\n"
+            "  Resume once completed with:\n"
+            f"    uv run python scripts/run_ingest.py --embedding-mode azure_batch "
+            f"--resume-batch {primary_batch}"
+            + (" --reset" if args.reset else "")
+            + (" --force-reindex" if args.force_reindex else "")
+            + (" --skip-vision" if args.skip_vision else "")
+            + (f" --raw-dir {args.raw_dir}" if args.raw_dir else "")
+        )
+        return 2
     finally:
         pipeline.close()
 

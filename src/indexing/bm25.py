@@ -371,6 +371,14 @@ class BM25SparseEncoder:
         self.num_docs: int = 0
         self.avg_doc_len: float = self.DEFAULT_AVG_DOC_LEN
 
+    def clone(self) -> BM25SparseEncoder:
+        """Return an isolated copy so staged/incremental rebuilds never mutate live state on error."""
+        copy = BM25SparseEncoder(k1=self.k1, b=self.b)
+        copy.doc_token_stats = dict(self.doc_token_stats)
+        copy.num_docs = self.num_docs
+        copy.avg_doc_len = self.avg_doc_len
+        return copy
+
     def _recompute_aggregates(self) -> None:
         total_chunks = sum(count for count, _ in self.doc_token_stats.values())
         total_tokens = sum(toks for _, toks in self.doc_token_stats.values())
@@ -473,8 +481,15 @@ class BM25SparseEncoder:
 
     @classmethod
     def load(cls, path: str | Path) -> BM25SparseEncoder:
-        """Load persisted BM25 length statistics from JSON."""
+        """Load persisted v2 BM25 length statistics from JSON (fails loudly on legacy v1)."""
         raw = json.loads(Path(path).read_text(encoding="utf-8"))
+        version = int(raw.get("version", 1))
+        if version < 2:
+            raise RuntimeError(
+                f"Legacy BM25 stats schema (version={version}) detected at '{path}'. "
+                "Delete this file or re-run ingestion with --reset to rebuild using "
+                "stateless v2 BM25 stats."
+            )
         enc = cls(k1=float(raw["k1"]), b=float(raw["b"]))
         enc.num_docs = int(raw.get("num_docs", 0))
         enc.avg_doc_len = float(raw.get("avg_doc_len", cls.DEFAULT_AVG_DOC_LEN))

@@ -142,6 +142,8 @@ class ParentStore:
         """Upsert document catalog rows using ON CONFLICT DO UPDATE (never cascades parents)."""
         if not docs:
             return
+        # Deduplicate incoming docs by doc_id (last-write-wins) so documents_fts never duplicates.
+        deduped_docs = list({d.doc_id: d for d in docs}.values())
         now_iso = datetime.now(UTC).isoformat()
         doc_rows = [
             (
@@ -165,7 +167,7 @@ class ParentStore:
                 d.metadata.model_dump_json(),
                 json.dumps([img.model_dump(mode="json") for img in d.images]),
             )
-            for d in docs
+            for d in deduped_docs
         ]
         fts_rows = [
             (
@@ -175,9 +177,9 @@ class ParentStore:
                 d.metadata.doc_type or "",
                 d.metadata.source_path,
             )
-            for d in docs
+            for d in deduped_docs
         ]
-        doc_ids = list(dict.fromkeys(d.doc_id for d in docs))
+        doc_ids = [d.doc_id for d in deduped_docs]
 
         with self._lock:
             # Use ON CONFLICT DO UPDATE so updating metadata never triggers ON DELETE CASCADE!

@@ -13,6 +13,7 @@ project:
   bm25_stats_path: "data/processed/bm25_stats.json"
   parsed_docs_path: "data/processed/parsed_docs.jsonl"
   dedup_report_path: "data/processed/dedup_report.json"
+  embedding_batch_state_path: "data/processed/embedding_batch_state.json"
 
 azure_openai:
   # Credentials and deployment names are loaded from environment / .env
@@ -91,12 +92,25 @@ chunking:
 
 embedding:
   provider: "azure"                 # "azure" | "mock"
+  mode: "async"                     # "async" | "sync" | "azure_batch" (offline ingestion mode)
   model_name: "text-embedding-3-large"
   dimensions: 3072                  # Matches text-embedding-3-large (1536 for small)
   mock_dimensions: 256              # Used strictly when provider="mock"
   max_tokens: 8191
   batch_size: 32
+  max_tokens_per_batch: 24000       # Token-budget cap per embedding request
   max_concurrency: 4
+  max_retries: 4                    # Transient-only retries (429 / timeout / connection / 5xx)
+  retry_base_seconds: 1.0
+  retry_max_seconds: 30.0
+  rate_limit_cooldown_seconds: 2.0  # Shared cooldown gate triggered on HTTP 429
+  query_instruction: ""             # Optional instruction prefix for query embeddings
+  document_instruction: ""          # Optional instruction prefix for document embeddings
+  enable_contextual_enrichment: false
+  batch_api_poll_interval_seconds: 15.0
+  batch_api_timeout_seconds: 3600.0
+  batch_api_min_misses: 250         # Fall back to real-time embedder below this unique miss count
+  batch_api_max_inputs_per_file: 50000
   cache_path: "data/embedding_cache.db"
 
 llm:

@@ -26,6 +26,7 @@ class ProjectConfig(BaseModel):
     bm25_stats_path: str = "data/processed/bm25_stats.json"
     parsed_docs_path: str = "data/processed/parsed_docs.jsonl"
     dedup_report_path: str = "data/processed/dedup_report.json"
+    embedding_batch_state_path: str = "data/processed/embedding_batch_state.json"
 
 
 class AzureOpenAIConfig(BaseModel):
@@ -115,12 +116,25 @@ class ChunkingConfig(BaseModel):
 
 class EmbeddingConfig(BaseModel):
     provider: Literal["azure", "mock"] = "azure"
+    mode: Literal["async", "sync", "azure_batch"] = "async"
     model_name: str = "text-embedding-3-large"
     dimensions: int = 3072
     mock_dimensions: int = 256
     max_tokens: int = 8191
     batch_size: int = 32
+    max_tokens_per_batch: int = 24000
     max_concurrency: int = 4
+    max_retries: int = 4
+    retry_base_seconds: float = 1.0
+    retry_max_seconds: float = 30.0
+    rate_limit_cooldown_seconds: float = 2.0
+    query_instruction: str = ""
+    document_instruction: str = ""
+    enable_contextual_enrichment: bool = False
+    batch_api_poll_interval_seconds: float = 15.0
+    batch_api_timeout_seconds: float = 3600.0
+    batch_api_min_misses: int = 250
+    batch_api_max_inputs_per_file: int = 50000
     cache_path: str = "data/embedding_cache.db"
 
     @property

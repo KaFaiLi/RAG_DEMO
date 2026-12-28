@@ -141,10 +141,13 @@ class RerankerPipeline:
         self, query: str, candidates: list[dict[str, Any]]
     ) -> list[tuple[float, dict[str, Any]]]:
         """Fast deterministic lexical+phrase+RRF blend used for offline testing/ablation."""
+        subset, overflow = self._select_rerank_candidates(candidates)
+        if not subset:
+            return [(float(c["score"]), c) for c in candidates]
         q_tokens = set(tokenize_for_bm25(query))
         q_lower = re.sub(r"\s+", " ", query.lower()).strip()
         scored: list[tuple[float, dict[str, Any]]] = []
-        for c in candidates:
+        for c in subset:
             text = str(c["child_text"])
             t_tokens = set(tokenize_for_bm25(text))
             overlap = (len(q_tokens & t_tokens) / max(1, len(q_tokens))) if q_tokens else 0.0
@@ -152,7 +155,8 @@ class RerankerPipeline:
             blended = float(c["score"]) * 10.0 + overlap * 0.8 + exact_bonus
             scored.append((blended, c))
         scored.sort(key=lambda pair: pair[0], reverse=True)
-        return scored
+        tail = [(float(c["score"]) - 100.0, c) for c in overflow]
+        return scored + tail
 
     def rerank_and_hydrate(
         self,

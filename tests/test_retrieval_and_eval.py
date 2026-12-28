@@ -2,15 +2,19 @@
 
 from __future__ import annotations
 
+import json
 import math
 import sqlite3
+import warnings
 from datetime import date
 from pathlib import Path
 from typing import Any
 
 import pytest
 from src.agent.rag_agent import safe_calculate
+from src.cache import EmbeddingCache
 from src.config import RerankerConfig, VectorStoreConfig, load_config
+from src.embedding.embedder import CachedBatchEmbedder
 from src.evaluation.metrics import (
     compute_eval_report,
     hit_rate_at_k,
@@ -94,6 +98,24 @@ def test_bm25_english_financial_and_cjk_roundtrip(tmp_path: Path) -> None:
     assert loaded.doc_token_stats == enc.doc_token_stats
     assert loaded.num_docs == enc.num_docs
     assert loaded.avg_doc_len == pytest.approx(enc.avg_doc_len)
+
+    # Legacy v1 bm25_stats.json (without version=2) must fail loudly
+    legacy_path = tmp_path / "bm25_v1.json"
+    legacy_path.write_text(
+        json.dumps(
+            {
+                "k1": 1.5,
+                "b": 0.75,
+                "num_docs": 3,
+                "avg_doc_len": 12.0,
+                "vocab": {"azure": 0},
+                "doc_freq": {"azure": 1},
+            }
+        ),
+        encoding="utf-8",
+    )
+    with pytest.raises(RuntimeError, match="Legacy BM25 stats schema"):
+        BM25SparseEncoder.load(legacy_path)
 
 
 def test_bm25_financial_tokenizer_special_cases_and_title_boost() -> None:
@@ -285,12 +307,26 @@ def test_qdrant_hybrid_prefilter_aliases_fusion_grouping_quantization_and_stream
         assert store.upsert_chunks(chunks, batch_size=2) == 5
         assert store.count() == 5
 
-        # Quantization search params populated when quantization != "none"
-        sp = store._dense_search_params()
-        assert sp is not None
-        assert sp.quantization is not None
-        assert sp.quantization.rescore is True
-        assert sp.quantization.oversampling == 2.0
+        # Local mode returns None for _dense_search_params() (zero Qdrant UserWarnings);
+        # remote mode (url set) populates hnsw_ef and QuantizationSearchParams.
+        assert store._dense_search_params() is None
+        store.config.url = "http://localhost:6333"
+        try:
+            sp = store._dense_search_params()
+            assert sp is not None
+            assert sp.hnsw_ef == store.config.hnsw_ef
+            assert sp.quantization is not None
+            assert sp.quantization.rescore is True
+            assert sp.quantization.oversampling == 2.0
+        finally:
+            store.config.url = None
+
+        # Verify quantized local dense + hybrid searches emit zero UserWarnings
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always", UserWarning)
+            _ = store.search_dense(embedder.embed_query("cloud revenue"), top_k=3)
+            _ = store.search_hybrid(embedder.embed_query("cloud revenue"), "cloud revenue", top_k=3)
+        assert not [w for w in caught if "search_params" in str(w.message)]
 
         # Case-insensitive & company-alias pre-filtering ("microsoft", "MSFT", "Microsoft")
         for alias in ("microsoft", "MSFT", "Microsoft"):
@@ -701,6 +737,43 @@ def test_reranker_pre_rerank_doc_cap_and_neighbor_window(tmp_path: Path) -> None
         assert results[0].parent_text == (
             "TARGET_PREV_CONTEXT\n\nTARGET_CORE_ANSWER\n\nTARGET_NEXT_CONTEXT"
         )
+
+        # Lexical reranker also enforces pre_rerank_max_chunks_per_doc before candidate_limit:
+        # with realistic RRF scores, uncapped candidate_limit=3 leaves doc_target in overflow,
+        # whereas pre_rerank_max_chunks_per_doc=2 admits doc_target into subset and promotes it #1.
+        rrf_like_candidates = [
+            {**c, "score": 0.030 - idx * 0.001 if c["doc_id"] == "doc_noisy" else 0.015}
+            for idx, c in enumerate(candidates)
+        ]
+        uncapped_lex = RerankerPipeline(
+            RerankerConfig(
+                enabled=True,
+                provider="lexical",
+                candidate_limit=3,
+                pre_rerank_max_chunks_per_doc=0,
+                final_top_k=2,
+                max_chunks_per_doc=1,
+            ),
+            parent_store=pstore,
+        )
+        uncapped_res, _ = uncapped_lex.rerank_and_hydrate(
+            "exact target answer", rrf_like_candidates
+        )
+        assert uncapped_res[0].doc_id == "doc_noisy"
+
+        capped_lex = RerankerPipeline(
+            RerankerConfig(
+                enabled=True,
+                provider="lexical",
+                candidate_limit=3,
+                pre_rerank_max_chunks_per_doc=2,
+                final_top_k=2,
+                max_chunks_per_doc=1,
+            ),
+            parent_store=pstore,
+        )
+        capped_res, _ = capped_lex.rerank_and_hydrate("exact target answer", rrf_like_candidates)
+        assert capped_res[0].doc_id == "doc_target"
     finally:
         pstore.close()
 
@@ -818,13 +891,15 @@ def test_end_to_end_mock_pipeline_delta_tombstone_and_traces(tmp_path: Path) -> 
         assert rr_trace.rerank_top10[0] == "msft_q4"
         assert len(rr_trace.dense_top10) >= 1
         assert len(rr_trace.sparse_top10) >= 1
+        assert s1["embedding_mode"] == "async"
 
-        # 2. Second ingest with no changes -> 100% delta skip
+        # 2. Second ingest with no changes -> 100% delta skip (works in async, sync & azure_batch)
         s2 = pipe.ingest(raw_dir=raw, reset=False, skip_vision=True)
         assert s2["indexed_documents"] == 0
         assert s2["skipped_unchanged_documents"] == 2
         assert s2["pruned_stale_documents"] == 0
         assert s2["child_chunks_indexed"] == 0
+        assert s2["embedding_stats"]["total"] == 0
 
         # 3. Edit msft_q4.md -> only msft_q4 re-indexed; aapl_q4 skipped
         msft_path.write_text(
@@ -849,10 +924,412 @@ def test_end_to_end_mock_pipeline_delta_tombstone_and_traces(tmp_path: Path) -> 
         gone_hits, _ = pipe.retrieve("Apple Services gross margin", mode="sparse", top_k=5)
         assert all(h.doc_id != "aapl_q4" for h in gone_hits)
 
-        # 5. force_reindex=True re-indexes unchanged docs cleanly
-        s5 = pipe.ingest(raw_dir=raw, reset=False, skip_vision=True, force_reindex=True)
+        # 5. force_reindex=True with sync mode re-indexes unchanged docs and hits v2 embedding cache
+        s5 = pipe.ingest(
+            raw_dir=raw,
+            reset=False,
+            skip_vision=True,
+            force_reindex=True,
+            embedding_mode="sync",
+        )
         assert s5["indexed_documents"] == 1
         assert s5["skipped_unchanged_documents"] == 0
+        assert s5["embedding_mode"] == "sync"
+        assert s5["embedding_stats"]["cache_misses"] == 0
         assert isinstance(pipe.searcher, HybridSearcher)
+
+        # 6. azure_batch with mock provider fails clearly when there are chunks to embed
+        with pytest.raises(ValueError, match=r"requires embedding\.provider='azure'"):
+            pipe.ingest(
+                raw_dir=raw,
+                reset=False,
+                skip_vision=True,
+                force_reindex=True,
+                embedding_mode="azure_batch",
+            )
+    finally:
+        pipe.close()
+
+
+class _SpyEmbeddings(DeterministicMockEmbeddings):
+    def __init__(self, dimensions: int = 64) -> None:
+        super().__init__(dimensions=dimensions)
+        self.doc_batch_calls: list[list[str]] = []
+        self.async_doc_batch_calls: list[list[str]] = []
+        self.query_calls: list[str] = []
+        self.async_query_calls: list[str] = []
+
+    def embed_documents(self, texts: list[str]) -> list[list[float]]:
+        self.doc_batch_calls.append(list(texts))
+        return super().embed_documents(texts)
+
+    async def aembed_documents(self, texts: list[str]) -> list[list[float]]:
+        self.async_doc_batch_calls.append(list(texts))
+        return super().embed_documents(texts)
+
+    def embed_query(self, text: str) -> list[float]:
+        self.query_calls.append(text)
+        return super().embed_query(text)
+
+    async def aembed_query(self, text: str) -> list[float]:
+        self.async_query_calls.append(text)
+        return super().embed_query(text)
+
+
+@pytest.mark.asyncio
+async def test_search_multi_and_asearch_multi_batch_all_subqueries_into_one_call(
+    tmp_path: Path,
+) -> None:
+    spy = _SpyEmbeddings(dimensions=64)
+    cache = EmbeddingCache(tmp_path / "spy_emb.db")
+    embedder = CachedBatchEmbedder(
+        embeddings=spy,
+        cache=cache,
+        model_version="spy-64d",
+        expected_dims=64,
+    )
+    texts = [
+        "Microsoft Azure cloud revenue reached $59.3 billion in FY26 Q4.",
+        "Apple Services gross margin expanded in Q4 FY25.",
+    ]
+    bm25 = BM25SparseEncoder().fit(texts)
+    cfg = VectorStoreConfig(collection_name="multi_q", storage_path=str(tmp_path / "qdrant"))
+    store = QdrantHybridStore(
+        cfg, vector_dim=64, bm25_encoder=bm25, storage_path=tmp_path / "qdrant"
+    )
+    try:
+        vecs, _ = embedder.embed_texts(texts)
+        chunks = [
+            ChildChunk(
+                child_id="c1",
+                parent_id="p1",
+                doc_id="msft",
+                text=texts[0],
+                dense_vector=vecs[0],
+                metadata=DocumentMetadata(doc_id="msft", title="MSFT", source_path="msft.md"),
+            ),
+            ChildChunk(
+                child_id="c2",
+                parent_id="p2",
+                doc_id="aapl",
+                text=texts[1],
+                dense_vector=vecs[1],
+                metadata=DocumentMetadata(doc_id="aapl", title="AAPL", source_path="aapl.md"),
+            ),
+        ]
+        store.upsert_chunks(chunks)
+        spy.doc_batch_calls.clear()
+        spy.async_doc_batch_calls.clear()
+
+        searcher = HybridSearcher(vector_store=store, embedder=embedder)
+
+        # Sync search_multi with 3 sub-queries + HyDE batches into 1 embed_documents call
+        hits_sync, tr_sync = searcher.search_multi(
+            queries=["Microsoft revenue", "Azure cloud growth", "FY26 Q4 results"],
+            hyde_document="Hypothetical Microsoft FY26 Q4 cloud revenue passage.",
+            mode="hybrid",
+        )
+        assert len(hits_sync) >= 1
+        assert len(tr_sync.sub_queries) == 3
+        assert len(spy.doc_batch_calls) == 1
+        assert len(spy.doc_batch_calls[0]) == 3
+        assert len(spy.query_calls) == 0
+
+        # Async asearch_multi with fresh queries batches into 1 aembed_documents call
+        hits_async, tr_async = await searcher.asearch_multi(
+            queries=["Apple services", "Apple margin", "Q4 FY25 services"],
+            hyde_document="Hypothetical Apple FY25 services passage.",
+            mode="hybrid",
+        )
+        assert len(hits_async) >= 1
+        assert len(tr_async.sub_queries) == 3
+        assert len(spy.async_doc_batch_calls) == 1
+        assert len(spy.async_doc_batch_calls[0]) == 3
+        assert len(spy.async_query_calls) == 0
+    finally:
+        store.close()
+        cache.close()
+
+
+@pytest.mark.asyncio
+async def test_async_pipeline_aingest_aretrieve_and_retriever_ainvoke(tmp_path: Path) -> None:
+    raw = tmp_path / "raw"
+    raw.mkdir()
+    (raw / "msft_q4.md").write_text(
+        "# Microsoft FY26 Q4\n\nMicrosoft Cloud revenue reached $59.3 billion, up 27% YoY.",
+        encoding="utf-8",
+    )
+    (raw / "aapl_q4.md").write_text(
+        "# Apple FY25 Q4\n\nApple Services revenue grew strongly with high gross margin.",
+        encoding="utf-8",
+    )
+
+    cfg = load_config(
+        overrides={
+            "project": {
+                "raw_data_dir": str(raw),
+                "processed_dir": str(tmp_path / "processed"),
+                "images_dir": str(tmp_path / "processed" / "images"),
+                "parent_store_path": str(tmp_path / "parents.db"),
+                "bm25_stats_path": str(tmp_path / "processed" / "bm25.json"),
+                "parsed_docs_path": str(tmp_path / "processed" / "parsed.jsonl"),
+                "dedup_report_path": str(tmp_path / "processed" / "dedup.json"),
+                "embedding_batch_state_path": str(tmp_path / "processed" / "batch_state.json"),
+            },
+            "preprocessing": {
+                "enable_vision_descriptions": False,
+                "qa_sample_path": str(tmp_path / "processed" / "qa.jsonl"),
+                "vision_cache_path": str(tmp_path / "vision.db"),
+            },
+            "embedding": {
+                "provider": "mock",
+                "mode": "async",
+                "cache_path": str(tmp_path / "emb.db"),
+            },
+            "llm": {"provider": "mock"},
+            "reranker": {"provider": "lexical"},
+            "vector_store": {
+                "storage_path": str(tmp_path / "qdrant"),
+                "collection_name": "e2e_async",
+            },
+        }
+    )
+
+    pipe = EnterpriseRAGPipeline(cfg)
+    try:
+        summary = await pipe.aingest(raw_dir=raw, reset=True, skip_vision=True)
+        assert summary["parsed_documents"] == 2
+        assert summary["embedding_mode"] == "async"
+
+        hits, trace = await pipe.aretrieve(
+            "Microsoft Cloud revenue 59.3 billion",
+            mode="hybrid_rerank",
+            top_k=2,
+        )
+        assert len(hits) >= 1
+        assert hits[0].doc_id == "msft_q4"
+        assert hits[0].source == "reranked"
+        assert trace.rerank_top10[0] == "msft_q4"
+
+        retriever = pipe.as_langchain_retriever(top_k=2)
+        docs = await retriever.ainvoke("Microsoft Cloud revenue 59.3 billion")
+        assert len(docs) >= 1
+        assert docs[0].metadata["doc_id"] == "msft_q4"
+    finally:
+        await pipe.aclose()
+
+
+def test_parent_store_upsert_documents_deduplicates_duplicate_doc_ids(tmp_path: Path) -> None:
+    pstore = ParentStore(tmp_path / "dedup_docs.db")
+    try:
+        doc_v1 = _make_raw_doc("dup_id", "Initial Title V1", company="Microsoft", doc_hash="h1")
+        doc_v2 = _make_raw_doc("dup_id", "Final Title V2", company="Microsoft", doc_hash="h2")
+        pstore.upsert_documents([doc_v1, doc_v2])
+
+        docs = pstore.list_documents()
+        assert len(docs) == 1
+        assert docs[0]["title"] == "Final Title V2"
+        assert pstore.get_doc_hashes() == {"dup_id": "h2"}
+
+        # Exactly 1 row in documents_fts matching last-write-wins title
+        fts_new = pstore.search_documents_fts("Final Title")
+        assert len(fts_new) == 1
+        assert fts_new[0]["doc_id"] == "dup_id"
+        assert pstore.search_documents_fts("Initial") == []
+    finally:
+        pstore.close()
+
+
+@pytest.mark.asyncio
+async def test_async_delta_contextual_toggle_empty_shortcircuit_and_aretrieve_modes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    raw = tmp_path / "raw"
+    raw.mkdir()
+    msft_path = raw / "msft_q4.md"
+    aapl_path = raw / "aapl_q4.md"
+    msft_path.write_text(
+        "# Microsoft FY26 Q4\n\nMicrosoft Cloud revenue reached $59.3 billion, up 27% YoY.",
+        encoding="utf-8",
+    )
+    aapl_path.write_text(
+        "# Apple FY25 Q4\n\nApple Services revenue grew strongly with high gross margin.",
+        encoding="utf-8",
+    )
+
+    cfg = load_config(
+        overrides={
+            "project": {
+                "raw_data_dir": str(raw),
+                "processed_dir": str(tmp_path / "processed"),
+                "images_dir": str(tmp_path / "processed" / "images"),
+                "parent_store_path": str(tmp_path / "parents.db"),
+                "bm25_stats_path": str(tmp_path / "processed" / "bm25.json"),
+                "parsed_docs_path": str(tmp_path / "processed" / "parsed.jsonl"),
+                "dedup_report_path": str(tmp_path / "processed" / "dedup.json"),
+                "embedding_batch_state_path": str(tmp_path / "processed" / "batch_state.json"),
+            },
+            "preprocessing": {
+                "enable_vision_descriptions": False,
+                "qa_sample_path": str(tmp_path / "processed" / "qa.jsonl"),
+                "vision_cache_path": str(tmp_path / "vision.db"),
+            },
+            "embedding": {
+                "provider": "mock",
+                "mode": "async",
+                "enable_contextual_enrichment": False,
+                "cache_path": str(tmp_path / "emb.db"),
+            },
+            "llm": {"provider": "mock"},
+            "reranker": {"provider": "lexical"},
+            "vector_store": {
+                "storage_path": str(tmp_path / "qdrant"),
+                "collection_name": "async_delta",
+                "use_native_hybrid": True,
+            },
+        }
+    )
+
+    pipe = EnterpriseRAGPipeline(cfg)
+    try:
+        # 1. Initial async ingest
+        s1 = await pipe.aingest(raw_dir=raw, reset=True, skip_vision=True)
+        assert s1["indexed_documents"] == 2
+        assert s1["skipped_unchanged_documents"] == 0
+
+        # 2. aretrieve with native hybrid (default) vs record_stage_traces=True
+        native_hits, native_trace = await pipe.aretrieve(
+            "Microsoft Cloud revenue 59.3",
+            mode="hybrid",
+            top_k=2,
+            record_stage_traces=False,
+        )
+        assert [h.doc_id for h in native_hits[:1]] == ["msft_q4"]
+        assert "native_hybrid_ms" in native_trace.timings_ms
+        assert native_trace.dense_top10 == []
+
+        traced_hits, traced_trace = await pipe.aretrieve(
+            "Microsoft Cloud revenue 59.3",
+            mode="hybrid",
+            top_k=2,
+            record_stage_traces=True,
+        )
+        assert [h.doc_id for h in traced_hits[:1]] == ["msft_q4"]
+        assert len(traced_trace.dense_top10) >= 1
+        assert len(traced_trace.sparse_top10) >= 1
+
+        # 3. Empty child_texts (100% delta skip) short-circuits across async, sync & azure_batch
+        batch_calls = 0
+
+        def _forbid_batch_embedder(*_args: Any, **_kwargs: Any) -> Any:
+            nonlocal batch_calls
+            batch_calls += 1
+            raise AssertionError("_get_batch_embedder must not be called when child_texts is empty")
+
+        monkeypatch.setattr(pipe, "_get_batch_embedder", _forbid_batch_embedder)
+        for mode_name in ("async", "sync", "azure_batch"):
+            s_skip = await pipe.aingest(
+                raw_dir=raw, reset=False, skip_vision=True, embedding_mode=mode_name
+            )
+            assert s_skip["skipped_unchanged_documents"] == 2
+            assert s_skip["indexed_documents"] == 0
+            assert s_skip["embedding_stats"]["total"] == 0
+        s_sync_skip = pipe.ingest(
+            raw_dir=raw, reset=False, skip_vision=True, embedding_mode="azure_batch"
+        )
+        assert s_sync_skip["skipped_unchanged_documents"] == 2
+        assert s_sync_skip["embedding_stats"]["total"] == 0
+        assert batch_calls == 0
+
+        # 4. Toggling enable_contextual_enrichment invalidates delta signatures -> re-indexes all
+        pipe.config.embedding.enable_contextual_enrichment = True
+        s_ctx = await pipe.aingest(raw_dir=raw, reset=False, skip_vision=True)
+        assert s_ctx["indexed_documents"] == 2
+        assert s_ctx["skipped_unchanged_documents"] == 0
+
+        # 5. Async tombstone pruning removes deleted files cleanly
+        aapl_path.unlink()
+        s_prune = await pipe.aingest(raw_dir=raw, reset=False, skip_vision=True)
+        assert s_prune["pruned_stale_documents"] == 1
+        assert s_prune["skipped_unchanged_documents"] == 1
+        assert "aapl_q4" not in pipe.parent_store.get_doc_hashes()
+        assert "aapl_q4" not in pipe.bm25.doc_token_stats
+    finally:
+        await pipe.aclose()
+
+
+def test_failed_staged_alias_rebuild_preserves_live_bm25_and_index(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    raw = tmp_path / "raw"
+    raw.mkdir()
+    (raw / "msft_q4.md").write_text(
+        "# Microsoft FY26 Q4\n\nMicrosoft Cloud revenue reached $59.3 billion, up 27% YoY.",
+        encoding="utf-8",
+    )
+
+    cfg = load_config(
+        overrides={
+            "project": {
+                "raw_data_dir": str(raw),
+                "processed_dir": str(tmp_path / "processed"),
+                "images_dir": str(tmp_path / "processed" / "images"),
+                "parent_store_path": str(tmp_path / "parents.db"),
+                "bm25_stats_path": str(tmp_path / "processed" / "bm25.json"),
+                "parsed_docs_path": str(tmp_path / "processed" / "parsed.jsonl"),
+                "dedup_report_path": str(tmp_path / "processed" / "dedup.json"),
+                "embedding_batch_state_path": str(tmp_path / "processed" / "batch_state.json"),
+            },
+            "preprocessing": {
+                "enable_vision_descriptions": False,
+                "qa_sample_path": str(tmp_path / "processed" / "qa.jsonl"),
+                "vision_cache_path": str(tmp_path / "vision.db"),
+            },
+            "embedding": {
+                "provider": "mock",
+                "mode": "sync",
+                "cache_path": str(tmp_path / "emb.db"),
+            },
+            "llm": {"provider": "mock"},
+            "reranker": {"provider": "lexical"},
+            "vector_store": {
+                "storage_path": str(tmp_path / "qdrant"),
+                "collection_name": "staged_live",
+                "use_collection_aliases": True,
+            },
+        }
+    )
+
+    pipe = EnterpriseRAGPipeline(cfg)
+    try:
+        s1 = pipe.ingest(raw_dir=raw, reset=True, skip_vision=True)
+        assert s1["indexed_documents"] == 1
+        live_bm25 = pipe.bm25
+        live_stats = dict(live_bm25.doc_token_stats)
+        live_backing = pipe.vector_store._resolve_alias_target("staged_live")
+        assert live_backing is not None
+
+        # Add a second file and simulate a failure during staged promotion
+        (raw / "aapl_q4.md").write_text(
+            "# Apple FY25 Q4\n\nApple Services margin expanded.",
+            encoding="utf-8",
+        )
+
+        def _boom(_staging_name: str) -> None:
+            raise RuntimeError("Simulated alias promotion failure")
+
+        monkeypatch.setattr(pipe.vector_store, "promote_staged_collection", _boom)
+
+        with pytest.raises(RuntimeError, match="Simulated alias promotion failure"):
+            pipe.ingest(raw_dir=raw, reset=True, skip_vision=True)
+
+        # In-memory BM25, vector_store.bm25, live alias, and ParentStore remain untouched!
+        assert pipe.bm25 is live_bm25
+        assert pipe.vector_store.bm25 is live_bm25
+        assert pipe.bm25.doc_token_stats == live_stats
+        assert pipe.vector_store._resolve_alias_target("staged_live") == live_backing
+        assert set(pipe.parent_store.get_doc_hashes().keys()) == {"msft_q4"}
+        hits, _ = pipe.retrieve("Microsoft Cloud 59.3", mode="sparse", top_k=2)
+        assert [h.doc_id for h in hits] == ["msft_q4"]
     finally:
         pipe.close()
