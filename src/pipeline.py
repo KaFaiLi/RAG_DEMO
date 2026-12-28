@@ -219,6 +219,9 @@ class EnterpriseRAGPipeline:
             embedding_max_tokens=self.config.embedding.max_tokens,
             tiktoken_encoding=self.config.chunking.tiktoken_encoding,
             separators=self.config.chunking.separators,
+            min_chunk_tokens=self.config.chunking.min_chunk_tokens,
+            table_aware=self.config.chunking.table_aware,
+            table_row_overlap=self.config.chunking.table_row_overlap,
         )
         parents, children = chunker.chunk_documents(docs_to_chunk)
 

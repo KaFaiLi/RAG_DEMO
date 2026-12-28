@@ -26,7 +26,7 @@ from pptx.enum.chart import XL_CHART_TYPE
 from pptx.util import Inches
 from pydantic import Field
 from src.cache import VisionDescriptionCache
-from src.config import AppConfig, load_config
+from src.config import AppConfig, PdfParsingConfig, load_config
 from src.llm_factory import (
     DeterministicMockDecisionModel,
     create_chat_llm,
@@ -271,9 +271,11 @@ def test_parse_pdf_renders_vector_chart_page(tmp_path: Path) -> None:
         path=pdf_path,
         doc_id="vec_chart_test",
         images_root=tmp_path / "images",
-        render_vector_chart_pages=True,
-        vector_chart_min_drawings=50,
-        max_vector_pages_per_doc=3,
+        options=PdfParsingConfig(
+            render_vector_chart_pages=True,
+            vector_chart_min_drawings=50,
+            max_vector_pages_per_doc=3,
+        ),
     )
     assert parsed.metadata.has_images is True
     assert len(parsed.images) == 1
@@ -392,6 +394,85 @@ def test_metadata_extraction_and_qa_sampler(tmp_path: Path) -> None:
     assert len(records) == 2  # ceil(25 * 0.05)
     lines = sample_path.read_text(encoding="utf-8").splitlines()
     assert json.loads(lines[0])["has_tables"] is True
+
+
+def test_parse_xlsx_wide_columns_multirow_header_single_col_and_formulas(tmp_path: Path) -> None:
+    wb = openpyxl.Workbook()
+
+    # 1) Sheet wider than 24 columns (30 cols) with max_columns=64 keeps all 30 cols.
+    ws_wide = wb.active
+    ws_wide.title = "Wide Metrics"
+    ws_wide.append([f"C{i}" for i in range(1, 31)])
+    ws_wide.append([i * 10 for i in range(1, 31)])
+
+    # 2) Two-row merged header ("Three Months Ended" over "2025 | 2024")
+    ws_multi = wb.create_sheet("Income MultiHeader")
+    ws_multi.append(["Consolidated Statement of Operations"])
+    ws_multi.merge_cells("A1:E1")
+    ws_multi.append(["Line Item", "Three Months Ended", None, "Nine Months Ended", None])
+    ws_multi.merge_cells("B2:C2")
+    ws_multi.merge_cells("D2:E2")
+    ws_multi.append(["", "2025", "2024", "2025", "2024"])
+    ws_multi.append(["Revenue", 100, 90, 300, 270])
+    ws_multi.append(["Total", "=SUM(B4:B4)", 90, 300, 270])  # uncached formula
+
+    # 3) Single-column sheet should render as plain lines without duplicating rows.
+    ws_single = wb.create_sheet("Notes List")
+    ws_single.append(["Note 1: Basis of presentation"])
+    ws_single.append(["Note 2: Revenue recognition"])
+    ws_single.append(["Note 3: Leases"])
+
+    xlsx_path = tmp_path / "complex.xlsx"
+    wb.save(xlsx_path)
+
+    doc = parse_xlsx_document(
+        path=xlsx_path,
+        doc_id="complex_xlsx",
+        images_root=tmp_path / "images",
+        max_rows_per_block=45,
+        max_columns=64,
+        priority_sheets_first=True,
+    )
+    assert "C30" in doc.content
+    assert "Three Months Ended 2025" in doc.content
+    assert "Nine Months Ended 2024" in doc.content
+    assert doc.content.count("Note 1: Basis of presentation") == 1
+    assert doc.metadata.extra["uncached_formula_cells"] == 1
+    assert doc.metadata.extra["column_truncated_sheets"] == []
+
+    # Verify column cap warning metadata when max_columns < actual width
+    doc_capped = parse_xlsx_document(
+        path=xlsx_path,
+        doc_id="complex_xlsx_cap",
+        images_root=tmp_path / "images2",
+        max_columns=10,
+    )
+    assert "Wide Metrics" in doc_capped.metadata.extra["column_truncated_sheets"]
+
+
+def test_parse_csv_windowing_repeats_header(tmp_path: Path) -> None:
+    csv_lines = ["Segment,FY25,FY26"] + [f"Seg{i},{100 + i},{120 + i}" for i in range(1, 26)]
+    csv_path = tmp_path / "metrics.csv"
+    csv_path.write_text("\n".join(csv_lines), encoding="utf-8")
+
+    cfg = load_config(
+        overrides={
+            "project": {
+                "images_dir": str(tmp_path / "images"),
+                "processed_dir": str(tmp_path / "processed"),
+            },
+            "preprocessing": {
+                "enable_vision_descriptions": False,
+                "max_xlsx_rows_per_chunk_block": 10,
+                "max_csv_rows": 100,
+            },
+        }
+    )
+    docs = parse_single_file(csv_path, cfg)
+    assert len(docs) == 1
+    assert docs[0].metadata.has_tables is True
+    assert docs[0].content.count("| Segment | FY25 | FY26 |") == 3
+    assert "(Rows 11-20 of 25)" in docs[0].content
 
 
 class _StubOCRBackend:

@@ -23,6 +23,7 @@ from pptx.enum.shapes import MSO_SHAPE_TYPE
 
 from src.preprocessing.image_processor import save_image_asset
 from src.preprocessing.ocr_parser import rows_to_markdown_table
+from src.preprocessing.table_render import render_windowed_lines, render_windowed_table
 from src.schemas import AttachmentAsset, DocumentMetadata, ImageAsset, RawDocument
 
 logger = logging.getLogger(__name__)
@@ -154,12 +155,53 @@ def _extract_zip_media_images(
     return assets
 
 
+def _count_uncached_formulas(
+    path: Path, values_wb: Any, sheet_names: list[str], max_rows: int = 1500
+) -> int:
+    """Count formula cells whose cached value is empty (workbook never recalculated by Excel).
+
+    ``data_only=True`` returns ``None`` for such cells, silently dropping numbers.
+    """
+    count = 0
+    try:
+        formulas_wb = openpyxl.load_workbook(str(path), read_only=True, data_only=False)
+    except Exception as exc:
+        logger.debug("Formula scan skipped for %s: %s", path.name, exc)
+        return 0
+    try:
+        for name in sheet_names:
+            ws_f = formulas_wb[name]
+            ws_v = values_wb[name]
+            for r_idx, row in enumerate(ws_f.iter_rows(max_row=max_rows), start=1):
+                for c_idx, cell in enumerate(row, start=1):
+                    value = getattr(cell, "value", None)
+                    if not (isinstance(value, str) and value.startswith("=")):
+                        continue
+                    cell_r = getattr(cell, "row", None) or r_idx
+                    cell_c = getattr(cell, "column", None) or c_idx
+                    if ws_v.cell(cell_r, cell_c).value is None:
+                        count += 1
+    except Exception as exc:
+        logger.debug("Formula scan failed for %s: %s", path.name, exc)
+    finally:
+        formulas_wb.close()
+    if count:
+        logger.warning(
+            "%s has %d formula cell(s) without cached values; they are indexed as empty. "
+            "Open and save the workbook in Excel to cache results.",
+            path.name,
+            count,
+        )
+    return count
+
+
 def parse_xlsx_document(
     path: Path,
     doc_id: str,
     images_root: Path,
     max_rows_per_block: int = 45,
     max_sheets: int = 40,
+    max_columns: int = 64,
     priority_sheets_first: bool = True,
     min_image_width: int = 120,
     min_image_height: int = 80,
@@ -181,6 +223,7 @@ def parse_xlsx_document(
             f"Indexed sheets ({len(selected_sheets)}): {', '.join(selected_sheets)}."
         )
         has_tables = False
+        truncated_sheets: list[str] = []
 
         for s_name in selected_sheets:
             ws = wb[s_name]
@@ -193,65 +236,112 @@ def parse_xlsx_document(
                         if (r, c) != (m_range.min_row, m_range.min_col):
                             merged_map[(r, c)] = top_val
 
-            raw_rows: list[list[str]] = []
+            raw_rows: list[tuple[int, list[str]]] = []
             for r_idx, row in enumerate(ws.iter_rows(values_only=False), start=1):
                 # Avoid blowing up memory on malformed million-row trailing blanks
                 if r_idx > 1500:
                     break
                 vals: list[str] = []
-                for c_idx, cell in enumerate(row, start=1):
-                    v = cell.value if cell.value is not None else merged_map.get((r_idx, c_idx))
+                row_num = r_idx
+                for cell in row:
+                    # Use real coordinates: iter_rows starts at ws.min_row/min_col, not A1.
+                    pos = (getattr(cell, "row", r_idx) or r_idx, getattr(cell, "column", 0) or 0)
+                    row_num = pos[0]
+                    v = cell.value if cell.value is not None else merged_map.get(pos)
                     vals.append(_format_cell(v))
                 if any(vals):
-                    raw_rows.append(vals)
+                    raw_rows.append((row_num, vals))
 
             if not raw_rows:
                 continue
 
-            # Trim trailing empty columns across the sheet
+            # Trim trailing empty columns across the sheet; cap (loudly) very wide sheets.
             max_col = max(
-                (i + 1 for r in raw_rows for i, cell in enumerate(r) if cell),
+                (i + 1 for _, r in raw_rows for i, cell in enumerate(r) if cell),
                 default=0,
             )
             if max_col == 0:
                 continue
-            max_col = min(max_col, 24)
-            trimmed = [r[:max_col] + [""] * max(0, max_col - len(r[:max_col])) for r in raw_rows]
+            if max_col > max_columns:
+                logger.warning(
+                    "Sheet '%s' in %s has %d columns; indexing only the first %d",
+                    s_name,
+                    path.name,
+                    max_col,
+                    max_columns,
+                )
+                truncated_sheets.append(s_name)
+                max_col = max_columns
+            trimmed = [
+                (r_idx, r[:max_col] + [""] * max(0, max_col - len(r[:max_col])))
+                for r_idx, r in raw_rows
+            ]
+            heading_base = f"## Sheet: {s_name}"
 
             # Split merged title banner rows from the main table header row (>=2 *distinct* values)
             banner_lines: list[str] = []
-            header_idx = 0
-            for i, row_cells in enumerate(trimmed[:6]):
-                distinct_vals = {c for c in row_cells if c}
+            header_pos: int | None = None
+            for i, (_, row_cells) in enumerate(trimmed[:6]):
+                distinct_vals = list(dict.fromkeys(c for c in row_cells if c))
                 if len(distinct_vals) >= 2:
-                    header_idx = i
+                    header_pos = i
                     break
-                banner_lines.append(next(iter(distinct_vals), ""))
+                banner_lines.extend(distinct_vals)
 
-            header_row = trimmed[header_idx]
-            data_rows = trimmed[header_idx + 1 :]
+            if header_pos is None:
+                # No tabular header (single-column lists, notes sheets): plain windowed lines.
+                sections.extend(
+                    render_windowed_lines(
+                        f"{heading_base} [unstructured_list]",
+                        [r for _, r in trimmed],
+                        max_rows_per_block,
+                    )
+                )
+                continue
+
+            header_r_idx, header_row = trimmed[header_pos]
+            header_rows_used = 1
+            if header_pos + 1 < len(trimmed):
+                next_r_idx, next_row = trimmed[header_pos + 1]
+                header_is_merged = any(
+                    m.min_row == header_r_idx and (m.max_col > m.min_col or m.max_row > m.min_row)
+                    for m in ws.merged_cells.ranges
+                )
+                if (
+                    header_is_merged
+                    and next_r_idx == header_r_idx + 1
+                    and len({c for c in next_row if c}) >= 2
+                ):
+                    # Two-level header (e.g. "Three months ended" over "2025 | 2024").
+                    header_row = [
+                        " ".join(dict.fromkeys(p for p in (top, bottom) if p))
+                        for top, bottom in zip(header_row, next_row, strict=False)
+                    ]
+                    header_rows_used = 2
+
+            data_rows = [r for _, r in trimmed[header_pos + header_rows_used :]]
             if not data_rows:
                 md_block = "\n".join([*banner_lines, " | ".join(header_row)])
-                sections.append(f"## Sheet: {s_name}\n\n{md_block}")
+                sections.append(f"{heading_base}\n\n{md_block}")
                 continue
 
             # Classify sheet layout: human-readable multi-banner/merged report vs structured flat dataset
             sheet_layout = (
                 "human_formatted_report"
-                if (len(ws.merged_cells.ranges) > 0 or header_idx > 0)
+                if (len(ws.merged_cells.ranges) > 0 or header_pos > 0)
                 else "structured_dataset"
             )
             has_tables = True
-            banner_text = ("\n".join(banner_lines) + "\n\n") if banner_lines else ""
-            for start in range(0, len(data_rows), max_rows_per_block):
-                end = min(start + max_rows_per_block, len(data_rows))
-                block_label = (
-                    f"## Sheet: {s_name} [{sheet_layout}]"
-                    if len(data_rows) <= max_rows_per_block
-                    else f"## Sheet: {s_name} [{sheet_layout}] (Rows {start + 1}-{end} of {len(data_rows)})"
+            sections.extend(
+                render_windowed_table(
+                    f"{heading_base} [{sheet_layout}]",
+                    header_row,
+                    data_rows,
+                    max_rows_per_block,
+                    preamble="\n".join(banner_lines),
                 )
-                md_tbl = rows_to_markdown_table([header_row, *data_rows[start:end]])
-                sections.append(f"{block_label}\n\n{banner_text if start == 0 else ''}{md_tbl}")
+            )
+        uncached_formulas = _count_uncached_formulas(path, wb, selected_sheets)
     finally:
         wb.close()
 
@@ -284,7 +374,11 @@ def parse_xlsx_document(
         has_tables=has_tables,
         has_images=len(images) > 0,
         image_count=len(images),
-        extra={"indexed_sheets": selected_sheets},
+        extra={
+            "indexed_sheets": selected_sheets,
+            "uncached_formula_cells": uncached_formulas,
+            "column_truncated_sheets": truncated_sheets,
+        },
     )
     return RawDocument(
         doc_id=doc_id,

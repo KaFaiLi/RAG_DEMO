@@ -15,7 +15,6 @@ from src.preprocessing.image_processor import ImageAnalyzer
 from src.preprocessing.ocr_parser import (
     parse_image_document,
     parse_pdf_document,
-    rows_to_markdown_table,
 )
 from src.preprocessing.office_parsers import (
     parse_docx_document,
@@ -24,6 +23,7 @@ from src.preprocessing.office_parsers import (
     parse_pptx_document,
     parse_xlsx_document,
 )
+from src.preprocessing.table_render import render_windowed_lines, render_windowed_table
 from src.schemas import DocumentMetadata, RawDocument
 
 logger = logging.getLogger(__name__)
@@ -82,26 +82,64 @@ def _load_manifest_map(manifest_path: Path) -> dict[str, dict[str, Any]]:
         return {}
 
 
-def _parse_text_or_csv(path: Path, doc_id: str, source_url: str | None = None) -> RawDocument:
+def _parse_text_or_csv(
+    path: Path,
+    doc_id: str,
+    source_url: str | None = None,
+    max_rows_per_block: int = 45,
+    max_csv_rows: int = 1000,
+) -> RawDocument:
     ext = path.suffix.lstrip(".").lower()
     raw = path.read_text(encoding="utf-8", errors="replace")
+    title = path.stem.replace("_", " ").title()
     has_tables = False
+    extra: dict[str, Any] = {}
     if ext == "csv":
         reader = csv.reader(io.StringIO(raw))
-        rows = list(reader)[:1000]
-        md = rows_to_markdown_table(rows)
-        content = f"# {path.stem.replace('_', ' ').title()}\n\n{md}" if md else raw
-        has_tables = bool(md)
+        non_empty = [r for r in reader if any(c.strip() for c in r)]
+        total_rows = len(non_empty)
+        capped = non_empty[: max(1, max_csv_rows)]
+        if total_rows > len(capped):
+            logger.warning(
+                "CSV %s has %d non-empty rows; indexing only the first %d",
+                path.name,
+                total_rows,
+                len(capped),
+            )
+            extra["csv_truncated_rows"] = total_rows - len(capped)
+        if not capped:
+            content = raw
+        else:
+            max_col = max(len(r) for r in capped)
+            if max_col >= 2 and len(capped) >= 2:
+                header_row = [c.strip() for c in capped[0]]
+                data_rows = [[c.strip() for c in r] for r in capped[1:]]
+                sections = render_windowed_table(
+                    f"## Sheet: {path.stem} [structured_dataset]",
+                    header_row,
+                    data_rows,
+                    max_rows=max_rows_per_block,
+                )
+                content = f"# {title}\n\n" + "\n\n".join(sections)
+                has_tables = True
+            else:
+                sections = render_windowed_lines(
+                    f"## Sheet: {path.stem} [unstructured_list]",
+                    [[c.strip() for c in r] for r in capped],
+                    max_rows=max_rows_per_block,
+                )
+                content = f"# {title}\n\n" + "\n\n".join(sections)
     else:
         content = raw
 
     metadata = DocumentMetadata(
         doc_id=doc_id,
-        title=path.stem.replace("_", " ").title(),
+        title=title,
         source_path=str(path),
         file_format=ext,
         source_url=source_url,
         has_tables=has_tables,
+        extra=extra,
     )
     return RawDocument(doc_id=doc_id, content=content, metadata=metadata)
 
@@ -181,10 +219,8 @@ def parse_single_file(
             min_image_width=prep.min_image_width,
             min_image_height=prep.min_image_height,
             max_images_per_doc=prep.max_images_per_doc,
-            render_vector_chart_pages=prep.render_vector_chart_pages,
-            vector_chart_min_drawings=prep.vector_chart_min_drawings,
-            max_vector_pages_per_doc=prep.max_vector_pages_per_doc,
             source_url=source_url,
+            options=prep.pdf,
         )
     elif ext in {".xlsx", ".xlsm"}:
         doc = parse_xlsx_document(
@@ -193,6 +229,7 @@ def parse_single_file(
             images_root=images_root,
             max_rows_per_block=prep.max_xlsx_rows_per_chunk_block,
             max_sheets=prep.max_xlsx_sheets_per_workbook,
+            max_columns=prep.max_xlsx_columns,
             priority_sheets_first=prep.excel_priority_sheets_first,
             min_image_width=prep.min_image_width,
             min_image_height=prep.min_image_height,
@@ -249,7 +286,13 @@ def parse_single_file(
             source_url=source_url,
         )
     else:
-        doc = _parse_text_or_csv(path, doc_id=doc_id, source_url=source_url)
+        doc = _parse_text_or_csv(
+            path,
+            doc_id=doc_id,
+            source_url=source_url,
+            max_rows_per_block=prep.max_xlsx_rows_per_chunk_block,
+            max_csv_rows=prep.max_csv_rows,
+        )
 
     doc.metadata.doc_hash = compute_file_sha256(path)
     if parent_email_doc_id:

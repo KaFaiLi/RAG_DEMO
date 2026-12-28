@@ -1,20 +1,39 @@
-"""LangChain Parent-Child semantic chunker with token bounds, overlap & section citations.
+"""Structure- and table-aware Parent-Child chunker with token bounds and exact citations.
 
-Uses ``langchain_text_splitters.RecursiveCharacterTextSplitter`` backed by ``tiktoken``
-for both Parent (~1024 tokens, max 1200) and Child (~256 tokens, 10–20% overlap) splits,
-preserving Markdown heading/page/slide/sheet provenance on every chunk.
+Algorithm
+---------
+1. **Sections**: the document is cut at hard structural markers (``# ``/``## `` headings,
+   which include ``## Page N``, ``## Slide N`` and ``## Sheet: X`` emitted by the parsers).
+   Every section knows its exact page/slide/sheet/section location.
+2. **Tiny-section merge**: heading-only fragments are prepended to the next section; other
+   sections below ``min_chunk_tokens`` are appended to the previous one.
+3. **Parents** (~``parent_token_size``, no overlap): consecutive sections are packed greedily.
+   Oversized sections are split table-aware (rows only, header repeated) or by the recursive
+   prose splitter. Parents may hold several small slides/pages/sheets for richer context.
+4. **Children** (~``child_token_size``, prose overlap ``child_overlap_ratio``) are produced
+   *per section piece*, so a child never spans two slides/pages/sheets. Each child carries
+   its own location metadata and its own ``### `` sub-heading label, and is prefixed with a
+   short citation header for contextual retrieval.
+5. **No silent truncation**: every splitter ends with a character-level fallback, so text is
+   re-split rather than cut. Truncation only remains as a logged last-resort guard for the
+   embedding model's hard limit.
 """
 
 from __future__ import annotations
 
 import hashlib
+import logging
 import re
+from dataclasses import dataclass
 
 import tiktoken
 from langchain_core.documents import Document
 from langchain_text_splitters import RecursiveCharacterTextSplitter
 
+from src.chunking.table_splitter import split_structured_text
 from src.schemas import ChildChunk, DocumentMetadata, ParentChunk, RawDocument
+
+logger = logging.getLogger(__name__)
 
 DEFAULT_SEPARATORS: list[str] = [
     "\n# ",
@@ -28,12 +47,21 @@ DEFAULT_SEPARATORS: list[str] = [
     "；",
     ". ",
     " ",
+    "",
 ]
 
-_PAGE_RE = re.compile(r"^#{1,3}\s+Page\s+(\d+)\b", re.IGNORECASE | re.MULTILINE)
-_SLIDE_RE = re.compile(r"^#{1,3}\s+Slide\s+(\d+)\b", re.IGNORECASE | re.MULTILINE)
-_SHEET_RE = re.compile(r"^#{1,3}\s+Sheet:\s*([^\n(\[]+)", re.IGNORECASE | re.MULTILINE)
+_HARD_MARKER_RE = re.compile(r"^#{1,2}\s+\S")
+_PAGE_RE = re.compile(r"^#{1,3}\s+Page\s+(\d+)\b", re.IGNORECASE)
+_SLIDE_RE = re.compile(r"^#{1,3}\s+Slide\s+(\d+)\b", re.IGNORECASE)
+_SHEET_RE = re.compile(r"^#{1,3}\s+Sheet:\s*([^\n(\[]+)", re.IGNORECASE)
 _HEADING_RE = re.compile(r"^#{1,3}\s+(.+)$", re.MULTILINE)
+_SUBHEADING_RE = re.compile(r"^###\s+(.+)$", re.MULTILINE)
+# Table captions emitted by parsers are not meaningful section labels.
+_CAPTION_RE = re.compile(
+    r"^(Slide\s+\d+\s+Table\s+\d+|Extracted Table\s+[\d.]+|Chart:|Embedded Chart Data|"
+    r"Speaker Notes)",
+    re.IGNORECASE,
+)
 
 
 class TokenCounter:
@@ -54,35 +82,16 @@ class TokenCounter:
         return self._enc.decode(tokens[:max_tokens])
 
 
-def _extract_location_hints(
-    text: str,
-    base_meta: DocumentMetadata,
-    last_section: str | None,
-    last_page: int | None,
-    last_slide: int | None,
-    last_sheet: str | None,
-) -> tuple[str | None, int | None, int | None, str | None]:
-    section = last_section
-    page_num = last_page
-    slide_num = last_slide
-    sheet_name = last_sheet
+@dataclass
+class Section:
+    """A run of text between hard structural markers with its exact location."""
 
-    if headings := _HEADING_RE.findall(text):
-        section = headings[0].strip()[:140]
-    if pages := _PAGE_RE.findall(text):
-        page_num = int(pages[0])
-    if slides := _SLIDE_RE.findall(text):
-        slide_num = int(slides[0])
-    if sheets := _SHEET_RE.findall(text):
-        sheet_name = sheets[0].strip()[:120]
-
-    # Fall back to doc-level fields
-    return (
-        section or base_meta.section,
-        page_num if page_num is not None else base_meta.page_num,
-        slide_num if slide_num is not None else base_meta.slide_num,
-        sheet_name or base_meta.sheet_name,
-    )
+    text: str
+    section: str | None
+    page_num: int | None
+    slide_num: int | None
+    sheet_name: str | None
+    heading_only: bool = False
 
 
 def _stable_chunk_id(prefix: str, doc_id: str, index: int, text: str) -> str:
@@ -91,7 +100,7 @@ def _stable_chunk_id(prefix: str, doc_id: str, index: int, text: str) -> str:
 
 
 def _build_citation_header(meta: DocumentMetadata) -> str:
-    """Short context prefix optionally prepended for stronger cross-document retrieval."""
+    """Short context prefix prepended to children for stronger cross-document retrieval."""
     parts = [meta.title]
     if meta.company and meta.company.lower() not in meta.title.lower():
         parts.append(meta.company)
@@ -108,6 +117,16 @@ def _build_citation_header(meta: DocumentMetadata) -> str:
     return " | ".join(p for p in parts if p)
 
 
+def _last_subheading(text: str) -> str | None:
+    labels = [h.strip() for h in _SUBHEADING_RE.findall(text) if not _CAPTION_RE.match(h)]
+    return labels[-1][:140] if labels else None
+
+
+def _first_subheading(text: str) -> str | None:
+    labels = [h.strip() for h in _SUBHEADING_RE.findall(text) if not _CAPTION_RE.match(h)]
+    return labels[0][:140] if labels else None
+
+
 class ParentChildChunker:
     """Split ``RawDocument`` objects into linked ``ParentChunk`` and ``ChildChunk`` lists."""
 
@@ -120,6 +139,9 @@ class ParentChildChunker:
         embedding_max_tokens: int = 8191,
         tiktoken_encoding: str = "cl100k_base",
         separators: list[str] | None = None,
+        min_chunk_tokens: int = 24,
+        table_aware: bool = True,
+        table_row_overlap: int = 0,
     ) -> None:
         if not (0.0 <= child_overlap_ratio < 0.5):
             raise ValueError("child_overlap_ratio must be in [0.0, 0.5)")
@@ -129,137 +151,258 @@ class ParentChildChunker:
         self.child_token_size = min(child_token_size, embedding_max_tokens)
         self.child_overlap_tokens = max(1, round(self.child_token_size * child_overlap_ratio))
         self.embedding_max_tokens = embedding_max_tokens
-        self.separators = separators or DEFAULT_SEPARATORS
+        self.min_chunk_tokens = max(0, min_chunk_tokens)
+        self.table_aware = table_aware
+        self.table_row_overlap = max(0, table_row_overlap)
+        seps = list(separators or DEFAULT_SEPARATORS)
+        if "" not in seps:
+            seps.append("")  # character-level fallback => never truncate, always re-split
+        self.separators = seps
         self.token_counter = TokenCounter(tiktoken_encoding)
+        self._splitters: dict[tuple[int, int], RecursiveCharacterTextSplitter] = {}
 
-        self._parent_splitter = RecursiveCharacterTextSplitter(
-            chunk_size=self.parent_token_size,
-            chunk_overlap=0,
-            length_function=self.token_counter.count,
-            separators=self.separators,
-            keep_separator=True,
-            is_separator_regex=False,
-        )
-        self._child_splitter = RecursiveCharacterTextSplitter(
-            chunk_size=self.child_token_size,
-            chunk_overlap=self.child_overlap_tokens,
-            length_function=self.token_counter.count,
-            separators=self.separators,
-            keep_separator=True,
-            is_separator_regex=False,
+    # ------------------------------------------------------------------ splitting helpers
+    def _prose_splitter(self, size: int, overlap: int) -> RecursiveCharacterTextSplitter:
+        key = (size, overlap)
+        if key not in self._splitters:
+            self._splitters[key] = RecursiveCharacterTextSplitter(
+                chunk_size=size,
+                chunk_overlap=min(overlap, max(0, size - 1)),
+                length_function=self.token_counter.count,
+                separators=self.separators,
+                keep_separator=True,
+                is_separator_regex=False,
+            )
+        return self._splitters[key]
+
+    def _split(self, text: str, budget: int, overlap: int) -> list[str]:
+        def split_prose(t: str, size: int) -> list[str]:
+            return self._prose_splitter(size, overlap if size == budget else 0).split_text(t)
+
+        return split_structured_text(
+            text,
+            budget=budget,
+            count=self.token_counter.count,
+            truncate=self.token_counter.truncate,
+            split_prose=split_prose,
+            table_aware=self.table_aware,
+            row_overlap=self.table_row_overlap,
         )
 
-    def _split_document_sections(self, text: str) -> list[str]:
-        """Pre-split at top-level Markdown headings while keeping tables intact inside parents."""
-        pieces = self._parent_splitter.split_text(text)
-        # Hard-cap any runaway parent exceeding parent_max_token_size (e.g., unbroken token soup)
-        bounded: list[str] = []
-        for p in pieces:
-            p_clean = p.strip()
-            if not p_clean:
+    # ------------------------------------------------------------------ sections
+    def _split_sections(self, text: str, base: DocumentMetadata) -> list[Section]:
+        sections: list[Section] = []
+        section, page, slide, sheet = base.section, base.page_num, base.slide_num, base.sheet_name
+        current: list[str] = []
+        cur_loc = (section, page, slide, sheet)
+        last_sub: str | None = None
+
+        def flush() -> None:
+            body = "\n".join(current).strip()
+            if body:
+                non_heading = [ln for ln in body.split("\n") if ln.strip() and ln[:1] != "#"]
+                sections.append(Section(body, *cur_loc, heading_only=not non_heading))
+
+        for line in text.split("\n"):
+            if _HARD_MARKER_RE.match(line):
+                flush()
+                current = []
+                if m := _PAGE_RE.match(line):
+                    page = int(m.group(1))
+                    # Pages are layout units, not topics: keep the running heading label.
+                    section = last_sub or section or line.lstrip("#").strip()[:140]
+                else:
+                    if m := _SLIDE_RE.match(line):
+                        slide = int(m.group(1))
+                    if m := _SHEET_RE.match(line):
+                        sheet = m.group(1).strip()[:120]
+                    if m := _HEADING_RE.match(line):
+                        section = m.group(1).strip()[:140]
+                    last_sub = None
+                cur_loc = (section, page, slide, sheet)
+            elif line.startswith("### ") and not _CAPTION_RE.match(line[4:].strip()):
+                last_sub = line[4:].strip()[:140]
+            current.append(line)
+        flush()
+        return self._merge_tiny_sections(sections)
+
+    @staticmethod
+    def _is_bare_location_marker(text: str) -> bool:
+        """True if text is solely a bare ``## Page N`` / ``## Slide N`` / ``## Sheet:`` marker."""
+        lines = [ln.strip() for ln in text.splitlines() if ln.strip()]
+        if len(lines) != 1:
+            return False
+        ln = lines[0]
+        return bool(
+            re.match(r"^#{1,3}\s+Page\s+\d+\s*$", ln, re.IGNORECASE)
+            or re.match(r"^#{1,3}\s+Slide\s+\d+\s*$", ln, re.IGNORECASE)
+        )
+
+    @staticmethod
+    def _same_container(a: Section, b: Section) -> bool:
+        return (a.page_num, a.slide_num, a.sheet_name) == (
+            b.page_num,
+            b.slide_num,
+            b.sheet_name,
+        )
+
+    def _merge_tiny_sections(self, sections: list[Section]) -> list[Section]:
+        merged: list[Section] = []
+        pending_prefix: list[Section] = []
+        for sec in sections:
+            if sec.heading_only and self._is_bare_location_marker(sec.text):
+                # Empty page/slide marker with zero content — drop so it does not pollute neighbors.
                 continue
-            if self.token_counter.count(p_clean) > self.parent_max_token_size:
-                # Re-split oversized block cleanly at newline/sentence boundaries
-                sub_splitter = RecursiveCharacterTextSplitter(
-                    chunk_size=self.parent_token_size,
-                    chunk_overlap=0,
-                    length_function=self.token_counter.count,
-                    separators=["\n", "。", ". ", " ", ""],
-                    keep_separator=True,
+            if pending_prefix:
+                # Attach pending topic headings only when they belong to the same container
+                # (or had no container yet, e.g. document-level `# Title` before `## Sheet:`).
+                same_or_doc_level = all(
+                    self._same_container(p, sec)
+                    or (p.page_num is None and p.slide_num is None and p.sheet_name is None)
+                    for p in pending_prefix
                 )
-                for sub in sub_splitter.split_text(p_clean):
-                    sub_clean = sub.strip()
-                    if sub_clean:
-                        bounded.append(
-                            self.token_counter.truncate(sub_clean, self.parent_max_token_size)
-                        )
-            else:
-                bounded.append(p_clean)
-        return bounded
-
-    def _split_children_bounded(self, parent_text: str) -> list[str]:
-        raw_children = self._child_splitter.split_text(parent_text)
-        results: list[str] = []
-        for ch in raw_children:
-            text = ch.strip()
-            if not text:
+                if same_or_doc_level:
+                    sec.text = "\n\n".join([*(p.text for p in pending_prefix), sec.text])
+                else:
+                    merged.extend(pending_prefix)
+                pending_prefix = []
+            if sec.heading_only:
+                # A lone heading belongs to the content that follows it (if same container).
+                pending_prefix.append(sec)
                 continue
-            tok_count = self.token_counter.count(text)
-            if tok_count > self.embedding_max_tokens:
-                text = self.token_counter.truncate(text, self.embedding_max_tokens)
-            elif tok_count > self.child_token_size + max(16, self.child_overlap_tokens):
-                # Safety guard against pathological unspaced strings
-                text = self.token_counter.truncate(text, self.child_token_size)
-            results.append(text)
-        return results
+            if (
+                merged
+                and self._same_container(merged[-1], sec)
+                and self.token_counter.count(sec.text) < self.min_chunk_tokens
+            ):
+                merged[-1].text = f"{merged[-1].text}\n\n{sec.text}"
+                continue
+            merged.append(sec)
+        if pending_prefix:
+            for p in pending_prefix:
+                if merged and self._same_container(merged[-1], p):
+                    merged[-1].text = f"{merged[-1].text}\n\n{p.text}"
+                else:
+                    merged.append(p)
+        if not merged and sections:
+            last = sections[-1]
+            merged.append(
+                Section(last.text, last.section, last.page_num, last.slide_num, last.sheet_name)
+            )
+        return merged
 
+    # ------------------------------------------------------------------ public API
     def chunk_document(self, doc: RawDocument) -> tuple[list[ParentChunk], list[ChildChunk]]:
         """Chunk one ``RawDocument`` into linked ``ParentChunk`` and ``ChildChunk`` objects."""
         if not doc.content.strip():
             return [], []
 
-        parent_texts = self._split_document_sections(doc.content)
+        # 1) Sections -> section pieces that each fit inside one parent.
+        pieces: list[Section] = []
+        for sec in self._split_sections(doc.content, doc.metadata):
+            for text in self._split(sec.text, self.parent_token_size, overlap=0):
+                pieces.append(
+                    Section(text, sec.section, sec.page_num, sec.slide_num, sec.sheet_name)
+                )
+
+        # 2) Greedy parent packing (parents may span several small slides/pages/sheets).
+        groups: list[list[Section]] = []
+        group_tokens = 0
+        for piece in pieces:
+            tokens = self.token_counter.count(piece.text) + 2
+            if groups and group_tokens + tokens <= self.parent_token_size:
+                groups[-1].append(piece)
+                group_tokens += tokens
+            else:
+                groups.append([piece])
+                group_tokens = tokens
+
+        # Absorb a tiny trailing group into the previous parent if within parent_max_token_size.
+        if len(groups) >= 2:
+            last_text = "\n\n".join(p.text for p in groups[-1])
+            prev_text = "\n\n".join(p.text for p in groups[-2])
+            if (
+                self.token_counter.count(last_text) < self.min_chunk_tokens
+                and self.token_counter.count(f"{prev_text}\n\n{last_text}")
+                <= self.parent_max_token_size
+            ):
+                groups[-2].extend(groups.pop())
+
         parents: list[ParentChunk] = []
         children: list[ChildChunk] = []
-
-        last_section: str | None = doc.metadata.section
-        last_page: int | None = doc.metadata.page_num
-        last_slide: int | None = doc.metadata.slide_num
-        last_sheet: str | None = doc.metadata.sheet_name
-        child_global_idx = 0
-
-        for p_idx, p_text in enumerate(parent_texts):
-            last_section, last_page, last_slide, last_sheet = _extract_location_hints(
-                p_text, doc.metadata, last_section, last_page, last_slide, last_sheet
-            )
+        child_idx = 0
+        for p_idx, group in enumerate(groups):
+            p_text = "\n\n".join(piece.text for piece in group)
+            first = group[0]
             p_meta = doc.metadata.model_copy(
                 update={
-                    "section": last_section,
-                    "page_num": last_page,
-                    "slide_num": last_slide,
-                    "sheet_name": last_sheet,
+                    "section": first.section,
+                    "page_num": first.page_num,
+                    "slide_num": first.slide_num,
+                    "sheet_name": first.sheet_name,
                 }
             )
             parent_id = _stable_chunk_id("p", doc.doc_id, p_idx, p_text)
-            p_tokens = self.token_counter.count(p_text)
             parents.append(
                 ParentChunk(
                     parent_id=parent_id,
                     doc_id=doc.doc_id,
                     text=p_text,
-                    token_count=p_tokens,
+                    token_count=self.token_counter.count(p_text),
                     metadata=p_meta,
                 )
             )
 
-            # Contextual header boosts retrieval for multi-sheet XLSX & multi-slide PPTX tables.
-            ctx_prefix = _build_citation_header(p_meta)
-            child_texts = self._split_children_bounded(p_text)
-            for c_text in child_texts:
-                # Attach contextual prefix only when it stays well below embedding_max_tokens
-                enriched_text = f"[{ctx_prefix}]\n{c_text}" if ctx_prefix else c_text
-                c_tokens = self.token_counter.count(enriched_text)
-                if c_tokens > self.embedding_max_tokens:
-                    enriched_text = c_text
-                    c_tokens = self.token_counter.count(enriched_text)
-
-                assert c_tokens <= self.embedding_max_tokens, (
-                    f"Child chunk exceeded embedding max tokens: {c_tokens} > {self.embedding_max_tokens}"
-                )
-                child_id = _stable_chunk_id("c", doc.doc_id, child_global_idx, enriched_text)
-                child_global_idx += 1
-                children.append(
-                    ChildChunk(
-                        child_id=child_id,
-                        parent_id=parent_id,
-                        doc_id=doc.doc_id,
-                        text=enriched_text,
-                        token_count=c_tokens,
-                        metadata=p_meta.model_copy(),
+            # 3) Children per section piece => exact location metadata per child.
+            for piece in group:
+                running_label = piece.section
+                for c_text in self._split(
+                    piece.text, self.child_token_size, self.child_overlap_tokens
+                ):
+                    label = _first_subheading(c_text) or running_label
+                    running_label = _last_subheading(c_text) or running_label
+                    c_meta = doc.metadata.model_copy(
+                        update={
+                            "section": label,
+                            "page_num": piece.page_num,
+                            "slide_num": piece.slide_num,
+                            "sheet_name": piece.sheet_name,
+                        }
                     )
-                )
+                    children.append(
+                        self._make_child(doc.doc_id, parent_id, child_idx, c_text, c_meta)
+                    )
+                    child_idx += 1
 
         return parents, children
+
+    def _make_child(
+        self, doc_id: str, parent_id: str, index: int, body: str, meta: DocumentMetadata
+    ) -> ChildChunk:
+        ctx_prefix = _build_citation_header(meta)
+        text = f"[{ctx_prefix}]\n{body}" if ctx_prefix else body
+        tokens = self.token_counter.count(text)
+        if tokens > self.embedding_max_tokens:
+            text = body
+            tokens = self.token_counter.count(text)
+        if tokens > self.embedding_max_tokens:  # last-resort guard; should be unreachable
+            logger.warning(
+                "Child %s of %s truncated from %d to %d tokens",
+                index,
+                doc_id,
+                tokens,
+                self.embedding_max_tokens,
+            )
+            text = self.token_counter.truncate(text, self.embedding_max_tokens)
+            tokens = self.token_counter.count(text)
+        return ChildChunk(
+            child_id=_stable_chunk_id("c", doc_id, index, text),
+            parent_id=parent_id,
+            doc_id=doc_id,
+            text=text,
+            token_count=tokens,
+            metadata=meta,
+        )
 
     def chunk_documents(
         self, docs: list[RawDocument]

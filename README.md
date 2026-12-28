@@ -34,7 +34,7 @@ flowchart LR
   - **Excel (`.xlsx`/`.xlsm`)**: Prioritizes core financial statements (`INCOME STATEMENTS`, `BALANCE SHEETS`, `CASH FLOWS`, `STOCKHOLDERS' EQUITY`, `SEGMENT`) ahead of footnote detail sheets, propagates merged header cells, detects merged banner rows by distinct cell count, windows large sheets with repeated headers, and extracts `xl/media/*` embedded visuals.
   - **PowerPoint (`.pptx`)**: Slide-by-slide extraction including grouped shapes, Markdown tables, native chart series/categories (`shape.chart`), speaker notes, and embedded images (critical for image-based corporate decks like Microsoft's FY26 slides).
   - **Word (`.docx`)**: True XML body-order traversal preserving interleaved headings, paragraphs, and tables (handling merged cells), plus `word/media/*` image extraction.
-  - **PDF (`.pdf`)**: `pymupdf` text + `pdfplumber` table-to-Markdown restoration + deduplicated embedded raster image extraction + automatic full-page rasterization for scanned pages (`< 40` chars selectable text) **and vector-chart-heavy pages** (`>= 60` PyMuPDF vector drawings, capped per PDF) so Azure GPT-4o Vision can read central bank vector charts.
+  - **PDF (`.pdf`)**: Unified `pymupdf` layout engine (`src/preprocessing/pdf_layout.py`, configured under `preprocessing.pdf`): page classification (digital / scanned / garbled-encoding / image-hybrid / vector-chart pages), ruled + validated borderless table extraction with prose de-duplication and cross-page continuation, XY-cut multi-column reading order, running header/footer & page-number removal, font-based `### ` headings, in-flow embedded raster images, and per-page fallback resilience.
   - **Outlook `.msg` & `.eml`**: Real OLE2 compound binary parsing via `extract-msg` (with resilient fallback decoding for malformed legacy RFC 2047 headers such as `gb2312` and hardened `htmlBody`/`rtfBody` `RTFDE` decoding), HTML-to-Markdown/RTF fallback, inline CID image extraction, and **recursive parsing of nested file attachments** linked by `parent_email_doc_id`.
   - **Standalone Images (`.png`/`.jpg`/`.webp`/`.tiff`)**: Upscaling/contrast/sharpen preprocessing, thin-line grid table detection (NumPy), Vision-LLM transcription via `AzureChatOpenAI` (cached in SQLite), and optional `paddleocr` extra.
 - **Idempotent Dual Indexing & Retrieval**:
@@ -97,13 +97,17 @@ RAG_DEMO/
 │   │   ├── image_processor.py      # Pillow/NumPy enhancement, table-line detection, ImageAnalyzer (hybrid / Vision / OCR)
 │   │   ├── ocr_backends.py         # Pluggable OCRBackend registry (PaddleOCR v3/v2, DeepSeek-OCR, HTTP OCR)
 │   │   ├── ocr_router.py           # LangChain Decisions API router (ocr / vision / ocr_plus_vision / skip_decorative) & HeuristicDecider
-│   │   ├── ocr_parser.py           # PyMuPDF + pdfplumber PDF & standalone image parser
+│   │   ├── pdf_layout.py           # Unified PyMuPDF layout engine (tables w/ dedup, XY-cut multi-column, page classification)
+│   │   ├── ocr_parser.py           # PDF wrapper (`preprocessing.pdf`) & standalone image parser
+│   │   ├── table_render.py         # Shared windowed Markdown table renderer (XLSX & CSV)
 │   │   ├── office_parsers.py       # XLSX, PPTX, DOCX, MSG, EML parsers
 │   │   ├── router.py               # Format dispatcher + recursive email attachments
 │   │   ├── deduplicator.py         # datasketch MinHash + LSH (Jaccard >= 0.85)
 │   │   ├── metadata_extractor.py   # Regex/manifest metadata + optional LLM fallback
 │   │   └── qa_sampler.py           # 5% prioritized QA sample exporter
-│   ├── chunking/parent_child.py    # LangChain RecursiveCharacterTextSplitter + tiktoken
+│   ├── chunking/
+│   │   ├── parent_child.py         # Structure- & table-aware Parent-Child chunker + tiktoken
+│   │   └── table_splitter.py       # Row-wise Markdown table splitter w/ repeated headers
 │   ├── embedding/embedder.py       # Cached multi-threaded batch embedder w/ retry
 │   ├── indexing/
 │   │   ├── bm25.py                 # Persisted BM25 encoder (EN financial + CJK bigrams)
