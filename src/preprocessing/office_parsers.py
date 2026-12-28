@@ -721,19 +721,31 @@ def parse_msg_document(
         msg_date = _safe_msg_field(msg, "date")
 
         body_text = _safe_msg_field(msg, "body")
-        if not body_text and (html_raw := getattr(msg, "htmlBody", None)):
-            html_str = (
-                html_raw.decode("utf-8", errors="replace")
-                if isinstance(html_raw, (bytes, bytearray))
-                else str(html_raw)
-            )
-            body_text = _html_to_clean_markdown(html_str)
-        elif not body_text and (rtf_raw := getattr(msg, "rtfBody", None)):
-            body_text = (
-                rtf_raw.decode("latin-1", errors="replace")
-                if isinstance(rtf_raw, (bytes, bytearray))
-                else str(rtf_raw)
-            )
+        if not body_text:
+            html_raw: Any = None
+            try:
+                html_raw = getattr(msg, "htmlBody", None)
+            except Exception as exc:
+                logger.debug("Unreadable htmlBody in %s: %s", path.name, exc)
+            if html_raw:
+                html_str = (
+                    html_raw.decode("utf-8", errors="replace")
+                    if isinstance(html_raw, (bytes, bytearray))
+                    else str(html_raw)
+                )
+                body_text = _html_to_clean_markdown(html_str)
+        if not body_text:
+            rtf_raw: Any = None
+            try:
+                rtf_raw = getattr(msg, "rtfBody", None)
+            except Exception as exc:
+                logger.debug("Unreadable rtfBody in %s: %s", path.name, exc)
+            if rtf_raw:
+                body_text = (
+                    rtf_raw.decode("latin-1", errors="replace")
+                    if isinstance(rtf_raw, (bytes, bytearray))
+                    else str(rtf_raw)
+                )
 
         att_lines: list[str] = []
         img_refs: list[str] = []

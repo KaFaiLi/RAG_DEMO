@@ -8,9 +8,10 @@ dependencies = [
     # LangChain v1 + Azure OpenAI
     "langchain>=1.0.0",
     "langchain-core>=1.0.0",
-    "langchain-openai>=1.0.0",
+    "langchain-openai>=1.8.0",
+    "langchain-azure-ai>=1.4.1",
     "langchain-text-splitters>=1.0.0",
-    "openai>=1.60.0",
+    "openai>=3.26.0",
     "tiktoken>=0.8.0",
     # Config & Validation
     "pydantic>=2.10.0",
@@ -45,8 +46,8 @@ local-rerank = [
     "sentence-transformers>=3.3.0",
 ]
 local-ocr = [
-    "paddleocr>=2.9.0",
-    "paddlepaddle>=2.6.0",
+    "paddleocr>=3.0.0",
+    "paddlepaddle>=3.0.0",
 ]
 legacy-xls = [
     "xlrd>=2.0.1",
@@ -132,8 +133,10 @@ module = [
     "datasketch.*",
     "docx.*",
     "extract_msg.*",
+    "langchain_azure_ai.*",
     "markdownify.*",
     "openpyxl.*",
+    "paddleocr.*",
     "pdfplumber.*",
     "pptx.*",
     "pymupdf.*",

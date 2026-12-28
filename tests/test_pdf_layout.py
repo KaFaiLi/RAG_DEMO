@@ -398,4 +398,4 @@ def test_pdf_garbled_encoding_and_vector_chart_classification(tmp_path: Path) ->
     parsed_v = parse_pdf_document(vec_pdf, "vector_chart", tmp_path / "imgs_v")
     assert parsed_v.metadata.extra["pdf_page_kinds"]["hybrid"] == 1
     assert "Quarterly revenue vector chart" in parsed_v.content
-    assert any(img.source_location == "page_render_1" for img in parsed_v.images)
+    assert any(img.source_location == "vector_chart_page_1" for img in parsed_v.images)

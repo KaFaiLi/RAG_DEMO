@@ -34,8 +34,8 @@ flowchart LR
   - **Excel (`.xlsx`/`.xlsm`)**: Prioritizes core financial statements (`INCOME STATEMENTS`, `BALANCE SHEETS`, `CASH FLOWS`, `STOCKHOLDERS' EQUITY`, `SEGMENT`) ahead of footnote detail sheets, propagates merged header cells, detects merged banner rows by distinct cell count, windows large sheets with repeated headers, and extracts `xl/media/*` embedded visuals.
   - **PowerPoint (`.pptx`)**: Slide-by-slide extraction including grouped shapes, Markdown tables, native chart series/categories (`shape.chart`), speaker notes, and embedded images (critical for image-based corporate decks like Microsoft's FY26 slides).
   - **Word (`.docx`)**: True XML body-order traversal preserving interleaved headings, paragraphs, and tables (handling merged cells), plus `word/media/*` image extraction.
-  - **PDF (`.pdf`)**: `pymupdf` text + `pdfplumber` table-to-Markdown restoration + deduplicated embedded image extraction + automatic full-page rasterization for scanned pages (`< 40` chars selectable text).
-  - **Outlook `.msg` & `.eml`**: Real OLE2 compound binary parsing via `extract-msg` (with resilient fallback decoding for malformed legacy RFC 2047 headers such as `gb2312`), HTML-to-Markdown/RTF fallback, inline CID image extraction, and **recursive parsing of nested file attachments** linked by `parent_email_doc_id`.
+  - **PDF (`.pdf`)**: `pymupdf` text + `pdfplumber` table-to-Markdown restoration + deduplicated embedded raster image extraction + automatic full-page rasterization for scanned pages (`< 40` chars selectable text) **and vector-chart-heavy pages** (`>= 60` PyMuPDF vector drawings, capped per PDF) so Azure GPT-4o Vision can read central bank vector charts.
+  - **Outlook `.msg` & `.eml`**: Real OLE2 compound binary parsing via `extract-msg` (with resilient fallback decoding for malformed legacy RFC 2047 headers such as `gb2312` and hardened `htmlBody`/`rtfBody` `RTFDE` decoding), HTML-to-Markdown/RTF fallback, inline CID image extraction, and **recursive parsing of nested file attachments** linked by `parent_email_doc_id`.
   - **Standalone Images (`.png`/`.jpg`/`.webp`/`.tiff`)**: Upscaling/contrast/sharpen preprocessing, thin-line grid table detection (NumPy), Vision-LLM transcription via `AzureChatOpenAI` (cached in SQLite), and optional `paddleocr` extra.
 - **Idempotent Dual Indexing & Retrieval**:
   - SQLite `EmbeddingCache` keyed by `sha256(normalized_text):model_version`.
@@ -54,18 +54,18 @@ flowchart LR
 
 ---
 
-## Real Public Finance, Business & Regulatory Corpus (`data/raw/`)
+## Real Public Finance, Business & HKMA / Federal Reserve Regulatory Corpus (`data/raw/`)
 
-All **110 source files** (~152.9 MB) are downloaded directly from official public URLs into **per-type subfolders**, magic-byte & SHA-256 verified, and cataloged in `data/raw/manifest.json` via `scripts/download_corpus.py`:
+All **112 source files** (~118.9 MB) are downloaded directly from official public URLs into **per-type subfolders**, magic-byte & SHA-256 verified, and cataloged in `data/raw/manifest.json` via `scripts/download_corpus.py`:
 
 | Folder | Count | Sources & Provenance | Structure / Multimodal Profile |
 | :--- | :---: | :--- | :--- |
-| `data/raw/xlsx/` | **20** | 10 SEC EDGAR Form 10-K workbooks (Microsoft, Apple, BlackRock, Berkshire Hathaway, Visa, Mastercard, American Express, Charles Schwab, S&P Global, Moody's) + 6 Bank of England PRA Basel 3.1 / Branch Return templates & validations + 1 BIS Basel III QIS validation checks + 3 HM Treasury OFSI/GIAA/Assurance workbooks | Mix of **human-readable multi-tab financial & regulatory disclosure reports** (`human_formatted_report`) and **structured tabular validation/assurance datasets** (`structured_dataset`) |
-| `data/raw/pptx/` | **18** | 14 U.S. FDIC *Money Smart for Small Business* regulatory training decks (Banking Services, Financial Management, Recordkeeping, Budgeting & Financial Statements, Credit Reporting, Risk Management, Insurance, Tax Planning, Cash Flow, etc.) + 4 Microsoft IR quarterly earnings decks (`FY25Q2`–`FY26Q4`) | 14 decks contain **editable slide text + 20–30 embedded images per deck**; 4 Microsoft IR decks are full-slide visual charts transcribed via Azure GPT-4o Vision |
-| `data/raw/docx/` | **18** | 10 UK HM Treasury OFSI financial sanctions compliance forms & public-corporation governance frameworks + 8 Microsoft IR press releases & earnings call transcripts (`FY24Q4`–`FY26Q4`) | Mix of **regulatory forms with embedded images, tables, and compliance text** + GAAP/Non-GAAP financial press releases & Q&A transcripts |
-| `data/raw/pdf/` | **18** | 15 U.S. Federal Reserve regulatory publications (6 Financial Stability Reports 2024–2026, 4 Supervision & Regulation Reports 2024–2026, 2025 DFAST Stress Test Results, 2025–2026 Supervisory Stress Test Scenarios, 2 Monetary Policy Reports) + Apple FY25 Q4 Consolidated Financial Statements + Berkshire Hathaway 2024 & 2025 Letters | Rich **text + regulatory tables + embedded charts/figures** extracted via `pymupdf` & `pdfplumber` |
-| `data/raw/msg/` | **18** | Real binary Outlook OLE2 `.msg` fixtures from `bbottema/outlook-message-parser`, `TeamMsgExtractor/msg-extractor`, and Apache POI HSMF | Mix of **HTML/RTF/plain bodies, embedded inline CID images, CJK/Unicode headers, S/MIME, and nested `.pdf`/`.txt`/`.msg` attachments** recursively parsed into linked child docs |
-| `data/raw/png/` | **18** | World Bank, IMF, OECD, UNU-WIDER, CEPII & Our World in Data macroeconomic/financial charts (GDP, CPI inflation, government revenues, FDI, trade openness, unemployment, oil prices, tax share, Gini, labor share, private AI investment, ESG CO2/GDP) | Standalone financial & macro chart PNGs for Vision LLM / OCR analysis |
+| `data/raw/xlsx/` | **20** | **7 HKMA Monthly Statistical Bulletin workbooks** (Residential Mortgage Survey `T0307`, Quarterly Banking `T0316`, Interbank `T0401`, Exchange Fund Balance Sheet `T080101`, Currency Board Account `T0803`, Foreign Currency Liquidity IMF SDDS `T0806`, FPS Payments `T031204`) + **8 SEC Form 10-K multi-tab workbooks** (MSFT, AAPL, BLK, BRK, Visa, Mastercard, AmEx, Schwab) + **5 BoE PRA / BIS Basel III / HM Treasury GIAA workbooks** | Balanced mix of **human-readable multi-tab financial & central bank reports** (`human_formatted_report`) and **structured regulatory/statistical datasets** (`structured_dataset`, plus 8 native Excel charts in GIAA tool) |
+| `data/raw/pdf/` | **20** | **10 official HKMA PDFs** (Supervisory Policy Manual modules `CA-G-5` Dec 2026, `CA-G-4` Jul 2025, `CG-1` Jul 2025, `GS-2` Aug 2026, `GS-1`, `OR-2`, `LM-2`, `AML-1`, GenAI Consumer Protection Circular & Sep 2025 Quarterly Bulletin) + **8 U.S. Federal Reserve PDFs** (Financial Stability Reports Nov 2026 & Nov 2025, Supervision & Regulation Jun 2026, 2026 & 2025 DFAST Stress Test Results, 2026 Stress Test Methodology, 2026 Stress Test Scenarios, Monetary Policy Report Jul 2026) + Apple Consolidated Statements & Berkshire Hathaway 2025 Letter | Rich **text + regulatory tables + embedded raster images + vector-chart page rasterization** for Vision LLM |
+| `data/raw/pptx/` | **18** | **11 U.S. FDIC *Money Smart for Small Business* regulatory decks** + **5 UK Government economic/business decks** (Creative Industries Economic Estimates w/ 4 native charts, Labour Market Transitions w/ 7 speaker notes, Gender-Smart Manufacturing w/ 19 speaker notes & native chart, Economic Inclusion, UK IPO) + **2 Microsoft IR earnings decks** (`FY26Q4`, `FY26Q1`) | **16/18 true `TEXT + IMG` decks** with **5 native PPTX charts** and **26 speaker-note slides** + 2 full-slide visual decks for Vision LLM |
+| `data/raw/docx/` | **18** | **14 true `TEXT + TBL + IMG` UK regulatory documents** (6 HM Treasury governance frameworks w/ 6 images each, 1 DBT Insolvency Service framework, 7 HM Treasury OFSI financial sanctions compliance forms w/ 5–65 tables each) + **4 Microsoft IR press releases & earnings call transcripts** (`FY26Q4`, `FY26Q1`) | **14/18 multimodal Word documents** combining text, complex compliance tables, and embedded images |
+| `data/raw/msg/` | **18** | Real binary Outlook OLE2 `.msg` files (`bbottema/outlook-message-parser`, `TeamMsgExtractor/msg-extractor`, Apache POI HSMF) — **zero short stubs** (`min_body = 140` chars, up to `12,335` chars) | Mix of **HTML/RTF/plain bodies, 1–11 embedded CID images per email, S/MIME signatures, X.500 addresses, Simplified/Traditional Chinese encodings, and nested `.pdf` attachments** |
+| `data/raw/png/` | **18** | **9 varied-resolution Wikimedia Commons financial & regulatory visuals** (`806x453` to `2460x1200`: Basel III AT1 capital stack, Federal Reserve balance sheet charts, IMF money-creation table, TIPS yield curve, inflation vs. rates, corporate leverage diagram, subprime crisis flowchart, U.S. macro dashboard) + **9 World Bank / IMF / OWID macro charts** | **9 distinct aspect ratios/resolutions** spanning diagrams, tables, dashboards, and time-series charts |
 
 ---
 
@@ -82,19 +82,21 @@ RAG_DEMO/
 │   │   ├── xlsx/                   # 20 Excel workbooks (gitignored; via download_corpus.py)
 │   │   ├── pptx/                   # 18 PowerPoint decks (gitignored)
 │   │   ├── docx/                   # 18 Word documents (gitignored)
-│   │   ├── pdf/                    # 18 Regulatory & financial PDFs (gitignored)
+│   │   ├── pdf/                    # 20 HKMA, Federal Reserve & financial PDFs (gitignored)
 │   │   ├── msg/                    # 18 Binary Outlook .msg files (gitignored)
-│   │   └── png/                    # 18 Financial/macro chart PNGs (gitignored)
+│   │   └── png/                    # 18 Varied financial/regulatory PNG visuals (gitignored)
 │   ├── processed/                  # parsed_docs.jsonl, qa_sample.jsonl, dedup_report.json, images/
-│   └── eval/                       # golden.jsonl (26 queries) + generated reports & bad_cases.jsonl
+│   └── eval/                       # golden.jsonl (30 queries) + generated reports & bad_cases.jsonl
 ├── src/
 │   ├── config.py                   # Pydantic Settings + YAML loader
 │   ├── schemas.py                  # Pydantic v2 data contracts
 │   ├── cache.py                    # SQLite embedding & vision description caches
-│   ├── llm_factory.py              # LangChain AzureChatOpenAI / AzureOpenAIEmbeddings (+ mock)
+│   ├── llm_factory.py              # LangChain AzureChatOpenAI, AzureOpenAIEmbeddings & Azure Decisions API (+ mock)
 │   ├── pipeline.py                 # End-to-end orchestration + LangChain BaseRetriever
 │   ├── preprocessing/
-│   │   ├── image_processor.py      # Pillow/NumPy enhancement, table-line detection, Vision/OCR
+│   │   ├── image_processor.py      # Pillow/NumPy enhancement, table-line detection, ImageAnalyzer (hybrid / Vision / OCR)
+│   │   ├── ocr_backends.py         # Pluggable OCRBackend registry (PaddleOCR v3/v2, DeepSeek-OCR, HTTP OCR)
+│   │   ├── ocr_router.py           # LangChain Decisions API router (ocr / vision / ocr_plus_vision / skip_decorative) & HeuristicDecider
 │   │   ├── ocr_parser.py           # PyMuPDF + pdfplumber PDF & standalone image parser
 │   │   ├── office_parsers.py       # XLSX, PPTX, DOCX, MSG, EML parsers
 │   │   ├── router.py               # Format dispatcher + recursive email attachments
@@ -151,6 +153,7 @@ Required variables for default `provider="azure"`:
 - `AZURE_OPENAI_CHAT_DEPLOYMENT` (e.g., `gpt-4o`)
 - `AZURE_OPENAI_FAST_CHAT_DEPLOYMENT` (e.g., `gpt-4o-mini`)
 - `AZURE_OPENAI_VISION_DEPLOYMENT` (e.g., `gpt-4o`)
+- `AZURE_OPENAI_DECISIONS_DEPLOYMENT` (optional, e.g., `gpt-6-luna`, used when `preprocessing.ocr_engine: "hybrid"`)
 - `AZURE_OPENAI_EMBEDDING_DEPLOYMENT` (e.g., `text-embedding-3-large`)
 
 > Note: When Azure credentials are missing, `provider="azure"` fails loudly with an explicit `AzureConfigError` instead of silently falling back to fake vectors.
@@ -193,14 +196,14 @@ uv run python scripts/run_eval.py --provider mock
 uv run python scripts/run_query.py "Microsoft FY26 Q4 revenue and Microsoft Cloud" --provider mock --company Microsoft --top-k 3
 ```
 
-Observed results on the real 110-source corpus (**117 parsed documents** including 7 recursively extracted `.pdf`/`.txt` attachments from `.msg`, **420 extracted images**, **2,337 parent chunks**, **9,399 child chunks**, **26,028 BM25 terms**) across 26 grounded regulatory & finance queries:
+Observed results on the real 112-source corpus (**114 parsed documents**, **113 kept** after MinHash LSH deduplicated 1 real near-duplicate at Jaccard `0.922`, **396 extracted images** including rasterized vector-chart PDF pages, **2,316 parent chunks**, **9,759 child chunks**, **37,587 BM25 terms**) across 30 grounded HKMA, Federal Reserve, and finance queries:
 
 | Mode | HR@1 | HR@3 | HR@5 | HR@10 | R@5 | R@10 | R@50 | MRR | NDCG@10 | Bad@5 | Avg Latency (ms) |
 | :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
-| `dense` | 0.577 | 0.769 | 0.808 | 0.923 | 0.808 | 0.923 | 1.000 | 0.700 | 0.740 | 5 | 23.1 |
-| `sparse` | 0.769 | 0.885 | 0.885 | 0.962 | 0.885 | 0.962 | 1.000 | 0.839 | 0.858 | 3 | 37.9 |
-| `hybrid` | **0.769** | **0.923** | **0.962** | 0.962 | **0.962** | 0.962 | **1.000** | **0.838** | 0.852 | **1** | 58.5 |
-| `hybrid_rerank` | 0.731 | **0.923** | 0.923 | **1.000** | 0.923 | **1.000** | **1.000** | 0.831 | **0.862** | 2 | 62.9 |
+| `dense` | 0.767 | 0.800 | 0.900 | 0.933 | 0.900 | 0.933 | 1.000 | 0.812 | 0.836 | 3 | 25.0 |
+| `sparse` | **0.933** | **1.000** | **1.000** | **1.000** | **1.000** | **1.000** | **1.000** | **0.961** | **0.960** | **0** | 46.4 |
+| `hybrid` | 0.900 | **1.000** | **1.000** | **1.000** | **1.000** | **1.000** | **1.000** | 0.939 | 0.947 | **0** | 70.3 |
+| `hybrid_rerank` | 0.900 | **1.000** | **1.000** | **1.000** | **1.000** | **1.000** | **1.000** | 0.950 | 0.958 | **0** | 71.3 |
 
 > **Important**: The table above is from offline `--provider mock` verification (lexical/hash baseline without Vision slide/chart transcripts). After filling `.env`, re-run `scripts/run_ingest.py --reset` and `scripts/run_eval.py` to index `text-embedding-3-large` vectors, transcribe embedded slide/chart images with GPT-4o Vision, and benchmark `azure_llm` reranking on real semantic queries.
 

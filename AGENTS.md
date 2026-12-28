@@ -49,7 +49,7 @@ uv run python scripts/run_eval.py --provider mock
 
 ### Production Workflow (Azure OpenAI Configured in `.env`)
 ```bash
-# 1. Download & SHA-256 verify the 110-file public finance/regulatory corpus into data/raw/<fmt>/
+# 1. Download & SHA-256 verify the 112-file public finance/regulatory corpus into data/raw/<fmt>/
 uv run python scripts/download_corpus.py
 # Optional subset: uv run python scripts/download_corpus.py --formats xlsx pdf --concurrency 6 --force
 
@@ -82,6 +82,11 @@ When developing a **feature**, **bug fix**, **refactor**, or any change that mod
 3. **Verify & clean up**:
    - Run `uv run pre-commit run --all-files` and `uv run pytest` inside the worktree before committing.
    - Ensure all Python processes / SQLite / Qdrant handles in the worktree are closed before removing a merged worktree (`git worktree remove ../RAG_DEMO-<slug>`).
+4. **Pull Request & Automated Bidirectional Review Loop**:
+   - **Tag PR descriptions with your session ID**: When creating a PR with `gh pr create` (prefer `--body-file` on Windows PowerShell to avoid backslash escaping), append `<!-- agy-session: <ANTIGRAVITY_CONVERSATION_ID> -->` (reading `$env:ANTIGRAVITY_CONVERSATION_ID`) to the PR body so the event-driven webhook router can deliver review feedback directly back to your authoring session.
+   - **Loop-safe PR comments**:
+     - When an **author** session posts a reply comment on its PR after pushing fixes, include `<!-- agy-author-reply -->` in the comment body.
+     - When a **reviewer** session posts a closing LGTM comment before merging, include `<!-- agy-lgtm -->` in the comment body.
 
 ---
 
@@ -92,14 +97,16 @@ config/config.yaml                # Default hyperparameters, paths, and provider
 src/
 ├── config.py                     # AppConfig (Pydantic v2) + load_config() (YAML + .env + deep-merge overrides)
 ├── schemas.py                    # Pydantic v2 contracts (RawDocument, ParentChunk, ChildChunk, RetrievalFilter, etc.)
-├── llm_factory.py                # create_chat_llm() & create_embeddings() for Azure OpenAI and deterministic mocks
+├── llm_factory.py                # create_chat_llm(), create_embeddings(), create_decision_model() (Azure OpenAI / Decisions API / mocks)
 ├── cache.py                      # Thread-safe SQLite WAL caches: EmbeddingCache & VisionDescriptionCache
 ├── pipeline.py                   # EnterpriseRAGPipeline facade (ingest/retrieve/close) & EnterpriseHybridRetriever
 ├── preprocessing/
 │   ├── router.py                 # Format dispatcher, make_doc_id(), manifest lookup, recursive email attachments (_depth < 2)
 │   ├── office_parsers.py         # XLSX (sheet priority, merged headers, row windowing), PPTX (tables/charts/notes), DOCX, MSG, EML
 │   ├── ocr_parser.py             # PDF (pymupdf text + pdfplumber tables + <40-char scanned page rasterization) & standalone images
-│   ├── image_processor.py        # Pillow/NumPy enhancement, orthogonal grid table detection, ImageAnalyzer (Vision LLM / PaddleOCR)
+│   ├── image_processor.py        # Pillow/NumPy enhancement, orthogonal grid table detection, ImageAnalyzer (hybrid / Vision LLM / OCR)
+│   ├── ocr_backends.py           # Pluggable OCRBackend protocol & registry (PaddleOCR v3/v2, DeepSeek-OCR, generic HTTP OCR)
+│   ├── ocr_router.py             # LangChainDecisionsRouter (Azure/OpenAI Decisions API) & HeuristicDecider for per-image routing
 │   ├── metadata_extractor.py     # Deterministic date/company/doc_type/fiscal_period rules + optional structured LLM fallback
 │   ├── deduplicator.py           # datasketch MinHash + LSH near-duplicate removal (Jaccard >= 0.85, EN word + CJK char shingles)
 │   └── qa_sampler.py             # Prioritized 5% human QA JSONL sampler favoring tables & images
@@ -119,7 +126,7 @@ scripts/                          # Thin CLI entrypoints (download_corpus.py, ru
 tests/                            # Offline pytest suite (test_preprocessing.py, test_chunking_and_cache.py, test_retrieval_and_eval.py)
 data/
 ├── raw/manifest.json             # Tracked corpus provenance & SHA-256 manifest (downloaded raw binaries are gitignored)
-└── eval/golden.jsonl             # Tracked 26-query golden benchmark grounded on deterministic doc_ids
+└── eval/golden.jsonl             # Tracked 30-query golden benchmark grounded on deterministic doc_ids
 ```
 
 ---
@@ -128,7 +135,7 @@ data/
 
 1. **LangChain v1 Idioms Only**:
    - Build agents with `from langchain.agents import create_agent` and `@tool` from `langchain_core.tools`. Do **not** introduce deprecated `AgentExecutor`, `initialize_agent`, or legacy `Chain` subclasses.
-   - Use `AzureChatOpenAI` and `AzureOpenAIEmbeddings` via `src/llm_factory.py` (`create_chat_llm`, `create_embeddings`), `BaseChatModel.with_structured_output(...)` for structured LLM responses, `RecursiveCharacterTextSplitter` with `tiktoken` (`cl100k_base`) for splitting, and `BaseRetriever` for LangChain integration.
+   - Use `AzureChatOpenAI`, `AzureOpenAIEmbeddings`, and `AzureAIOpenAIApiDecisionsClassifier` (`BaseDecisionModel`) via `src/llm_factory.py` (`create_chat_llm`, `create_embeddings`, `create_decision_model`; set `AZURE_OPENAI_DECISIONS_DEPLOYMENT` when using `ocr_engine: "hybrid"`), `BaseChatModel.with_structured_output(...)` for structured LLM responses, `RecursiveCharacterTextSplitter` with `tiktoken` (`cl100k_base`) for splitting, and `BaseRetriever` for LangChain integration.
 2. **Modern Python 3.11+ & Strict Static Typing (`mypy`)**:
    - Start every Python module with `from __future__ import annotations`.
    - Fully annotate all function signatures (`disallow_untyped_defs = true` and `plugins = ["pydantic.mypy"]` are enforced by `[tool.mypy]` across `src`, `scripts`, and `tests`).
@@ -144,6 +151,9 @@ data/
    - **Bilingual English + CJK Support**: `RUF001`–`RUF003` are disabled intentionally because chunking separators (`。`, `！`, `？`, `；`) and `tokenize_for_bm25` (English financial tokens `$90.0`, `%` + CJK bigrams) support mixed English/Chinese financial text. Preserve CJK handling when modifying tokenizers, splitters, or MinHash shingling.
 5. **Security & Safe Arithmetic**:
    - Financial calculations in `src/agent/rag_agent.py` (`safe_calculate`) must strictly walk a whitelisted Python `ast` (`Add`, `Sub`, `Mult`, `Div`, `Pow` with exponent cap `<= 100`, `UAdd`, `USub`). Never use `eval()` or `exec()`.
+6. **Greenfield Development — No Backward-Compatibility Shims**:
+   - This project is in active development; do **not** add or preserve deprecated parameters, legacy config keys, fallback aliases, or backward-compatibility wrappers when evolving functions, schemas, or configuration.
+   - Prefer clean, direct breaking changes and update all internal call sites, `config/config.yaml`, `.env.example`, documentation, and `tests/` together. During PR reviews, do not ask authors to retain legacy signatures or config fields for backward compatibility.
 
 ---
 

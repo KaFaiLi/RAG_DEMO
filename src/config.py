@@ -32,7 +32,7 @@ class AzureOpenAIConfig(BaseModel):
     api_version_default: str = "2025-04-01-preview"
     max_retries: int = 4
     timeout_seconds: int = 60
-    temperature: float = 0.0
+    temperature: float | None = None
 
 
 class PdfParsingConfig(BaseModel):
@@ -42,7 +42,9 @@ class PdfParsingConfig(BaseModel):
     min_text_chars: int = 40
     max_garbled_ratio: float = 0.30
     image_coverage_raster_ratio: float = 0.50
-    vector_graphics_raster_min_paths: int = 150
+    render_vector_chart_pages: bool = True
+    vector_chart_min_drawings: int = 60
+    max_vector_pages_per_doc: int = 6
     raster_dpi: int = 180
     remove_running_headers: bool = True
     running_header_min_page_ratio: float = 0.5
@@ -55,7 +57,16 @@ class PdfParsingConfig(BaseModel):
 
 
 class PreprocessingConfig(BaseModel):
-    ocr_engine: Literal["azure_vision", "paddleocr", "none"] = "azure_vision"
+    ocr_engine: Literal["hybrid", "azure_vision", "paddleocr", "none"] = "azure_vision"
+    ocr_backend: str = "paddleocr"
+    ocr_api_url: str | None = None
+    ocr_model_name: str = "deepseek-ocr"
+    routing_decider: Literal["azure_decisions", "openai_decisions", "heuristic"] = "azure_decisions"
+    decision_min_confidence: float = 0.75
+    decision_fallback_route: Literal["ocr", "vision", "ocr_plus_vision"] = "vision"
+    hybrid_min_ocr_chars: int = 40
+    hybrid_min_ocr_confidence: float = 0.85
+    hybrid_min_text_area_ratio: float = 0.08
     enable_vision_descriptions: bool = True
     max_images_per_doc: int = 12
     min_image_width: int = 120
@@ -127,6 +138,7 @@ class LLMConfig(BaseModel):
     model_name: str = "gpt-4o"
     fast_model_name: str = "gpt-4o-mini"
     vision_model_name: str = "gpt-4o"
+    decisions_model_name: str = "gpt-6-luna"
 
 
 class VectorStoreConfig(BaseModel):

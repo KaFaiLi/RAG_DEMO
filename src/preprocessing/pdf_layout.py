@@ -821,6 +821,7 @@ def extract_pdf_layout(
     total_tables = 0
     total_running_removed = 0
     fallback_pages: list[int] = []
+    vector_pages_rendered = 0
     has_tables = False
 
     pdf = pymupdf.open(str(path))
@@ -985,10 +986,13 @@ def extract_pdf_layout(
                             continue
                     non_table_drawings += 1
 
-                is_hybrid = (
-                    img_coverage >= options.image_coverage_raster_ratio
-                    or non_table_drawings >= options.vector_graphics_raster_min_paths
+                is_image_hybrid = img_coverage >= options.image_coverage_raster_ratio
+                is_vector_chart = (
+                    options.render_vector_chart_pages
+                    and vector_pages_rendered < options.max_vector_pages_per_doc
+                    and non_table_drawings >= options.vector_chart_min_drawings
                 )
+                is_hybrid = is_image_hybrid or is_vector_chart
                 page_kinds["hybrid" if is_hybrid else "digital"] += 1
 
                 # 7. Order lines, tables, and embedded images via XY-cut
@@ -1039,12 +1043,14 @@ def extract_pdf_layout(
 
                 # Hybrid pages also get a full-page raster for Vision/OCR (charts/infographics).
                 if is_hybrid and len(images) < max_images_per_doc:
+                    # Vector-chart pages (central-bank style charts) vs image-dominated pages.
+                    render_tag = "page_render" if is_image_hybrid else "vector_chart_page"
                     pix = page.get_pixmap(dpi=options.raster_dpi)
                     asset = save_image_asset(
                         data=pix.tobytes("png"),
                         out_dir=doc_images_dir,
                         parent_doc_id=doc_id,
-                        source_location=f"page_render_{page_num}",
+                        source_location=f"{render_tag}_{page_num}",
                         index=len(images),
                         min_width=min_image_width,
                         min_height=min_image_height,
@@ -1053,6 +1059,8 @@ def extract_pdf_layout(
                         seen_img_hashes.add(asset.sha256)
                         images.append(asset)
                         rendered.append(f"[IMAGE_REF:{asset.image_id}]")
+                        if not is_image_hybrid:
+                            vector_pages_rendered += 1
                     elif asset:
                         Path(asset.image_path).unlink(missing_ok=True)
 
