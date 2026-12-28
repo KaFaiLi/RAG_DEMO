@@ -28,6 +28,9 @@ preprocessing:
   min_image_width: 120              # Skip tiny icons/logos/bullet images
   min_image_height: 80
   enhance_images_for_ocr: true      # Contrast, sharpen & table-line detection
+  render_vector_chart_pages: true   # Rasterize PDF pages rich in vector charts for Vision LLM
+  vector_chart_min_drawings: 60     # Minimum PyMuPDF vector drawing paths to treat page as chart-heavy
+  max_vector_pages_per_doc: 6       # Cap rasterized vector-chart pages per PDF
   qa_sample_ratio: 0.05             # Export 5% sample prioritizing tables & images
   qa_sample_path: "data/processed/qa_sample.jsonl"
   dedup_jaccard_threshold: 0.85     # MinHash + LSH near-duplicate threshold

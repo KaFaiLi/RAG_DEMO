@@ -49,7 +49,7 @@ uv run python scripts/run_eval.py --provider mock
 
 ### Production Workflow (Azure OpenAI Configured in `.env`)
 ```bash
-# 1. Download & SHA-256 verify the 110-file public finance/regulatory corpus into data/raw/<fmt>/
+# 1. Download & SHA-256 verify the 112-file public finance/regulatory corpus into data/raw/<fmt>/
 uv run python scripts/download_corpus.py
 # Optional subset: uv run python scripts/download_corpus.py --formats xlsx pdf --concurrency 6 --force
 
@@ -119,7 +119,7 @@ scripts/                          # Thin CLI entrypoints (download_corpus.py, ru
 tests/                            # Offline pytest suite (test_preprocessing.py, test_chunking_and_cache.py, test_retrieval_and_eval.py)
 data/
 ├── raw/manifest.json             # Tracked corpus provenance & SHA-256 manifest (downloaded raw binaries are gitignored)
-└── eval/golden.jsonl             # Tracked 26-query golden benchmark grounded on deterministic doc_ids
+└── eval/golden.jsonl             # Tracked 30-query golden benchmark grounded on deterministic doc_ids
 ```
 
 ---

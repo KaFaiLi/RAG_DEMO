@@ -42,6 +42,9 @@ class PreprocessingConfig(BaseModel):
     min_image_width: int = 120
     min_image_height: int = 80
     enhance_images_for_ocr: bool = True
+    render_vector_chart_pages: bool = True
+    vector_chart_min_drawings: int = 60
+    max_vector_pages_per_doc: int = 6
     qa_sample_ratio: float = 0.05
     qa_sample_path: str = "data/processed/qa_sample.jsonl"
     dedup_jaccard_threshold: float = 0.85

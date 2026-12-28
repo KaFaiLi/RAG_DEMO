@@ -203,7 +203,8 @@ def test_parse_eml_recursive_attachment_and_image(tmp_path: Path) -> None:
 def test_parse_real_downloaded_msg_fixture(tmp_path: Path) -> None:
     for rel in (
         "data/raw/msg/msg_forward_with_attachments_and_images.msg",
-        "data/raw/msg/msg_new_outlook_html_inline_image.msg",
+        "data/raw/msg/msg_chinese_un_garbled.msg",
+        "data/raw/msg/msg_smime_signed_pdf_and_diagram.msg",
     ):
         sample = Path(rel)
         if not sample.exists():
@@ -217,6 +218,38 @@ def test_parse_real_downloaded_msg_fixture(tmp_path: Path) -> None:
         assert doc.metadata.file_format == "msg"
         assert doc.metadata.email_subject is not None
         assert len(doc.content) > 50
+
+
+def test_parse_pdf_renders_vector_chart_page(tmp_path: Path) -> None:
+    import pymupdf
+    from src.preprocessing.ocr_parser import parse_pdf_document
+
+    pdf_path = tmp_path / "vector_chart.pdf"
+    doc = pymupdf.open()
+    page = doc.new_page(width=612, height=792)
+    page.insert_text(
+        (72, 72), "Federal Reserve Vector Chart Page with sufficient text over 40 chars."
+    )
+    # Draw 70 vector bars/grid lines simulating a central bank vector chart
+    for i in range(70):
+        x = 60 + (i % 35) * 12
+        y = 140 + (i // 35) * 120
+        page.draw_rect(pymupdf.Rect(x, y, x + 8, y + 60), color=(0, 0, 0), fill=(0.2, 0.4, 0.8))
+    doc.save(pdf_path)
+    doc.close()
+
+    parsed = parse_pdf_document(
+        path=pdf_path,
+        doc_id="vec_chart_test",
+        images_root=tmp_path / "images",
+        render_vector_chart_pages=True,
+        vector_chart_min_drawings=50,
+        max_vector_pages_per_doc=3,
+    )
+    assert parsed.metadata.has_images is True
+    assert len(parsed.images) == 1
+    assert parsed.images[0].source_location == "vector_chart_page_1"
+    assert "[IMAGE_REF:" in parsed.content
 
 
 def test_minhash_deduplicator_drops_near_duplicate() -> None:
@@ -272,6 +305,58 @@ def test_metadata_extraction_and_qa_sampler(tmp_path: Path) -> None:
     assert doc.metadata.doc_type == "earnings_press_release"
     assert doc.metadata.doc_date == date(2026, 7, 29)
     assert doc.metadata.fiscal_period == "FY26 Q4"
+
+    # Regression checks: SEC 10-K issuers, DBT framework, and HKMA SPM without manifest overrides
+    sec_blk_doc = RawDocument(
+        doc_id="sec_blk_fy23_10k_financial_report",
+        content="# Consolidated Statements of Income\n\nFY23 10-K financial report.",
+        metadata=DocumentMetadata(
+            doc_id="sec_blk_fy23_10k_financial_report",
+            title="",
+            source_path="sec_blk_fy23_10k_financial_report.xlsx",
+            file_format="xlsx",
+        ),
+    )
+    enrich_metadata(sec_blk_doc)
+    assert sec_blk_doc.metadata.company == "BlackRock"
+    assert sec_blk_doc.metadata.doc_type == "10k_financials"
+
+    for fname, expected_company in (
+        ("sec_visa_fy24_10k_financial_report.xlsx", "Visa"),
+        ("sec_ma_fy24_10k_financial_report.xlsx", "Mastercard"),
+        ("sec_axp_fy24_10k_financial_report.xlsx", "American Express"),
+        ("sec_schw_fy24_10k_financial_report.xlsx", "Charles Schwab"),
+        ("dbt_insolvency_service_framework.docx", "UK Dept for Business & Trade"),
+    ):
+        probe = RawDocument(
+            doc_id=Path(fname).stem,
+            content="# Sample Document\n\nRegulatory or financial report text.",
+            metadata=DocumentMetadata(
+                doc_id=Path(fname).stem,
+                title="",
+                source_path=fname,
+                file_format=Path(fname).suffix.lstrip("."),
+            ),
+        )
+        enrich_metadata(probe)
+        assert probe.metadata.company == expected_company
+
+    hkma_doc = RawDocument(
+        doc_id="hkma_spm_ca_g5_supervisory_review_2026",
+        content=(
+            "# Supervisory Policy Manual CA-G-5\n\n"
+            "Supervisory Review Process and sound risk management practice."
+        ),
+        metadata=DocumentMetadata(
+            doc_id="hkma_spm_ca_g5_supervisory_review_2026",
+            title="",
+            source_path="hkma_spm_ca_g5_supervisory_review_2026.pdf",
+            file_format="pdf",
+        ),
+    )
+    enrich_metadata(hkma_doc)
+    assert hkma_doc.metadata.company == "HKMA"
+    assert hkma_doc.metadata.doc_type == "hkma_spm_module"
 
     sample_path = tmp_path / "qa_sample.jsonl"
     records = export_qa_sample([doc] * 25, sample_path, sample_ratio=0.05)

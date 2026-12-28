@@ -181,6 +181,9 @@ def parse_single_file(
             min_image_width=prep.min_image_width,
             min_image_height=prep.min_image_height,
             max_images_per_doc=prep.max_images_per_doc,
+            render_vector_chart_pages=prep.render_vector_chart_pages,
+            vector_chart_min_drawings=prep.vector_chart_min_drawings,
+            max_vector_pages_per_doc=prep.max_vector_pages_per_doc,
             source_url=source_url,
         )
     elif ext in {".xlsx", ".xlsm"}:
