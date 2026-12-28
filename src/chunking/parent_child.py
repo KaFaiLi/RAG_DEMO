@@ -32,7 +32,7 @@ DEFAULT_SEPARATORS: list[str] = [
 
 _PAGE_RE = re.compile(r"^#{1,3}\s+Page\s+(\d+)\b", re.IGNORECASE | re.MULTILINE)
 _SLIDE_RE = re.compile(r"^#{1,3}\s+Slide\s+(\d+)\b", re.IGNORECASE | re.MULTILINE)
-_SHEET_RE = re.compile(r"^#{1,3}\s+Sheet:\s*([^\n(]+)", re.IGNORECASE | re.MULTILINE)
+_SHEET_RE = re.compile(r"^#{1,3}\s+Sheet:\s*([^\n(\[]+)", re.IGNORECASE | re.MULTILINE)
 _HEADING_RE = re.compile(r"^#{1,3}\s+(.+)$", re.MULTILINE)
 
 

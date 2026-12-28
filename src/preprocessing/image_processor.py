@@ -126,7 +126,8 @@ def save_image_asset(
             # Cap oversized raw images to keep payload & disk usage reasonable.
             if max(img.size) > 2048:
                 img.thumbnail((2048, 2048), Image.Resampling.LANCZOS)
-            img.convert("RGB").save(out_path, format="PNG", optimize=True)
+            normalized = img.convert("RGBA") if img.mode in {"P", "LA", "RGBA"} else img
+            normalized.convert("RGB").save(out_path, format="PNG", optimize=True)
     except Exception as exc:
         logger.debug(
             "Skipping unreadable image in %s (%s): %s", parent_doc_id, source_location, exc

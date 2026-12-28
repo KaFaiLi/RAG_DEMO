@@ -201,18 +201,22 @@ def test_parse_eml_recursive_attachment_and_image(tmp_path: Path) -> None:
 
 
 def test_parse_real_downloaded_msg_fixture(tmp_path: Path) -> None:
-    sample = Path("data/raw/msg_forward_with_attachments_and_images.msg")
-    if not sample.exists():
-        return
-    doc = parse_msg_document(
-        path=sample,
-        doc_id="real_msg_test",
-        images_root=tmp_path / "images",
-        attachments_root=tmp_path / "att",
-    )
-    assert doc.metadata.file_format == "msg"
-    assert doc.metadata.email_subject is not None
-    assert len(doc.content) > 50
+    for rel in (
+        "data/raw/msg/msg_forward_with_attachments_and_images.msg",
+        "data/raw/msg/msg_new_outlook_html_inline_image.msg",
+    ):
+        sample = Path(rel)
+        if not sample.exists():
+            continue
+        doc = parse_msg_document(
+            path=sample,
+            doc_id=sample.stem,
+            images_root=tmp_path / "images",
+            attachments_root=tmp_path / "att",
+        )
+        assert doc.metadata.file_format == "msg"
+        assert doc.metadata.email_subject is not None
+        assert len(doc.content) > 50
 
 
 def test_minhash_deduplicator_drops_near_duplicate() -> None:

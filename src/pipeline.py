@@ -39,11 +39,14 @@ def _load_manifest_dates(manifest_path: Path) -> dict[str, str]:
         return {}
     try:
         data = json.loads(manifest_path.read_text(encoding="utf-8"))
-        return {
-            str(e["filename"]): str(e["doc_date"])
-            for e in data.get("files", [])
-            if e.get("filename") and e.get("doc_date")
-        }
+        mapping: dict[str, str] = {}
+        for e in data.get("files", []):
+            if e.get("doc_date"):
+                if e.get("relative_path"):
+                    mapping[str(e["relative_path"]).replace("\\", "/")] = str(e["doc_date"])
+                if e.get("filename"):
+                    mapping[str(e["filename"])] = str(e["doc_date"])
+        return mapping
     except Exception:
         return {}
 

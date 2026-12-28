@@ -58,7 +58,7 @@ def compute_file_sha256(path: Path) -> str:
 
 def make_doc_id(path: Path, prefix: str = "") -> str:
     slug = "".join(ch.lower() if ch.isalnum() else "_" for ch in path.stem).strip("_")
-    slug = "_".join(part for part in slug.split("_") if part)[:48]
+    slug = "_".join(part for part in slug.split("_") if part)[:96]
     if prefix:
         return f"{prefix}__{slug}"
     return slug or hashlib.sha256(str(path).encode("utf-8")).hexdigest()[:12]
@@ -70,7 +70,13 @@ def _load_manifest_map(manifest_path: Path) -> dict[str, dict[str, Any]]:
     try:
         data = json.loads(manifest_path.read_text(encoding="utf-8"))
         entries = data.get("files", [])
-        return {str(e["filename"]): e for e in entries if "filename" in e}
+        mapping: dict[str, dict[str, Any]] = {}
+        for e in entries:
+            if e.get("relative_path"):
+                mapping[str(e["relative_path"]).replace("\\", "/")] = e
+            if e.get("filename"):
+                mapping[str(e["filename"])] = e
+        return mapping
     except Exception as exc:
         logger.warning("Failed to read manifest %s: %s", manifest_path, exc)
         return {}
@@ -302,15 +308,17 @@ def parse_directory(
 
     all_docs: list[RawDocument] = []
     for path in files:
-        logger.info("Parsing [%s] %s", path.suffix.lstrip(".").lower(), path.name)
+        rel_key = path.relative_to(raw_dir).as_posix()
+        logger.info("Parsing [%s] %s", path.suffix.lstrip(".").lower(), rel_key)
         try:
+            manifest_entry = manifest_map.get(rel_key) or manifest_map.get(path.name)
             docs = parse_single_file(
                 path=path,
                 config=config,
                 analyzer=analyzer,
-                manifest_entry=manifest_map.get(path.name),
+                manifest_entry=manifest_entry,
             )
             all_docs.extend(docs)
         except Exception as exc:
-            logger.exception("Failed to parse %s: %s", path.name, exc)
+            logger.exception("Failed to parse %s: %s", rel_key, exc)
     return all_docs

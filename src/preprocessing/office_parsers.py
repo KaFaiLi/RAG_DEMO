@@ -235,14 +235,20 @@ def parse_xlsx_document(
                 sections.append(f"## Sheet: {s_name}\n\n{md_block}")
                 continue
 
+            # Classify sheet layout: human-readable multi-banner/merged report vs structured flat dataset
+            sheet_layout = (
+                "human_formatted_report"
+                if (len(ws.merged_cells.ranges) > 0 or header_idx > 0)
+                else "structured_dataset"
+            )
             has_tables = True
             banner_text = ("\n".join(banner_lines) + "\n\n") if banner_lines else ""
             for start in range(0, len(data_rows), max_rows_per_block):
                 end = min(start + max_rows_per_block, len(data_rows))
                 block_label = (
-                    f"## Sheet: {s_name}"
+                    f"## Sheet: {s_name} [{sheet_layout}]"
                     if len(data_rows) <= max_rows_per_block
-                    else f"## Sheet: {s_name} (Rows {start + 1}-{end} of {len(data_rows)})"
+                    else f"## Sheet: {s_name} [{sheet_layout}] (Rows {start + 1}-{end} of {len(data_rows)})"
                 )
                 md_tbl = rows_to_markdown_table([header_row, *data_rows[start:end]])
                 sections.append(f"{block_label}\n\n{banner_text if start == 0 else ''}{md_tbl}")
@@ -646,7 +652,10 @@ def parse_msg_document(
                 or getattr(att, "shortFilename", None)
                 or f"attachment_{att_i}"
             )
-            att_name = re.sub(r'[<>:"/\\|?*]', "_", str(att_name)).strip() or f"attachment_{att_i}"
+            att_name = (
+                re.sub(r'[\x00-\x1f<>:"/\\|?*]', "_", str(att_name)).strip(" ._")
+                or f"attachment_{att_i}"
+            )
             data = getattr(att, "data", None)
             if not isinstance(data, (bytes, bytearray)):
                 # Nested Message attachment (.msg inside .msg)
@@ -773,7 +782,10 @@ def parse_eml_document(
             payload = part.get_payload(decode=True)
             if not payload:
                 continue
-            safe_name = re.sub(r'[<>:"/\\|?*]', "_", filename or f"part_{img_idx}")
+            safe_name = (
+                re.sub(r'[\x00-\x1f<>:"/\\|?*]', "_", filename or f"part_{img_idx}").strip(" ._")
+                or f"part_{img_idx}"
+            )
             if ctype.startswith("image/") and len(images) < max_images_per_doc:
                 asset = save_image_asset(
                     data=payload,

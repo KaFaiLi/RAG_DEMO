@@ -54,18 +54,18 @@ flowchart LR
 
 ---
 
-## Real Public Finance/Business Corpus (`data/raw/`)
+## Real Public Finance, Business & Regulatory Corpus (`data/raw/`)
 
-All 15 source files are downloaded directly from official public URLs and SHA-256 verified in `data/raw/manifest.json` via `scripts/download_corpus.py`:
+All **110 source files** (~152.9 MB) are downloaded directly from official public URLs into **per-type subfolders**, magic-byte & SHA-256 verified, and cataloged in `data/raw/manifest.json` via `scripts/download_corpus.py`:
 
-| Format | File(s) | Source / Provenance | Notes |
-| :--- | :--- | :--- | :--- |
-| `.xlsx` | `msft_fy24_10k_financial_report.xlsx` (121 sheets), `aapl_fy24_10k_financial_report.xlsx` (73 sheets) | SEC EDGAR Form 10-K XBRL (`Financial_Report.xlsx`) | SEC generated `Financial_Report.xlsx` through FY2024 10-Ks; primary financial statements prioritized first |
-| `.pptx` | `msft_fy26_q4_slides.pptx` (23 slides), `msft_fy26_q1_slides.pptx` (22 slides) | Microsoft Investor Relations CDN | Full-slide 1920x1080 image decks — Azure GPT-4o Vision transcribes all charts/KPIs once `.env` is configured |
-| `.docx` | `msft_fy26_q4_press_release.docx`, `msft_fy26_q4_transcript.docx`, `msft_fy26_q1_press_release.docx` | Microsoft Investor Relations CDN | Rich GAAP/Non-GAAP tables + full executive Q&A transcript |
-| `.pdf` | `apple_fy25_q4_consolidated_financial_statements.pdf`, `berkshire_2025_shareholder_letter.pdf`, `berkshire_2024_shareholder_letter.pdf` | Apple Newsroom & Berkshire Hathaway IR | Dense tabular financial PDFs + multi-year annual letters |
-| `.png` | `worldbank_gdp_per_capita_chart.png`, `owid_inflation_consumer_prices_chart.png` | World Bank / Our World in Data | Macroeconomic chart PNGs for Vision/OCR extraction |
-| `.msg` | `msg_forward_with_attachments_and_images.msg`, `msg_html_reply_attachment_image.msg`, `msg_unicode_header.msg` | Open-source Outlook `.msg` test fixtures (`bbottema/outlook-message-parser`, `TeamMsgExtractor/msg-extractor`) | Real binary OLE2 `.msg` files verifying forwarded chains, inline images, recursive `.txt` attachments, and malformed `gb2312` header recovery |
+| Folder | Count | Sources & Provenance | Structure / Multimodal Profile |
+| :--- | :---: | :--- | :--- |
+| `data/raw/xlsx/` | **20** | 10 SEC EDGAR Form 10-K workbooks (Microsoft, Apple, BlackRock, Berkshire Hathaway, Visa, Mastercard, American Express, Charles Schwab, S&P Global, Moody's) + 6 Bank of England PRA Basel 3.1 / Branch Return templates & validations + 1 BIS Basel III QIS validation checks + 3 HM Treasury OFSI/GIAA/Assurance workbooks | Mix of **human-readable multi-tab financial & regulatory disclosure reports** (`human_formatted_report`) and **structured tabular validation/assurance datasets** (`structured_dataset`) |
+| `data/raw/pptx/` | **18** | 14 U.S. FDIC *Money Smart for Small Business* regulatory training decks (Banking Services, Financial Management, Recordkeeping, Budgeting & Financial Statements, Credit Reporting, Risk Management, Insurance, Tax Planning, Cash Flow, etc.) + 4 Microsoft IR quarterly earnings decks (`FY25Q2`–`FY26Q4`) | 14 decks contain **editable slide text + 20–30 embedded images per deck**; 4 Microsoft IR decks are full-slide visual charts transcribed via Azure GPT-4o Vision |
+| `data/raw/docx/` | **18** | 10 UK HM Treasury OFSI financial sanctions compliance forms & public-corporation governance frameworks + 8 Microsoft IR press releases & earnings call transcripts (`FY24Q4`–`FY26Q4`) | Mix of **regulatory forms with embedded images, tables, and compliance text** + GAAP/Non-GAAP financial press releases & Q&A transcripts |
+| `data/raw/pdf/` | **18** | 15 U.S. Federal Reserve regulatory publications (6 Financial Stability Reports 2024–2026, 4 Supervision & Regulation Reports 2024–2026, 2025 DFAST Stress Test Results, 2025–2026 Supervisory Stress Test Scenarios, 2 Monetary Policy Reports) + Apple FY25 Q4 Consolidated Financial Statements + Berkshire Hathaway 2024 & 2025 Letters | Rich **text + regulatory tables + embedded charts/figures** extracted via `pymupdf` & `pdfplumber` |
+| `data/raw/msg/` | **18** | Real binary Outlook OLE2 `.msg` fixtures from `bbottema/outlook-message-parser`, `TeamMsgExtractor/msg-extractor`, and Apache POI HSMF | Mix of **HTML/RTF/plain bodies, embedded inline CID images, CJK/Unicode headers, S/MIME, and nested `.pdf`/`.txt`/`.msg` attachments** recursively parsed into linked child docs |
+| `data/raw/png/` | **18** | World Bank, IMF, OECD, UNU-WIDER, CEPII & Our World in Data macroeconomic/financial charts (GDP, CPI inflation, government revenues, FDI, trade openness, unemployment, oil prices, tax share, Gini, labor share, private AI investment, ESG CO2/GDP) | Standalone financial & macro chart PNGs for Vision LLM / OCR analysis |
 
 ---
 
@@ -77,9 +77,16 @@ RAG_DEMO/
 ├── .env.example                    # Azure OpenAI credentials & deployment template
 ├── pyproject.toml                  # uv project, optional extras, ruff & pytest config
 ├── data/
-│   ├── raw/                        # Downloaded corpus + manifest.json
+│   ├── raw/
+│   │   ├── manifest.json           # Tracked SHA-256 provenance & per-folder counts
+│   │   ├── xlsx/                   # 20 Excel workbooks (gitignored; via download_corpus.py)
+│   │   ├── pptx/                   # 18 PowerPoint decks (gitignored)
+│   │   ├── docx/                   # 18 Word documents (gitignored)
+│   │   ├── pdf/                    # 18 Regulatory & financial PDFs (gitignored)
+│   │   ├── msg/                    # 18 Binary Outlook .msg files (gitignored)
+│   │   └── png/                    # 18 Financial/macro chart PNGs (gitignored)
 │   ├── processed/                  # parsed_docs.jsonl, qa_sample.jsonl, dedup_report.json, images/
-│   └── eval/                       # golden.jsonl + generated reports & bad_cases.jsonl
+│   └── eval/                       # golden.jsonl (26 queries) + generated reports & bad_cases.jsonl
 ├── src/
 │   ├── config.py                   # Pydantic Settings + YAML loader
 │   ├── schemas.py                  # Pydantic v2 data contracts
@@ -107,7 +114,7 @@ RAG_DEMO/
 │   ├── agent/rag_agent.py          # LangChain v1 create_agent + 5 finance tools
 │   └── evaluation/metrics.py       # Recall@K, Hit Rate@K, MRR, NDCG@10, bad-case logger
 ├── scripts/
-│   ├── download_corpus.py          # Download & verify the 15-file public finance corpus
+│   ├── download_corpus.py          # Download & verify all 110 public finance/regulatory docs
 │   ├── run_ingest.py               # Offline ingestion CLI
 │   ├── run_query.py                # Online retrieval & agent CLI
 │   └── run_eval.py                 # Offline 4-mode ablation & benchmark CLI
@@ -186,16 +193,16 @@ uv run python scripts/run_eval.py --provider mock
 uv run python scripts/run_query.py "Microsoft FY26 Q4 revenue and Microsoft Cloud" --provider mock --company Microsoft --top-k 3
 ```
 
-Observed results on the real 15-source corpus (**17 parsed documents** including 2 recursively extracted `.txt` attachments from `.msg`, **50 extracted images**, **170 parent chunks**, **699 child chunks**, **6,841 BM25 terms**):
+Observed results on the real 110-source corpus (**117 parsed documents** including 7 recursively extracted `.pdf`/`.txt` attachments from `.msg`, **420 extracted images**, **2,337 parent chunks**, **9,399 child chunks**, **26,028 BM25 terms**) across 26 grounded regulatory & finance queries:
 
-| Mode | HR@1 | HR@3 | HR@5 | R@5 | R@10 | MRR | NDCG@10 | Bad@5 | Avg Latency (ms) |
-| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
-| `dense` | 0.722 | 0.944 | 1.000 | 0.972 | 1.000 | 0.838 | 0.860 | 0 | 5.6 |
-| `sparse` | 0.833 | 0.944 | 1.000 | 1.000 | 1.000 | 0.893 | 0.903 | 0 | 5.8 |
-| `hybrid` | 0.778 | 1.000 | 1.000 | 1.000 | 1.000 | 0.880 | 0.897 | 0 | 11.5 |
-| `hybrid_rerank` | **0.833** | **1.000** | **1.000** | **1.000** | **1.000** | **0.917** | **0.929** | **0** | 17.6 |
+| Mode | HR@1 | HR@3 | HR@5 | HR@10 | R@5 | R@10 | R@50 | MRR | NDCG@10 | Bad@5 | Avg Latency (ms) |
+| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
+| `dense` | 0.577 | 0.769 | 0.808 | 0.923 | 0.808 | 0.923 | 1.000 | 0.700 | 0.740 | 5 | 23.1 |
+| `sparse` | 0.769 | 0.885 | 0.885 | 0.962 | 0.885 | 0.962 | 1.000 | 0.839 | 0.858 | 3 | 37.9 |
+| `hybrid` | **0.769** | **0.923** | **0.962** | 0.962 | **0.962** | 0.962 | **1.000** | **0.838** | 0.852 | **1** | 58.5 |
+| `hybrid_rerank` | 0.731 | **0.923** | 0.923 | **1.000** | 0.923 | **1.000** | **1.000** | 0.831 | **0.862** | 2 | 62.9 |
 
-> **Important**: The table above is from offline `--provider mock` verification (lexical/hash baseline without Vision slide transcripts). After filling `.env`, re-run `scripts/run_ingest.py --reset` and `scripts/run_eval.py` to index `text-embedding-3-large` vectors, transcribe all 45 Microsoft FY26 deck slide images + 2 macro PNG charts with GPT-4o Vision, and benchmark `azure_llm` reranking on real semantic queries.
+> **Important**: The table above is from offline `--provider mock` verification (lexical/hash baseline without Vision slide/chart transcripts). After filling `.env`, re-run `scripts/run_ingest.py --reset` and `scripts/run_eval.py` to index `text-embedding-3-large` vectors, transcribe embedded slide/chart images with GPT-4o Vision, and benchmark `azure_llm` reranking on real semantic queries.
 
 ---
 
