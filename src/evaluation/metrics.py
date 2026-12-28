@@ -69,10 +69,11 @@ def attribute_failure_stage(trace: SearchTrace, expected_doc_ids: set[str]) -> s
     """Pinpoint the first retrieval stage where relevant documents were lost."""
     in_dense = bool(set(trace.dense_top10) & expected_doc_ids)
     in_sparse = bool(set(trace.sparse_top10) & expected_doc_ids)
+    in_graph = bool(set(trace.graph_top10) & expected_doc_ids)
     in_rrf = bool(set(trace.rrf_top10) & expected_doc_ids)
     in_rerank5 = bool(set(trace.rerank_top10[:5]) & expected_doc_ids)
 
-    if not in_dense and not in_sparse:
+    if not in_dense and not in_sparse and not in_graph:
         return "coarse_retrieval_miss"
     if not in_rrf:
         return "rrf_fusion_drop"
@@ -151,6 +152,7 @@ def compute_eval_report(
                     rewritten_query=trace.rewritten_query,
                     dense_top10=trace.dense_top10,
                     sparse_top10=trace.sparse_top10,
+                    graph_top10=trace.graph_top10,
                     rrf_top10=trace.rrf_top10,
                     rerank_top10=trace.rerank_top10,
                     failure_stage=attribute_failure_stage(trace, expected),

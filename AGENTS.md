@@ -130,9 +130,11 @@ src/
 │   ├── parent_store.py           # SQLite v2 ParentStore (concurrent WAL reads, atomic _write_tx/replace_all, FK cascade, FTS5, pre-parse source_files & KV)
 │   ├── protocol.py               # HybridVectorStore & ParentStoreProtocol contracts
 │   └── vector_store.py           # QdrantHybridStore (Modifier.IDF, RRF/DBSF, grouped search, quantization, tenant/ACL pre-filters, upsert-then-prune, alias rollback)
+├── graph/                        # GraphStore protocol, SQLite WAL+FTS5 store, canonicalizer, hybrid extractor & Louvain communities
 ├── retrieval/
 │   ├── query_optimizer.py        # Query rewriting (anchored to reference_date), Multi-Query Expansion, and HyDE
-│   ├── hybrid_search.py          # Native Qdrant hybrid fusion or parallel dense+sparse weighted RRF (record_stage_traces for eval)
+│   ├── graph_search.py           # Local PPR multi-hop subgraph & Global Louvain community retrieval with tenant/ACL filtering
+│   ├── hybrid_search.py          # Native Qdrant hybrid fusion or parallel dense+sparse weighted RRF + parent-aware 3-way graph RRF
 │   └── reranker.py               # RerankerPipeline (azure_llm | cross_encoder | lexical | none), pre-rerank doc cap, parent & +/-N neighbor hydration
 ├── agent/rag_agent.py            # LangChain v1 create_agent analyst + 5 tools (search, catalog, Excel sheet reader, image transcripts, AST calc)
 └── evaluation/metrics.py         # Doc-level Recall@K, Hit Rate@K, MRR, graded NDCG@10, failure-stage attribution -> bad_cases.jsonl

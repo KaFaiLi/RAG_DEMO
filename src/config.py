@@ -224,6 +224,33 @@ class AgentConfig(BaseModel):
     enable_excel_tool: bool = True
     enable_image_tool: bool = True
     enable_calculator_tool: bool = True
+    enable_graph_tools: bool = True
+
+
+class GraphConfig(BaseModel):
+    """Knowledge-graph storage, extraction, community detection & local/global retrieval knobs."""
+
+    enabled: bool = True
+    backend: Literal["sqlite"] = "sqlite"
+    storage_path: str = "data/graph_store.db"
+    enable_deterministic_extraction: bool = True
+    enable_llm_extraction: bool = False
+    enable_communities: bool = True
+    enable_community_llm_summaries: bool = False
+    enable_entity_embeddings: bool = True
+    ontology_version: str = "v1"
+    max_concurrency: int = 4
+    max_parents_for_llm_per_doc: int = 40
+    max_hops: int = 2
+    ppr_alpha: float = 0.85
+    max_anchor_entities: int = 8
+    max_subgraph_entities: int = 25
+    max_subgraph_edges: int = 40
+    graph_coarse_top_k: int = 50
+    graph_rrf_weight: float = 0.6
+    community_resolutions: list[float] = Field(default_factory=lambda: [1.0, 2.0])
+    community_min_size: int = 3
+    global_top_communities: int = 6
 
 
 class EvaluationConfig(BaseModel):
@@ -246,6 +273,7 @@ class AppConfig(BaseModel):
     reranker: RerankerConfig = Field(default_factory=RerankerConfig)
     query_optimizer: QueryOptimizerConfig = Field(default_factory=QueryOptimizerConfig)
     agent: AgentConfig = Field(default_factory=AgentConfig)
+    graph: GraphConfig = Field(default_factory=GraphConfig)
     evaluation: EvaluationConfig = Field(default_factory=EvaluationConfig)
     root_dir: Path = PROJECT_ROOT
 
