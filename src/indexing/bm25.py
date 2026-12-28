@@ -1,15 +1,167 @@
-"""Persisted BM25 sparse vector encoder supporting English financial tokens & CJK bigrams."""
+"""Stateless feature-hashed BM25 sparse encoder with financial & bilingual CJK tokenization.
+
+Designed for Qdrant sparse vectors configured with ``Modifier.IDF``:
+- Deterministic ``uint32`` term hashing (BLAKE2b-32) guarantees token IDs never drift across
+  incremental ``reset=False`` ingestion runs.
+- Document vectors emit pure BM25 TF + document-length normalization (plus optional BM25F
+  title/section boost) without client-side IDF multiplication; query vectors emit pure TF
+  weights so Qdrant ``Modifier.IDF`` applies exact global corpus IDF exactly once at query time.
+"""
 
 from __future__ import annotations
 
+import hashlib
 import json
 import math
 import re
 from collections import Counter
 from pathlib import Path
 
-_EN_TOKEN_RE = re.compile(r"\$?\d+(?:[.,]\d+)?%?|[a-z0-9][a-z0-9_.\-/]*")
+_TRAD_TO_SIMP_MAP: dict[str, str] = {
+    "銀": "银",
+    "資": "资",
+    "產": "产",
+    "監": "监",
+    "貸": "贷",
+    "險": "险",
+    "業": "业",
+    "務": "务",
+    "計": "计",
+    "報": "报",
+    "債": "债",
+    "權": "权",
+    "匯": "汇",
+    "淨": "净",
+    "額": "额",
+    "潤": "润",
+    "稅": "税",
+    "會": "会",
+    "經": "经",
+    "濟": "济",
+    "國": "国",
+    "際": "际",
+    "準": "准",
+    "備": "备",
+    "壓": "压",
+    "測": "测",
+    "試": "试",
+    "動": "动",
+    "轉": "转",
+    "換": "换",
+    "儲": "储",
+    "發": "发",
+    "條": "条",
+    "規": "规",
+    "則": "则",
+    "機": "机",
+    "構": "构",
+    "評": "评",
+    "級": "级",
+    "風": "风",
+    "質": "质",
+    "總": "总",
+    "億": "亿",
+    "萬": "万",
+    "幣": "币",
+    "證": "证",
+    "託": "托",
+    "審": "审",
+    "帳": "帐",
+    "戶": "户",
+    "銷": "销",
+    "營": "营",
+    "長": "长",
+    "減": "减",
+    "損": "损",
+    "現": "现",
+    "買": "买",
+    "賣": "卖",
+    "價": "价",
+    "開": "开",
+    "關": "关",
+    "體": "体",
+    "與": "与",
+    "為": "为",
+    "對": "对",
+    "於": "于",
+    "從": "从",
+    "進": "进",
+    "運": "运",
+    "達": "达",
+    "過": "过",
+    "當": "当",
+    "應": "应",
+    "該": "该",
+    "點": "点",
+    "數": "数",
+    "據": "据",
+    "統": "统",
+    "項": "项",
+    "類": "类",
+    "區": "区",
+    "無": "无",
+    "實": "实",
+    "標": "标",
+    "範": "范",
+    "圍": "围",
+    "續": "续",
+    "約": "约",
+    "專": "专",
+    "門": "门",
+    "電": "电",
+    "腦": "脑",
+    "網": "网",
+    "絡": "络",
+    "雲": "云",
+    "財": "财",
+    "庫": "库",
+    "東": "东",
+    "執": "执",
+    "處": "处",
+    "罰": "罚",
+    "違": "违",
+    "紀": "纪",
+    "錄": "录",
+    "檔": "档",
+    "頁": "页",
+    "圖": "图",
+    "說": "说",
+    "書": "书",
+    "認": "认",
+    "識": "识",
+    "協": "协",
+    "議": "议",
+    "簽": "签",
+    "擔": "担",
+    "樓": "楼",
+    "漲": "涨",
+    "穩": "稳",
+    "強": "强",
+    "勁": "劲",
+    "聯": "联",
+}
+_TRAD_TO_SIMP = str.maketrans(_TRAD_TO_SIMP_MAP)
+
+_COMPOUND_NUM_RE = re.compile(
+    r"\b(tier|pillar|basel|stage|scope|note|level|chapter|section|part|schedule|form|rule|article|item|phase)"
+    r"[\s\-]+(\d{1,3}(?:/\d{1,3})*)\b",
+    re.IGNORECASE,
+)
+_BASEL_ROMAN_RE = re.compile(r"\bbasel[\s\-]+(iii|ii)\b", re.IGNORECASE)
+_ROMAN_TO_DIGIT = {"ii": "2", "iii": "3"}
+
+# Ordered most-specific -> least-specific so currency amounts, percentages, acronyms, and
+# hyphenated regulatory/filing codes stay intact before falling back to generic words/numbers.
+_EN_TOKEN_RE = re.compile(
+    r"[$€£¥]\d[\d,]*(?:\.\d+)?(?:[kmbt](?![a-z0-9])|%)?"
+    r"|\d[\d,]*(?:\.\d+)?(?:%|[kmbt](?![a-z0-9\-]))"
+    r"|[a-z0-9]+(?:[&/][a-z0-9]+)+"
+    r"|[a-z0-9]+(?:-[a-z0-9]+)+"
+    r"|\d[\d,]*(?:\.\d+)?(?![a-z])"
+    r"|[a-z0-9][a-z0-9_.]*"
+)
 _CJK_SEQ_RE = re.compile(r"[\u4e00-\u9fff]+")
+
 _STOPWORDS = frozenset(
     {
         "the",
@@ -41,114 +193,296 @@ _STOPWORDS = frozenset(
         "about",
     }
 )
+_VOWELS = frozenset("aeiou")
+
+
+def _light_stem(word: str) -> str | None:
+    """Dependency-free light English inflection stemmer for alphabetic words (len >= 5)."""
+    if len(word) < 5 or not (word.isascii() and word.isalpha()) or word in _STOPWORDS:
+        return None
+
+    # Plural/inflection -ies and consonant + -y -> shared -i root (companies & company -> compani)
+    if word.endswith("ies") and len(word) >= 5:
+        return f"{word[:-3]}i"
+    if word.endswith("ied") and len(word) >= 5:
+        return f"{word[:-3]}i"
+    if word.endswith("y") and word[-2] not in _VOWELS:
+        return f"{word[:-1]}i"
+
+    # Present participle -ing (operating -> operat, banking -> bank, running -> run)
+    if word.endswith("ing") and len(word) >= 6:
+        stem = word[:-3]
+        if len(stem) >= 4 and stem[-1] == stem[-2] and stem[-1] not in "lsz":
+            stem = stem[:-1]
+        return stem if len(stem) >= 3 else None
+
+    # Past tense -ed (acquired -> acquir, reported -> report, stopped -> stop)
+    if word.endswith("ed") and len(word) >= 5:
+        stem = word[:-2]
+        if len(stem) >= 4 and stem[-1] == stem[-2] and stem[-1] not in "lsz":
+            stem = stem[:-1]
+        return stem if len(stem) >= 3 else None
+
+    # Plurals (-sses, -ches/-shes/-xes/-zes, and regular -s excluding -ss/-us/-is)
+    if word.endswith("sses") and len(word) >= 6:
+        return word[:-2]
+    if word.endswith(("ches", "shes", "xes", "zes")) and len(word) >= 5:
+        return word[:-2]
+    if word.endswith("s") and not word.endswith(("ss", "us", "is", "ness", "less")):
+        return word[:-1]
+
+    return None
+
+
+def _emit_word_and_stem(word: str, out: list[str]) -> None:
+    cleaned = word.strip("._")
+    if len(cleaned) < 2 or cleaned in _STOPWORDS:
+        return
+    out.append(cleaned)
+    stem = _light_stem(cleaned)
+    if stem and stem != cleaned and len(stem) >= 3 and stem not in _STOPWORDS:
+        out.append(stem)
 
 
 def tokenize_for_bm25(text: str) -> list[str]:
-    """Tokenize mixed English/financial/CJK text into lexical terms for BM25."""
-    lower = text.lower()
+    """Tokenize mixed English/financial/regulatory/bilingual-CJK text for BM25."""
+    if not text:
+        return []
+
+    normalized = text.translate(_TRAD_TO_SIMP)
+    lower = normalized.lower()
     tokens: list[str] = []
-    for m in _EN_TOKEN_RE.findall(lower):
-        cleaned = m.strip("._-/")
-        if len(cleaned) >= 2 and cleaned not in _STOPWORDS:
-            tokens.append(cleaned)
-    for seq in _CJK_SEQ_RE.findall(text):
-        if len(seq) == 1:
-            tokens.append(seq)
-        else:
-            for i in range(len(seq) - 1):
-                tokens.append(seq[i : i + 2])
+
+    # 1. Compound financial/regulatory numeric phrases (Tier 1, Pillar 2, Basel 3, Note 14, Scope 1/2/3)
+    for kw, nums_blob in _COMPOUND_NUM_RE.findall(lower):
+        for num in nums_blob.split("/"):
+            tokens.append(f"{kw}_{num}")
+            tokens.append(f"{kw}{num}")
+    for roman in _BASEL_ROMAN_RE.findall(lower):
+        digit = _ROMAN_TO_DIGIT[roman]
+        tokens.append(f"basel_{digit}")
+        tokens.append(f"basel{digit}")
+
+    # 2. English, financial magnitudes, percentages, acronyms & hyphenated filing/regulatory codes
+    for raw in _EN_TOKEN_RE.findall(lower):
+        first = raw[0]
+
+        # Currency + optional comma/decimal/scale/percent: $59.3B, $90.0m, $1,250, $90.0
+        if first in "$€£¥":
+            rest = raw[1:].replace(",", "")
+            if rest.endswith("%"):
+                num = rest[:-1]
+                tokens.append(f"{first}{rest}")
+                tokens.append(rest)
+                if num:
+                    tokens.append(num)
+            elif rest[-1] in "kmbt":
+                num = rest[:-1]
+                tokens.append(f"{first}{rest}")
+                tokens.append(rest)
+                if num:
+                    tokens.append(f"{first}{num}")
+                    tokens.append(num)
+            else:
+                tokens.append(f"{first}{rest}")
+                if rest:
+                    tokens.append(rest)
+            continue
+
+        # Percentages & bare scale magnitudes: 27%, 14.5%, 59.3B, 10K
+        if first.isdigit() and raw[-1] in "%kmbt" and "-" not in raw and "/" not in raw:
+            clean = raw.replace(",", "")
+            num = clean[:-1]
+            tokens.append(clean)
+            if num and (raw[-1] == "%" or len(num) >= 2 or "." in num):
+                tokens.append(num)
+            continue
+
+        # Ampersand & slash financial acronyms: r&d, m&a, s&p, p&l, q&a, p/e, d/e, ev/ebitda
+        if "&" in raw and "/" not in raw:
+            tokens.append(raw)
+            for part in raw.split("&"):
+                if len(part) >= 3:
+                    _emit_word_and_stem(part, tokens)
+            continue
+
+        if "/" in raw:
+            parts = [p for p in raw.split("/") if p]
+            if len(raw) <= 16 and not all(p.isdigit() for p in parts):
+                tokens.append(raw)
+            for part in parts:
+                _emit_word_and_stem(part, tokens)
+            continue
+
+        # Hyphenated regulatory/filing codes & terms: ca-g-5, or-2, lm-2, cg-1, 10-k, 10-q, non-gaap
+        if "-" in raw:
+            parts = [p for p in raw.split("-") if p]
+            tokens.append(raw)
+            joined = "".join(parts)
+            if 2 <= len(joined) <= 16 and joined != raw and not all(p.isdigit() for p in parts):
+                tokens.append(joined)
+            for part in parts:
+                _emit_word_and_stem(part, tokens)
+            # Attach single-letter + digit sub-parts (e.g., ca-g-5 -> g5) when >2 parts
+            if len(parts) > 2:
+                for i in range(len(parts) - 1):
+                    if len(parts[i]) == 1 and parts[i].isalpha() and parts[i + 1].isdigit():
+                        tokens.append(f"{parts[i]}{parts[i + 1]}")
+            continue
+
+        # Plain / comma / decimal numbers: 1,250 -> 1250, 59.3 -> 59.3
+        if first.isdigit() and all(ch.isdigit() or ch in ",." for ch in raw):
+            clean = raw.replace(",", "").strip(".")
+            if len(clean) >= 2:
+                tokens.append(clean)
+            continue
+
+        # Standard words / identifiers (surface + light stem)
+        _emit_word_and_stem(raw, tokens)
+
+    # 3. CJK unigrams AND bigrams after Traditional->Simplified normalization
+    for seq in _CJK_SEQ_RE.findall(normalized):
+        for ch in seq:
+            tokens.append(ch)
+        for i in range(len(seq) - 1):
+            tokens.append(seq[i : i + 2])
+
     return tokens
 
 
-class BM25SparseEncoder:
-    """Exact vocabulary-indexed BM25 encoder producing Qdrant-compatible sparse vectors.
+def hash_term(term: str) -> int:
+    """Deterministic uint32 feature hash (BLAKE2b-32) stable across incremental runs."""
+    return int.from_bytes(hashlib.blake2b(term.encode("utf-8"), digest_size=4).digest(), "little")
 
-    Persists ``vocab``, ``doc_freq``, ``num_docs``, and ``avg_doc_len`` as JSON so
-    online queries compute exact IDF-weighted sparse vectors aligned with the index.
+
+class BM25SparseEncoder:
+    """Stateless feature-hashed BM25 encoder paired with Qdrant ``Modifier.IDF``.
+
+    Tracks only incremental corpus length statistics (``doc_token_stats``, ``num_docs``,
+    ``avg_doc_len``) while delegating exact global IDF multiplication to Qdrant at query time.
     """
+
+    DEFAULT_AVG_DOC_LEN: float = 128.0
 
     def __init__(self, k1: float = 1.5, b: float = 0.75) -> None:
         self.k1 = k1
         self.b = b
-        self.vocab: dict[str, int] = {}
-        self.doc_freq: dict[str, int] = {}
+        self.doc_token_stats: dict[str, tuple[int, int]] = {}
         self.num_docs: int = 0
-        self.avg_doc_len: float = 1.0
+        self.avg_doc_len: float = self.DEFAULT_AVG_DOC_LEN
+
+    def _recompute_aggregates(self) -> None:
+        total_chunks = sum(count for count, _ in self.doc_token_stats.values())
+        total_tokens = sum(toks for _, toks in self.doc_token_stats.values())
+        self.num_docs = total_chunks
+        self.avg_doc_len = (
+            (total_tokens / total_chunks) if total_chunks > 0 else self.DEFAULT_AVG_DOC_LEN
+        )
 
     def fit(self, corpus_texts: list[str]) -> BM25SparseEncoder:
-        self.vocab = {}
-        self.doc_freq = {}
-        total_len = 0
+        """Compute aggregate chunk length statistics directly from a flat list of chunk texts."""
+        self.doc_token_stats = {}
         self.num_docs = len(corpus_texts)
-
-        for text in corpus_texts:
-            tokens = tokenize_for_bm25(text)
-            total_len += len(tokens)
-            for term in set(tokens):
-                self.doc_freq[term] = self.doc_freq.get(term, 0) + 1
-                if term not in self.vocab:
-                    self.vocab[term] = len(self.vocab)
-
-        self.avg_doc_len = (total_len / self.num_docs) if self.num_docs > 0 else 1.0
+        total_len = sum(len(tokenize_for_bm25(text)) for text in corpus_texts)
+        self.avg_doc_len = (
+            (total_len / self.num_docs) if self.num_docs > 0 else self.DEFAULT_AVG_DOC_LEN
+        )
         return self
 
-    def _idf(self, term: str) -> float:
-        df = self.doc_freq.get(term, 0)
-        return math.log(1.0 + (self.num_docs - df + 0.5) / (df + 0.5))
+    def update_doc_stats(self, doc_id: str, chunk_texts: list[str]) -> None:
+        """Incrementally record or replace token length stats for a single document."""
+        chunk_count = len(chunk_texts)
+        if chunk_count == 0:
+            self.doc_token_stats.pop(doc_id, None)
+        else:
+            total_tokens = sum(len(tokenize_for_bm25(t)) for t in chunk_texts)
+            self.doc_token_stats[doc_id] = (chunk_count, total_tokens)
+        self._recompute_aggregates()
 
-    def encode_document(self, text: str) -> dict[int, float]:
-        """Compute BM25 document weights ``{token_id: weight}``."""
+    def remove_doc_stats(self, doc_id: str) -> None:
+        """Remove a deleted/pruned document from incremental length statistics."""
+        if doc_id in self.doc_token_stats:
+            del self.doc_token_stats[doc_id]
+            self._recompute_aggregates()
+
+    def encode_document(
+        self,
+        text: str,
+        title_boost_text: str | None = None,
+        title_boost: float = 1.5,
+    ) -> dict[int, float]:
+        """Compute pure BM25 TF + length-normalized document weights (no client-side IDF).
+
+        When ``title_boost_text`` is provided and ``title_boost > 0``, each unique term in
+        ``title_boost_text`` receives an additive BM25F boost without inflating body ``dl``.
+        """
         tokens = tokenize_for_bm25(text)
-        if not tokens:
-            return {}
-        dl = len(tokens)
-        tf_counts = Counter(tokens)
-        norm_denom_const = self.k1 * (1.0 - self.b + self.b * (dl / max(1e-6, self.avg_doc_len)))
         vec: dict[int, float] = {}
-        for term, tf in tf_counts.items():
-            idx = self.vocab.get(term)
-            if idx is None:
-                continue
-            weight = self._idf(term) * ((tf * (self.k1 + 1.0)) / (tf + norm_denom_const))
-            if weight > 0.0:
-                vec[idx] = round(weight, 5)
-        return vec
+
+        if tokens:
+            dl = len(tokens)
+            tf_counts = Counter(tokens)
+            norm_denom_const = self.k1 * (
+                1.0 - self.b + self.b * (dl / max(1e-6, self.avg_doc_len))
+            )
+            for term, tf in tf_counts.items():
+                idx = hash_term(term)
+                weight = (tf * (self.k1 + 1.0)) / (tf + norm_denom_const)
+                if weight > 0.0:
+                    vec[idx] = vec.get(idx, 0.0) + weight
+
+        if title_boost_text and title_boost > 0.0:
+            for term in set(tokenize_for_bm25(title_boost_text)):
+                idx = hash_term(term)
+                vec[idx] = vec.get(idx, 0.0) + title_boost
+
+        return {idx: round(w, 5) for idx, w in vec.items() if w > 0.0}
 
     def encode_query(self, query: str) -> dict[int, float]:
-        """Compute BM25 query term weights (duplicate query terms gently boosted)."""
+        """Compute pure query term weights ``1 + ln(tf)`` (IDF applied by Qdrant Modifier.IDF)."""
         tokens = tokenize_for_bm25(query)
         if not tokens:
             return {}
         tf_counts = Counter(tokens)
         vec: dict[int, float] = {}
         for term, tf in tf_counts.items():
-            idx = self.vocab.get(term)
-            if idx is None:
-                continue
-            weight = self._idf(term) * (1.0 + math.log(tf))
+            idx = hash_term(term)
+            weight = 1.0 + math.log(tf)
             if weight > 0.0:
-                vec[idx] = round(weight, 5)
-        return vec
+                vec[idx] = vec.get(idx, 0.0) + weight
+        return {idx: round(w, 5) for idx, w in vec.items() if w > 0.0}
 
     def save(self, path: str | Path) -> None:
+        """Atomically persist BM25 hyperparameters and incremental length statistics."""
         out = Path(path)
         out.parent.mkdir(parents=True, exist_ok=True)
         payload = {
+            "version": 2,
             "k1": self.k1,
             "b": self.b,
             "num_docs": self.num_docs,
             "avg_doc_len": self.avg_doc_len,
-            "vocab": self.vocab,
-            "doc_freq": self.doc_freq,
+            "doc_token_stats": {
+                doc_id: [count, total_tokens]
+                for doc_id, (count, total_tokens) in sorted(self.doc_token_stats.items())
+            },
         }
-        out.write_text(json.dumps(payload), encoding="utf-8")
+        tmp = out.with_suffix(".tmp")
+        tmp.write_text(json.dumps(payload, indent=2), encoding="utf-8")
+        tmp.replace(out)
 
     @classmethod
     def load(cls, path: str | Path) -> BM25SparseEncoder:
+        """Load persisted BM25 length statistics from JSON."""
         raw = json.loads(Path(path).read_text(encoding="utf-8"))
         enc = cls(k1=float(raw["k1"]), b=float(raw["b"]))
-        enc.num_docs = int(raw["num_docs"])
-        enc.avg_doc_len = float(raw["avg_doc_len"])
-        enc.vocab = {str(k): int(v) for k, v in raw["vocab"].items()}
-        enc.doc_freq = {str(k): int(v) for k, v in raw["doc_freq"].items()}
+        enc.num_docs = int(raw.get("num_docs", 0))
+        enc.avg_doc_len = float(raw.get("avg_doc_len", cls.DEFAULT_AVG_DOC_LEN))
+        raw_stats = raw.get("doc_token_stats", {})
+        if isinstance(raw_stats, dict):
+            enc.doc_token_stats = {
+                str(doc_id): (int(pair[0]), int(pair[1]))
+                for doc_id, pair in raw_stats.items()
+                if isinstance(pair, (list, tuple)) and len(pair) == 2
+            }
         return enc

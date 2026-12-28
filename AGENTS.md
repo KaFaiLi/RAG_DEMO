@@ -8,7 +8,7 @@ A production-grade **LangChain v1 + Azure OpenAI** multimodal Retrieval-Augmente
 
 - **Runtime & Package Manager**: Python `>=3.11`, managed exclusively with **`uv`** (`pyproject.toml` + `uv.lock`).
 - **Core Stack**: `langchain>=1.0`, `langchain-core`, `langchain-openai`, `langchain-text-splitters`, `tiktoken`, `pydantic>=2.10`, `qdrant-client`, `datasketch`, `pymupdf`, `openpyxl`, `python-pptx`, `python-docx`, `extract-msg`, `pillow`, `numpy`.
-- **Storage Layer**: Qdrant dual index (Dense HNSW + Sparse BM25) on local disk (`data/qdrant_storage`) or remote `QDRANT_URL`, paired with thread-safe SQLite WAL databases (`data/embedding_cache.db`, `data/vision_cache.db`, `data/parent_store.db`) and persisted BM25 corpus statistics (`data/processed/bm25_stats.json`).
+- **Storage Layer**: Qdrant dual index (Dense HNSW + Sparse `Modifier.IDF` BM25 with optional quantization & zero-downtime collection aliases) on local disk (`data/qdrant_storage`) or remote `QDRANT_URL`, paired with thread-safe SQLite WAL databases (`data/embedding_cache.db`, `data/vision_cache.db`, `data/parent_store.db` v2 with FK cascade & FTS5) and atomically persisted BM25 incremental length stats (`data/processed/bm25_stats.json`).
 
 ---
 
@@ -117,13 +117,14 @@ src/
 │   └── table_splitter.py         # Row-wise Markdown table splitter repeating header + separator in every parent & child chunk
 ├── embedding/embedder.py         # CachedBatchEmbedder (in-call dedup, tenacity retry, ThreadPoolExecutor, SQLite persistence)
 ├── indexing/
-│   ├── bm25.py                   # Persisted BM25SparseEncoder (EN financial numbers/tickers + CJK bigrams)
-│   ├── parent_store.py           # SQLite ParentStore for ParentChunk hydration + indexed document/image catalog
-│   └── vector_store.py           # QdrantHybridStore (named "dense" + "sparse" vectors, UUID5 point IDs, pre-ANN filters)
+│   ├── bm25.py                   # Stateless uint32 feature-hashed BM25SparseEncoder (Modifier.IDF, financial/CJK tokenizer, Trad->Simp, BM25F title boost)
+│   ├── parent_store.py           # SQLite v2 ParentStore (WAL, FK ON DELETE CASCADE, FTS5 documents_fts, ordered parent_index & neighbor hydration)
+│   ├── protocol.py               # HybridVectorStore Protocol contract
+│   └── vector_store.py           # QdrantHybridStore (Modifier.IDF, native RRF/DBSF fusion, grouped search, quantization, alias swaps, alias pre-filters)
 ├── retrieval/
 │   ├── query_optimizer.py        # Query rewriting (anchored to reference_date), Multi-Query Expansion, and HyDE
-│   ├── hybrid_search.py          # Parallel sub-query search + Reciprocal Rank Fusion (RRF, k=60, top-100 coarse candidates)
-│   └── reranker.py               # RerankerPipeline (azure_llm | cross_encoder | lexical | none), parent dedup, per-doc cap, hydration
+│   ├── hybrid_search.py          # Native Qdrant hybrid fusion or parallel dense+sparse weighted RRF (record_stage_traces for eval)
+│   └── reranker.py               # RerankerPipeline (azure_llm | cross_encoder | lexical | none), pre-rerank doc cap, parent & +/-N neighbor hydration
 ├── agent/rag_agent.py            # LangChain v1 create_agent analyst + 5 tools (search, catalog, Excel sheet reader, image transcripts, AST calc)
 └── evaluation/metrics.py         # Doc-level Recall@K, Hit Rate@K, MRR, graded NDCG@10, failure-stage attribution -> bad_cases.jsonl
 scripts/                          # Thin CLI entrypoints (download_corpus.py, run_ingest.py, run_query.py, run_eval.py)
@@ -172,14 +173,16 @@ data/
 - **Always Close Pipeline / Store Handles (Especially on Windows)**:
   - Local-disk `QdrantClient(path=...)` holds an exclusive file lock on `data/qdrant_storage`, and `EmbeddingCache`, `VisionDescriptionCache`, and `ParentStore` maintain open SQLite WAL connections.
   - Always wrap `EnterpriseRAGPipeline` (or direct `QdrantHybridStore` / SQLite store instances in tests) in `try: ... finally: pipeline.close()` so file locks release cleanly and parallel processes or `pytest` `tmp_path` teardown do not fail on Windows.
-- **Cache Keys & Idempotent Re-Ingestion**:
+- **Cache Keys, Delta Sync & Idempotent Re-Ingestion**:
   - Embedding cache keys follow `sha256(normalize_text_for_cache(text)):model_version`; image vision cache keys follow `sha256(image_bytes):{ocr_engine}:{vision_model_version}`. Bump or scope `model_version` if changing embedding/vision models or dimensions.
-  - Qdrant points use deterministic `uuid.uuid5(_NAMESPACE, child_id)`. Both `QdrantHybridStore.upsert_chunks` and `ParentStore.upsert_parents` delete existing records for the incoming `doc_id`s before inserting so re-ingesting an edited document leaves zero stale chunks.
+  - `BM25SparseEncoder` uses stateless BLAKE2b `uint32` feature hashing (`hash_term`) paired with Qdrant `Modifier.IDF` (never multiply IDF client-side); incremental `reset=False` runs keep existing sparse IDs intact, skip unchanged documents by composite signature (`--force-reindex` bypasses), and prune removed files across Qdrant, `ParentStore`, and BM25 length stats when `limit is None`.
+  - `ParentStore` enforces SQLite schema v2 (`PRAGMA foreign_keys=ON`, `ON DELETE CASCADE` on `parents.doc_id -> documents.doc_id`). Always call `upsert_documents` before `upsert_parents`, and use `ON CONFLICT(doc_id) DO UPDATE` (never `INSERT OR REPLACE`) on `documents` so metadata updates never cascade-delete `parents`.
+  - Qdrant points use deterministic `uuid.uuid5(_NAMESPACE, child_id)` with streaming batch upserts and optional zero-downtime staging collection + atomic alias swap (`vector_store.use_collection_aliases: true`).
 - **Deterministic `doc_id` Alignment with Golden Evaluation**:
   - `make_doc_id()` in `src/preprocessing/router.py` slugifies filenames (and prefixes recursive email attachments with `{parent_email_doc_id}__`). `data/eval/golden.jsonl` expects these exact `doc_id`s in `expected_doc_ids` and `relevance_grades`. Do not alter `make_doc_id()` slug formatting without auditing `data/eval/golden.jsonl`.
 - **Pre-Filtering Before ANN & Result Grouping**:
-  - Metadata filters (`RetrievalFilter`) are compiled via `build_qdrant_filter` (using `doc_date_ordinal = date.toordinal()` for range queries) and passed as `query_filter` into Qdrant `query_points` *before* ANN search — never post-filtered in Python.
-  - `RerankerPipeline.rerank_and_hydrate` deduplicates `parent_id`s, enforces `max_chunks_per_doc`, and batch-hydrates `ParentChunk.text` from `ParentStore`.
+  - Metadata filters (`RetrievalFilter`) are compiled via `build_qdrant_filter` (case-insensitive `doc_type_norm`, `fiscal_period_norm`, `company_aliases` supporting ticker/alias matches like `msft`/`Microsoft`, and `doc_date_ordinal` for range queries) and passed as `query_filter` (or per-`Prefetch` filter) into Qdrant *before* ANN search — never post-filtered in Python.
+  - `RerankerPipeline.rerank_and_hydrate` enforces `pre_rerank_max_chunks_per_doc` before `candidate_limit` slicing, deduplicates `parent_id`s, enforces `max_chunks_per_doc`, and hydrates `ParentChunk.text` (optionally expanded by `±neighbor_window` adjacent parents) from `ParentStore`.
 - **Git & Data Hygiene**:
   - Never commit `.env`, `.env.local`, downloaded files under `data/raw/*` (except `data/raw/manifest.json`), `data/processed/`, `data/qdrant_storage/`, `data/*.db*`, `data/eval/bad_cases.jsonl`, or `data/eval/reports/`.
 

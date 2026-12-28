@@ -36,6 +36,11 @@ def main() -> int:
         action="store_true",
         help="Recreate Qdrant collection and clear parent/document SQLite tables before indexing",
     )
+    parser.add_argument(
+        "--force-reindex",
+        action="store_true",
+        help="Bypass delta hash skipping and re-chunk/re-index all parsed documents",
+    )
     parser.add_argument("--limit", type=int, default=None, help="Limit number of files to parse")
     parser.add_argument("--log-level", type=str, default="INFO")
     args = parser.parse_args()
@@ -57,7 +62,7 @@ def main() -> int:
     console.print(
         f"[bold cyan]Starting ingestion[/bold cyan] "
         f"(provider={config.embedding.provider}, dims={config.embedding.active_dimensions}, "
-        f"reset={args.reset}, skip_vision={args.skip_vision})"
+        f"reset={args.reset}, force_reindex={args.force_reindex}, skip_vision={args.skip_vision})"
     )
 
     pipeline = EnterpriseRAGPipeline(config, enable_llm_components=True)
@@ -67,6 +72,7 @@ def main() -> int:
             reset=args.reset,
             skip_vision=args.skip_vision,
             limit=args.limit,
+            force_reindex=args.force_reindex,
         )
     finally:
         pipeline.close()

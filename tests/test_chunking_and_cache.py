@@ -115,6 +115,7 @@ def test_parent_child_chunker_bounds_fk_and_cjk_separators() -> None:
     assert len(children) > len(parents)
 
     parent_ids = {p.parent_id for p in parents}
+    assert [p.parent_index for p in parents] == list(range(len(parents)))
     for p in parents:
         assert p.token_count <= 700
     for c in children:

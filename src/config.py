@@ -147,14 +147,25 @@ class VectorStoreConfig(BaseModel):
     collection_name: str = "finance_enterprise_rag"
     url: str | None = None
     distance: Literal["cosine", "dot", "euclid"] = "cosine"
-    index_type: Literal["hnsw", "ivf_pq", "diskann"] = "hnsw"
     hnsw_m: int = 16
     hnsw_ef_construction: int = 200
     hnsw_ef: int = 64
+    on_disk_vectors: bool = False
+    sparse_on_disk: bool = False
+    quantization: Literal["none", "scalar_int8", "binary", "product"] = "none"
+    quantization_always_ram: bool = True
+    quantization_rescore: bool = True
+    quantization_oversampling: float = 2.0
+    fusion_mode: Literal["rrf", "dbsf"] = "rrf"
     rrf_k: int = 60
+    dense_weight: float = 1.0
+    sparse_weight: float = 1.0
+    use_native_hybrid: bool = True
+    use_collection_aliases: bool = False
     coarse_top_k: int = 100
     bm25_k1: float = 1.5
     bm25_b: float = 0.75
+    bm25_title_boost: float = 1.5
 
 
 class RerankerConfig(BaseModel):
@@ -162,8 +173,10 @@ class RerankerConfig(BaseModel):
     provider: Literal["azure_llm", "cross_encoder", "lexical", "none"] = "azure_llm"
     model_name: str = "gpt-4o-mini"
     candidate_limit: int = 20
+    pre_rerank_max_chunks_per_doc: int = 4
     final_top_k: int = 5
     max_chunks_per_doc: int = 2
+    neighbor_window: int = 0
 
 
 class QueryOptimizerConfig(BaseModel):

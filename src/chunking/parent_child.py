@@ -347,6 +347,7 @@ class ParentChildChunker:
                 ParentChunk(
                     parent_id=parent_id,
                     doc_id=doc.doc_id,
+                    parent_index=p_idx,
                     text=p_text,
                     token_count=self.token_counter.count(p_text),
                     metadata=p_meta,
