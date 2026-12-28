@@ -35,6 +35,25 @@ class AzureOpenAIConfig(BaseModel):
     temperature: float = 0.0
 
 
+class PdfParsingConfig(BaseModel):
+    """Layout-aware PDF parsing knobs (generic across digital, scanned, hybrid & multi-column)."""
+
+    table_strategy: Literal["auto", "lines", "text", "none"] = "auto"
+    min_text_chars: int = 40
+    max_garbled_ratio: float = 0.30
+    image_coverage_raster_ratio: float = 0.50
+    vector_graphics_raster_min_paths: int = 150
+    raster_dpi: int = 180
+    remove_running_headers: bool = True
+    running_header_min_page_ratio: float = 0.5
+    running_header_margin_ratio: float = 0.08
+    detect_headings: bool = True
+    heading_size_ratio: float = 1.2
+    multi_column: bool = True
+    merge_cross_page_tables: bool = True
+    dehyphenate: bool = True
+
+
 class PreprocessingConfig(BaseModel):
     ocr_engine: Literal["azure_vision", "paddleocr", "none"] = "azure_vision"
     enable_vision_descriptions: bool = True
@@ -49,9 +68,12 @@ class PreprocessingConfig(BaseModel):
     dedup_scope: Literal["document", "chunk"] = "document"
     max_xlsx_rows_per_chunk_block: int = 45
     max_xlsx_sheets_per_workbook: int = 40
+    max_xlsx_columns: int = 64
+    max_csv_rows: int = 1000
     excel_priority_sheets_first: bool = True
     use_llm_metadata_fallback: bool = False
     vision_cache_path: str = "data/vision_cache.db"
+    pdf: PdfParsingConfig = Field(default_factory=PdfParsingConfig)
 
 
 class ChunkingConfig(BaseModel):
@@ -59,6 +81,9 @@ class ChunkingConfig(BaseModel):
     parent_max_token_size: int = 1200
     child_token_size: int = 256
     child_overlap_ratio: float = 0.15
+    min_chunk_tokens: int = 24
+    table_aware: bool = True
+    table_row_overlap: int = 0
     tiktoken_encoding: str = "cl100k_base"
     separators: list[str] = Field(
         default_factory=lambda: [

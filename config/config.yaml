@@ -35,15 +35,35 @@ preprocessing:
   dedup_scope: "document"           # "document" | "chunk"
   max_xlsx_rows_per_chunk_block: 45 # Window huge Excel sheets with repeated headers
   max_xlsx_sheets_per_workbook: 40  # Safety cap for 100+ sheet XBRL workbooks
+  max_xlsx_columns: 64              # Column cap per sheet (warns when wider sheets are cut)
+  max_csv_rows: 1000                # Row cap per CSV (windowed with repeated headers)
   excel_priority_sheets_first: true # Prioritize income/balance/cash/segment statements
   use_llm_metadata_fallback: false  # Optional Azure LLM structured metadata extraction
   vision_cache_path: "data/vision_cache.db"
+  pdf:
+    table_strategy: "auto"          # "auto" (ruled, then validated borderless) | "lines" | "text" | "none"
+    min_text_chars: 40              # Fewer alphanumeric chars => treat page as scanned (rasterize)
+    max_garbled_ratio: 0.30         # Broken font encodings (U+FFFD, (cid:N), PUA) => rasterize
+    image_coverage_raster_ratio: 0.50  # Image-dominated pages => also rasterize (hybrid)
+    vector_graphics_raster_min_paths: 150  # Vector-drawn charts => rasterize for Vision
+    raster_dpi: 180
+    remove_running_headers: true    # Strip repeated page headers/footers/page numbers
+    running_header_min_page_ratio: 0.5
+    running_header_margin_ratio: 0.08
+    detect_headings: true           # Font-size based headings => "### " section labels
+    heading_size_ratio: 1.2
+    multi_column: true              # Column-aware reading order (XY-cut)
+    merge_cross_page_tables: true   # Carry headers into tables continued on the next page
+    dehyphenate: true
 
 chunking:
   parent_token_size: 1024
   parent_max_token_size: 1200
   child_token_size: 256
   child_overlap_ratio: 0.15         # 15% overlap (~38 tokens)
+  min_chunk_tokens: 24              # Merge tiny structural fragments into neighbours
+  table_aware: true                 # Repeat Markdown table headers in every parent/child
+  table_row_overlap: 0              # Rows of overlap between consecutive table chunks
   tiktoken_encoding: "cl100k_base"
   separators:
     - "\n# "
