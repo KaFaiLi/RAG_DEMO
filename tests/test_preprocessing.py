@@ -10,19 +10,37 @@ from pathlib import Path
 
 import openpyxl
 from docx import Document as DocxDocument
+from langchain_core.callbacks import CallbackManagerForLLMRun
+from langchain_core.decisions import BaseDecisionModel
+from langchain_core.decisions.types import ClassifierResponse, Question, State
+from langchain_core.language_models.chat_models import BaseChatModel
+from langchain_core.messages import AIMessage, BaseMessage
+from langchain_core.outputs import ChatGeneration, ChatResult
 from PIL import Image, ImageDraw
 from pptx import Presentation
 from pptx.chart.data import CategoryChartData
 from pptx.enum.chart import XL_CHART_TYPE
 from pptx.util import Inches
-from src.config import load_config
+from pydantic import Field
+from src.cache import VisionDescriptionCache
+from src.config import AppConfig, load_config
+from src.llm_factory import DeterministicMockDecisionModel
 from src.preprocessing.deduplicator import MinHashDeduplicator
 from src.preprocessing.image_processor import (
+    ImageAnalyzer,
     detect_table_lines,
     enhance_image_for_ocr,
+    save_image_asset,
 )
 from src.preprocessing.metadata_extractor import enrich_metadata
+from src.preprocessing.ocr_backends import (
+    OCRBackend,
+    OCRResult,
+    create_ocr_backend,
+    register_ocr_backend,
+)
 from src.preprocessing.ocr_parser import rows_to_markdown_table
+from src.preprocessing.ocr_router import HeuristicDecider, LangChainDecisionsRouter
 from src.preprocessing.office_parsers import (
     parse_docx_document,
     parse_eml_document,
@@ -278,3 +296,326 @@ def test_metadata_extraction_and_qa_sampler(tmp_path: Path) -> None:
     assert len(records) == 2  # ceil(25 * 0.05)
     lines = sample_path.read_text(encoding="utf-8").splitlines()
     assert json.loads(lines[0])["has_tables"] is True
+
+
+class _StubOCRBackend:
+    """Offline stub OCR backend tracking invocation count and returning configurable text."""
+
+    def __init__(
+        self,
+        text: str = "Invoice #90412 Total: $12,450.00",
+        version: str = "stub_ocr:v1",
+        mean_confidence: float = 0.96,
+        text_area_ratio: float = 0.25,
+    ) -> None:
+        self._text = text
+        self._version = version
+        self._mean_confidence = mean_confidence
+        self._text_area_ratio = text_area_ratio
+        self.calls = 0
+
+    @property
+    def version(self) -> str:
+        return self._version
+
+    def extract(self, image_bytes: bytes) -> OCRResult:
+        self.calls += 1
+        return OCRResult(
+            text=self._text,
+            mean_confidence=self._mean_confidence,
+            line_count=len(self._text.splitlines()),
+            text_area_ratio=self._text_area_ratio,
+            engine_version=self._version,
+        )
+
+
+class _RecordingVisionLLM(BaseChatModel):
+    """Offline Vision LLM stub recording prompts sent to it."""
+
+    model_name: str = "stub-vision-llm"
+    prompts: list[str] = Field(default_factory=list)
+
+    @property
+    def _llm_type(self) -> str:
+        return "stub-vision-llm"
+
+    def _generate(
+        self,
+        messages: list[BaseMessage],
+        stop: list[str] | None = None,
+        run_manager: CallbackManagerForLLMRun | None = None,
+        **kwargs: object,
+    ) -> ChatResult:
+        prompt_text = ""
+        if messages and isinstance(messages[-1].content, list):
+            for block in messages[-1].content:
+                if isinstance(block, dict) and block.get("type") == "text":
+                    prompt_text += str(block.get("text", ""))
+        self.prompts.append(prompt_text)
+        return ChatResult(
+            generations=[
+                ChatGeneration(message=AIMessage(content="VISION_TRANSCRIPT: Pallet of 12 boxes"))
+            ]
+        )
+
+
+class _FailingDecisionModel(BaseDecisionModel):
+    model: str = "failing-decisions"
+
+    @property
+    def _provider(self) -> str:
+        return "mock"
+
+    def _classify(self, state: State, questions: dict[str, Question]) -> ClassifierResponse:
+        raise RuntimeError("Simulated Azure Decisions API timeout")
+
+
+def test_hybrid_routing_with_langchain_decision_model(tmp_path: Path) -> None:
+    asset = save_image_asset(
+        data=_make_png_bytes(draw_grid=False),
+        out_dir=tmp_path / "imgs",
+        parent_doc_id="doc_hybrid",
+        source_location="page_1",
+        index=0,
+    )
+    assert asset is not None
+
+    # 1. Decision="ocr" (high confidence) -> OCR only, Vision LLM skipped
+    ocr = _StubOCRBackend(text="Clean scanned contract clause 4.2")
+    vision = _RecordingVisionLLM(prompts=[])
+    decider = LangChainDecisionsRouter(
+        decision_model=DeterministicMockDecisionModel(
+            default_route="ocr",
+            default_category="text_scan",
+            default_confidence=0.95,
+        ),
+        version_label="azure_decisions:gpt-6-luna",
+    )
+    analyzer = ImageAnalyzer(
+        ocr_engine="hybrid",
+        vision_llm=vision,
+        vision_model_version="gpt-4o",
+        ocr_backend=ocr,
+        route_decider=decider,
+    )
+    res_ocr = analyzer.analyze(asset.model_copy())
+    assert res_ocr.routing_decision == "ocr"
+    assert res_ocr.description == "Clean scanned contract clause 4.2"
+    assert ocr.calls == 1
+    assert len(vision.prompts) == 0
+
+    # 2. Decision="vision" (inventory_photo) -> skips OCR, runs Vision LLM
+    ocr2 = _StubOCRBackend()
+    vision2 = _RecordingVisionLLM(prompts=[])
+    decider2 = LangChainDecisionsRouter(
+        decision_model=DeterministicMockDecisionModel(
+            default_route="vision",
+            default_category="inventory_photo",
+            default_confidence=0.91,
+        ),
+        version_label="azure_decisions:gpt-6-luna",
+    )
+    analyzer2 = ImageAnalyzer(
+        ocr_engine="hybrid",
+        vision_llm=vision2,
+        vision_model_version="gpt-4o",
+        ocr_backend=ocr2,
+        route_decider=decider2,
+    )
+    res_vis = analyzer2.analyze(asset.model_copy())
+    assert res_vis.routing_decision == "vision"
+    assert res_vis.image_category == "inventory_photo"
+    assert res_vis.description == "VISION_TRANSCRIPT: Pallet of 12 boxes"
+    assert ocr2.calls == 0
+    assert len(vision2.prompts) == 1
+
+    # 3. Decision="ocr_plus_vision" -> runs OCR then passes OCR text as hint to Vision LLM
+    ocr3 = _StubOCRBackend(text="SKU-88421 LOT-2026B")
+    vision3 = _RecordingVisionLLM(prompts=[])
+    decider3 = LangChainDecisionsRouter(
+        decision_model=DeterministicMockDecisionModel(
+            default_route="ocr_plus_vision",
+            default_category="screenshot",
+            default_confidence=0.90,
+        ),
+        version_label="azure_decisions:gpt-6-luna",
+    )
+    analyzer3 = ImageAnalyzer(
+        ocr_engine="hybrid",
+        vision_llm=vision3,
+        vision_model_version="gpt-4o",
+        ocr_backend=ocr3,
+        route_decider=decider3,
+    )
+    res_both = analyzer3.analyze(asset.model_copy())
+    assert res_both.routing_decision == "ocr_plus_vision"
+    assert res_both.ocr_text == "SKU-88421 LOT-2026B"
+    assert ocr3.calls == 1
+    assert len(vision3.prompts) == 1
+    assert "SKU-88421 LOT-2026B" in vision3.prompts[0]
+
+    # 4. Decision="skip_decorative" -> skips both OCR and Vision LLM
+    ocr4 = _StubOCRBackend()
+    vision4 = _RecordingVisionLLM(prompts=[])
+    decider4 = LangChainDecisionsRouter(
+        decision_model=DeterministicMockDecisionModel(
+            default_route="skip_decorative",
+            default_category="decorative",
+            default_confidence=0.98,
+        ),
+        version_label="azure_decisions:gpt-6-luna",
+    )
+    analyzer4 = ImageAnalyzer(
+        ocr_engine="hybrid",
+        vision_llm=vision4,
+        vision_model_version="gpt-4o",
+        ocr_backend=ocr4,
+        route_decider=decider4,
+    )
+    res_skip = analyzer4.analyze(asset.model_copy())
+    assert res_skip.routing_decision == "skip_decorative"
+    assert res_skip.description == "DECORATIVE: decorative"
+    assert ocr4.calls == 0
+    assert len(vision4.prompts) == 0
+
+
+def test_hybrid_routing_low_confidence_and_error_fallback(tmp_path: Path) -> None:
+    asset = save_image_asset(
+        data=_make_png_bytes(draw_grid=False),
+        out_dir=tmp_path / "imgs",
+        parent_doc_id="doc_fallback",
+        source_location="page_1",
+        index=0,
+    )
+    assert asset is not None
+
+    # Low-confidence "ocr" decision escalates to "ocr_plus_vision"
+    ocr = _StubOCRBackend(text="Blurry SKU 123")
+    vision = _RecordingVisionLLM(prompts=[])
+    decider = LangChainDecisionsRouter(
+        decision_model=DeterministicMockDecisionModel(
+            default_route="ocr",
+            default_category="text_scan",
+            default_confidence=0.55,
+        ),
+        min_confidence=0.75,
+    )
+    analyzer = ImageAnalyzer(
+        ocr_engine="hybrid",
+        vision_llm=vision,
+        vision_model_version="gpt-4o",
+        ocr_backend=ocr,
+        route_decider=decider,
+    )
+    res = analyzer.analyze(asset.model_copy())
+    assert res.routing_decision == "ocr_plus_vision"
+    assert len(vision.prompts) == 1
+
+    # Exception in Decision API falls back cleanly to configured fallback_route
+    vision_fb = _RecordingVisionLLM(prompts=[])
+    failing_decider = LangChainDecisionsRouter(
+        decision_model=_FailingDecisionModel(),
+        fallback_route="vision",
+    )
+    analyzer_fb = ImageAnalyzer(
+        ocr_engine="hybrid",
+        vision_llm=vision_fb,
+        vision_model_version="gpt-4o",
+        ocr_backend=_StubOCRBackend(),
+        route_decider=failing_decider,
+    )
+    res_fb = analyzer_fb.analyze(asset.model_copy())
+    assert res_fb.routing_decision == "vision"
+    assert len(vision_fb.prompts) == 1
+
+
+def test_pluggable_ocr_backend_registry_and_cache_invalidation(tmp_path: Path) -> None:
+    def _custom_factory(cfg: AppConfig) -> OCRBackend:
+        return _StubOCRBackend(text="DeepSeek Markdown Output", version="custom_deepseek:v2")
+
+    register_ocr_backend("custom_deepseek_test", _custom_factory)
+    cfg = load_config(overrides={"preprocessing": {"ocr_backend": "custom_deepseek_test"}})
+    backend = create_ocr_backend(cfg)
+    assert backend.version == "custom_deepseek:v2"
+
+    asset = save_image_asset(
+        data=_make_png_bytes(draw_grid=False),
+        out_dir=tmp_path / "imgs",
+        parent_doc_id="doc_cache",
+        source_location="page_1",
+        index=0,
+    )
+    assert asset is not None
+
+    cache = VisionDescriptionCache(tmp_path / "vision_cache.db")
+    try:
+        decider = LangChainDecisionsRouter(
+            decision_model=DeterministicMockDecisionModel(
+                default_route="ocr", default_confidence=0.95
+            ),
+            version_label="decisions:v1",
+        )
+        # First run with backend v1
+        analyzer_v1 = ImageAnalyzer(
+            ocr_engine="hybrid",
+            vision_llm=_RecordingVisionLLM(prompts=[]),
+            cache=cache,
+            ocr_backend=_StubOCRBackend(text="Old PaddleOCR output", version="paddleocr:v1"),
+            route_decider=decider,
+        )
+        r1 = analyzer_v1.analyze(asset.model_copy())
+        assert r1.description == "Old PaddleOCR output"
+
+        # Second run swapping to custom DeepSeek backend -> cache key changes, fresh OCR runs
+        analyzer_v2 = ImageAnalyzer(
+            ocr_engine="hybrid",
+            vision_llm=_RecordingVisionLLM(prompts=[]),
+            cache=cache,
+            ocr_backend=backend,
+            route_decider=decider,
+        )
+        r2 = analyzer_v2.analyze(asset.model_copy())
+        assert r2.description == "DeepSeek Markdown Output"
+    finally:
+        cache.close()
+
+
+def test_heuristic_decider_routes_tables_and_clean_scans(tmp_path: Path) -> None:
+    grid_asset = save_image_asset(
+        data=_make_png_bytes(draw_grid=True),
+        out_dir=tmp_path / "imgs",
+        parent_doc_id="doc_heur",
+        source_location="page_1",
+        index=0,
+    )
+    plain_asset = save_image_asset(
+        data=_make_png_bytes(draw_grid=False),
+        out_dir=tmp_path / "imgs",
+        parent_doc_id="doc_heur",
+        source_location="page_2",
+        index=1,
+    )
+    assert grid_asset is not None
+    assert plain_asset is not None
+
+    heur = HeuristicDecider(min_ocr_chars=20, min_ocr_confidence=0.85, min_text_area_ratio=0.10)
+    d_table = heur.decide(
+        b"", grid_asset, ocr_result=OCRResult(text="A" * 50, mean_confidence=0.95)
+    )
+    assert d_table.route == "ocr_plus_vision"
+
+    d_clean = heur.decide(
+        b"",
+        plain_asset,
+        ocr_result=OCRResult(
+            text="Clean paragraph " * 5, mean_confidence=0.94, text_area_ratio=0.3
+        ),
+    )
+    assert d_clean.route == "ocr"
+
+    d_photo = heur.decide(
+        b"",
+        plain_asset,
+        ocr_result=OCRResult(text="BOX", mean_confidence=0.9, text_area_ratio=0.02),
+    )
+    assert d_photo.route == "vision"

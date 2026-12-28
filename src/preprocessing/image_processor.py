@@ -7,7 +7,6 @@ import hashlib
 import io
 import logging
 from pathlib import Path
-from typing import Any
 
 import numpy as np
 from langchain_core.language_models.chat_models import BaseChatModel
@@ -15,6 +14,8 @@ from langchain_core.messages import HumanMessage
 from PIL import Image, ImageEnhance, ImageFilter, ImageOps
 
 from src.cache import VisionDescriptionCache, make_image_cache_key
+from src.preprocessing.ocr_backends import OCRBackend, OCRResult, PaddleOCRBackend
+from src.preprocessing.ocr_router import HeuristicDecider, RouteDecider
 from src.schemas import ImageAsset
 
 logger = logging.getLogger(__name__)
@@ -147,7 +148,7 @@ def save_image_asset(
 
 
 class ImageAnalyzer:
-    """Analyze extracted/standalone images via cached LangChain Vision LLM or optional PaddleOCR."""
+    """Analyze extracted/standalone images via hybrid Decision routing, Vision LLM, or OCR."""
 
     def __init__(
         self,
@@ -156,42 +157,56 @@ class ImageAnalyzer:
         vision_model_version: str = "azure:gpt-4o",
         cache: VisionDescriptionCache | None = None,
         enhance_for_ocr: bool = True,
+        ocr_backend: OCRBackend | None = None,
+        route_decider: RouteDecider | None = None,
     ) -> None:
         self.ocr_engine = ocr_engine
         self.vision_llm = vision_llm
         self.vision_model_version = vision_model_version
         self.cache = cache
         self.enhance_for_ocr = enhance_for_ocr
-        self._paddle_ocr: Any = None
+        self.ocr_backend: OCRBackend | None = ocr_backend
+        if self.ocr_backend is None and self.ocr_engine == "paddleocr":
+            self.ocr_backend = PaddleOCRBackend()
+        self.route_decider: RouteDecider | None = route_decider
+        self.route_counts: dict[str, int] = {}
 
-    def _get_paddle_ocr(self) -> Any:
-        if self._paddle_ocr is None:
-            from paddleocr import PaddleOCR  # type: ignore[import-not-found]
+    def _prepare_payload(self, raw_bytes: bytes) -> bytes:
+        if not self.enhance_for_ocr:
+            return raw_bytes
+        with Image.open(io.BytesIO(raw_bytes)) as im:
+            enhanced = enhance_image_for_ocr(im)
+            buf = io.BytesIO()
+            enhanced.save(buf, format="PNG")
+            return buf.getvalue()
 
-            self._paddle_ocr = PaddleOCR(use_angle_cls=True, lang="ch")
-        return self._paddle_ocr
+    def _run_ocr(self, payload: bytes) -> OCRResult | None:
+        if self.ocr_backend is None:
+            return None
+        try:
+            return self.ocr_backend.extract(payload)
+        except Exception as exc:
+            logger.warning("OCR backend '%s' failed: %s", self.ocr_backend.version, exc)
+            return None
 
-    def _run_paddle_ocr(self, image_path: Path) -> str:
-        ocr = self._get_paddle_ocr()
-        img: Image.Image = Image.open(image_path)
-        if self.enhance_for_ocr:
-            img = enhance_image_for_ocr(img)
-        arr = np.asarray(img)
-        result = ocr.ocr(arr, cls=True)
-        lines: list[str] = []
-        for page in result or []:
-            for line in page or []:
-                if len(line) >= 2 and isinstance(line[1], (list, tuple)) and line[1]:
-                    lines.append(str(line[1][0]))
-        return "\n".join(lines).strip()
-
-    def _run_vision_llm(self, image_bytes: bytes, context_hint: str) -> str:
+    def _run_vision_llm(
+        self,
+        image_bytes: bytes,
+        context_hint: str,
+        ocr_hint: str | None = None,
+    ) -> str:
         if self.vision_llm is None:
             return ""
         b64 = base64.b64encode(image_bytes).decode("ascii")
         prompt = VISION_FINANCE_PROMPT
         if context_hint:
             prompt = f"{prompt}\n\nDocument context: {context_hint}"
+        if ocr_hint:
+            prompt = (
+                f"{prompt}\n\nOCR transcript extracted from this image "
+                "(use this to verify exact numbers, SKUs, serial codes, and labels):\n"
+                f"{ocr_hint[:3000]}"
+            )
         msg = HumanMessage(
             content=[
                 {"type": "text", "text": prompt},
@@ -205,6 +220,94 @@ class ImageAnalyzer:
         content = response.content
         return content.strip() if isinstance(content, str) else str(content).strip()
 
+    def _cache_version_tag(self) -> str:
+        ocr_ver = self.ocr_backend.version if self.ocr_backend is not None else "no_ocr"
+        if self.ocr_engine == "hybrid":
+            decider_ver = (
+                self.route_decider.version if self.route_decider is not None else "no_decider"
+            )
+            return f"hybrid:{decider_ver}:{ocr_ver}:{self.vision_model_version}"
+        if self.ocr_engine == "paddleocr":
+            return f"ocr:{ocr_ver}"
+        return f"{self.ocr_engine}:{self.vision_model_version}"
+
+    def _record_route(self, route: str) -> None:
+        self.route_counts[route] = self.route_counts.get(route, 0) + 1
+
+    def _analyze_hybrid(
+        self,
+        asset: ImageAsset,
+        raw_bytes: bytes,
+        payload: bytes,
+        context_hint: str,
+    ) -> None:
+        decider = self.route_decider or HeuristicDecider()
+        pre_ocr: OCRResult | None = None
+
+        # Heuristic decider inspects OCR signals first; Decision API/Model classifies image directly.
+        if isinstance(decider, HeuristicDecider):
+            pre_ocr = self._run_ocr(payload)
+
+        decision = decider.decide(
+            raw_bytes,
+            asset,
+            context_hint=context_hint,
+            ocr_result=pre_ocr,
+        )
+        asset.routing_decision = decision.route
+        asset.image_category = decision.image_category
+        asset.routing_confidence = decision.confidence
+        self._record_route(decision.route)
+
+        if decision.route == "skip_decorative":
+            asset.description = f"DECORATIVE: {decision.image_category}"
+            asset.vision_model = f"decisions:{decider.version}"
+            return
+
+        if decision.route == "ocr":
+            ocr_res = pre_ocr if pre_ocr is not None else self._run_ocr(payload)
+            if ocr_res is not None and ocr_res.text:
+                asset.ocr_text = ocr_res.text
+                asset.ocr_confidence = ocr_res.mean_confidence
+                asset.description = ocr_res.text
+                asset.vision_model = ocr_res.engine_version or (
+                    self.ocr_backend.version if self.ocr_backend else "ocr"
+                )
+                return
+            # Graceful fallback to Vision LLM when OCR yields no text or fails.
+            if self.vision_llm is not None:
+                desc = self._run_vision_llm(payload, context_hint=context_hint)
+                asset.description = desc or None
+                asset.vision_model = self.vision_model_version
+            return
+
+        if decision.route == "vision":
+            desc = self._run_vision_llm(payload, context_hint=context_hint)
+            asset.description = desc or None
+            asset.vision_model = self.vision_model_version
+            return
+
+        # route == "ocr_plus_vision": ground Vision LLM with exact OCR text when available.
+        ocr_res = pre_ocr if pre_ocr is not None else self._run_ocr(payload)
+        ocr_hint = ocr_res.text if (ocr_res is not None and ocr_res.text) else None
+        if ocr_res is not None:
+            asset.ocr_text = ocr_res.text or None
+            asset.ocr_confidence = ocr_res.mean_confidence
+        desc = self._run_vision_llm(payload, context_hint=context_hint, ocr_hint=ocr_hint)
+        if desc:
+            asset.description = desc
+            ocr_ver = (
+                ocr_res.engine_version
+                if ocr_res and ocr_res.engine_version
+                else (self.ocr_backend.version if self.ocr_backend else "no_ocr")
+            )
+            asset.vision_model = f"{ocr_ver}+{self.vision_model_version}"
+        elif ocr_hint:
+            asset.description = ocr_hint
+            asset.vision_model = (
+                ocr_res.engine_version if ocr_res and ocr_res.engine_version else "ocr"
+            )
+
     def analyze(self, asset: ImageAsset, context_hint: str = "") -> ImageAsset:
         """Populate ``description`` / ``ocr_text`` on an ``ImageAsset`` using cache when available."""
         path = Path(asset.image_path)
@@ -212,37 +315,38 @@ class ImageAnalyzer:
             return asset
 
         raw_bytes = path.read_bytes()
-        cache_key = make_image_cache_key(
-            raw_bytes, f"{self.ocr_engine}:{self.vision_model_version}"
-        )
+        version_tag = self._cache_version_tag()
+        cache_key = make_image_cache_key(raw_bytes, version_tag)
         if self.cache is not None and (cached_desc := self.cache.get(cache_key)) is not None:
             asset.description = cached_desc
-            asset.vision_model = f"{self.ocr_engine}:{self.vision_model_version}"
+            asset.vision_model = version_tag
+            self._record_route("cache_hit")
             return asset
 
         try:
-            if self.ocr_engine == "paddleocr":
-                text = self._run_paddle_ocr(path)
-                asset.ocr_text = text
-                asset.description = text or None
-                asset.vision_model = "paddleocr"
+            payload = self._prepare_payload(raw_bytes)
+            if self.ocr_engine == "hybrid":
+                self._analyze_hybrid(asset, raw_bytes, payload, context_hint)
+            elif self.ocr_engine == "paddleocr":
+                ocr_res = self._run_ocr(payload)
+                if ocr_res is not None:
+                    asset.ocr_text = ocr_res.text
+                    asset.ocr_confidence = ocr_res.mean_confidence
+                    asset.description = ocr_res.text or None
+                    asset.vision_model = ocr_res.engine_version or "paddleocr"
+                    asset.routing_decision = "ocr"
+                    self._record_route("ocr")
             elif self.ocr_engine == "azure_vision" and self.vision_llm is not None:
-                if self.enhance_for_ocr:
-                    with Image.open(io.BytesIO(raw_bytes)) as im:
-                        enhanced = enhance_image_for_ocr(im)
-                        buf = io.BytesIO()
-                        enhanced.save(buf, format="PNG")
-                        payload = buf.getvalue()
-                else:
-                    payload = raw_bytes
                 desc = self._run_vision_llm(payload, context_hint=context_hint)
                 asset.description = desc or None
                 asset.vision_model = self.vision_model_version
+                asset.routing_decision = "vision"
+                self._record_route("vision")
             else:
                 return asset
 
             if self.cache is not None and asset.description:
-                self.cache.set(cache_key, asset.description, asset.vision_model or self.ocr_engine)
+                self.cache.set(cache_key, asset.description, asset.vision_model or version_tag)
         except Exception as exc:
             logger.warning("Image analysis failed for %s: %s", asset.image_path, exc)
 
