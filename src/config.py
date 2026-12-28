@@ -27,6 +27,11 @@ class ProjectConfig(BaseModel):
     parsed_docs_path: str = "data/processed/parsed_docs.jsonl"
     dedup_report_path: str = "data/processed/dedup_report.json"
     embedding_batch_state_path: str = "data/processed/embedding_batch_state.json"
+    company_aliases_path: str = "config/company_aliases.yaml"
+    ingest_doc_batch_size: int = 32
+    ingest_lock_path: str = "data/processed/.ingest.lock"
+    ingest_lock_timeout_seconds: float = 0.0
+    max_stale_prune_ratio: float = 0.50
 
 
 class AzureOpenAIConfig(BaseModel):
@@ -160,6 +165,13 @@ class VectorStoreConfig(BaseModel):
     storage_path: str = "data/qdrant_storage"
     collection_name: str = "finance_enterprise_rag"
     url: str | None = None
+    prefer_grpc: bool = False
+    timeout_seconds: int = 30
+    max_retries: int = 3
+    retry_base_seconds: float = 0.5
+    retry_max_seconds: float = 10.0
+    upsert_batch_size: int = 128
+    bulk_defer_indexing: bool = True
     distance: Literal["cosine", "dot", "euclid"] = "cosine"
     hnsw_m: int = 16
     hnsw_ef_construction: int = 200
@@ -175,11 +187,16 @@ class VectorStoreConfig(BaseModel):
     dense_weight: float = 1.0
     sparse_weight: float = 1.0
     use_native_hybrid: bool = True
+    use_grouped_search: bool = False
+    grouped_search_group_size: int = 2
     use_collection_aliases: bool = False
     coarse_top_k: int = 100
     bm25_k1: float = 1.5
     bm25_b: float = 0.75
     bm25_title_boost: float = 1.5
+    bm25_avg_doc_len_drift_threshold: float = 0.25
+    store_bm25_in_parent_store: bool = True
+    sqlite_vacuum_after_reset: bool = False
 
 
 class RerankerConfig(BaseModel):

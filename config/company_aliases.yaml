@@ -1,0 +1,86 @@
+# Single source of truth for canonical organization names, pre-filter aliases,
+# and deterministic document-matching keywords.
+#
+# - canonical: Canonical display name written to DocumentMetadata.company
+# - aliases:   Normalized query/payload aliases matched by Qdrant & ParentStore
+# - match_keywords: Substrings checked (lowercased) by metadata_extractor
+
+companies:
+  - canonical: "Microsoft"
+    aliases: ["microsoft", "msft"]
+    match_keywords: ["msft", "microsoft"]
+  - canonical: "Apple"
+    aliases: ["apple", "aapl"]
+    match_keywords: ["aapl", "apple"]
+  - canonical: "Berkshire Hathaway"
+    aliases: ["berkshire hathaway", "brk", "berkshire"]
+    match_keywords: ["berkshire", "brk"]
+  - canonical: "BlackRock"
+    aliases: ["blackrock", "blk"]
+    match_keywords: ["blk", "blackrock"]
+  - canonical: "Visa"
+    aliases: ["visa", "v"]
+    match_keywords: ["visa"]
+  - canonical: "Mastercard"
+    aliases: ["mastercard", "ma"]
+    match_keywords: ["_ma_", "mastercard"]
+  - canonical: "American Express"
+    aliases: ["american express", "axp", "amex"]
+    match_keywords: ["axp", "american express"]
+  - canonical: "Charles Schwab"
+    aliases: ["charles schwab", "schw", "schwab"]
+    match_keywords: ["schw", "schwab"]
+  - canonical: "S&P Global"
+    aliases: ["s&p global", "spgi", "s&p"]
+    match_keywords: ["spgi", "s&p global"]
+  - canonical: "Moody's"
+    aliases: ["moody's", "mco", "moodys", "moody"]
+    match_keywords: ["mco", "moody"]
+  - canonical: "NVIDIA"
+    aliases: ["nvidia", "nvda"]
+    match_keywords: ["nvda", "nvidia"]
+  - canonical: "Alphabet"
+    aliases: ["alphabet", "googl", "goog", "google"]
+    match_keywords: ["googl", "alphabet", "google"]
+  - canonical: "Federal Reserve"
+    aliases: ["federal reserve", "fed", "frb"]
+    match_keywords: ["federalreserve", "fed_"]
+  - canonical: "FDIC"
+    aliases: ["fdic"]
+    match_keywords: ["fdic"]
+  - canonical: "HKMA"
+    aliases: ["hkma", "hong kong monetary authority"]
+    match_keywords: ["hkma_", "hong kong monetary"]
+  - canonical: "Bank of England PRA"
+    aliases: ["bank of england pra", "boe", "pra", "bank of england"]
+    match_keywords: ["boe_", "bank of england", "prudential regulation authority"]
+  - canonical: "European Banking Authority"
+    aliases: ["european banking authority", "eba"]
+    match_keywords: ["eba_", "european banking"]
+  - canonical: "UK FCA"
+    aliases: ["uk fca", "fca", "financial conduct authority"]
+    match_keywords: ["fca_", "financial conduct"]
+  - canonical: "U.S. Treasury FSOC"
+    aliases: ["u.s. treasury fsoc", "fsoc"]
+    match_keywords: ["fsoc_"]
+  - canonical: "UK Dept for Business & Trade"
+    aliases: ["uk dept for business & trade", "dbt"]
+    match_keywords: ["dbt_"]
+  - canonical: "UK Insolvency Service"
+    aliases: ["uk insolvency service", "insolvency service"]
+    match_keywords: ["uk_insolvency", "insolvency_service"]
+  - canonical: "HM Treasury OFSI"
+    aliases: ["hm treasury ofsi", "ofsi"]
+    match_keywords: ["ofsi"]
+  - canonical: "HM Treasury"
+    aliases: ["hm treasury", "hmt"]
+    match_keywords: ["hmt_", "hm treasury"]
+  - canonical: "BIS Basel Committee"
+    aliases: ["bis basel committee", "bis", "bcbs", "basel committee"]
+    match_keywords: ["bis_", "basel committee"]
+  - canonical: "U.S. SEC"
+    aliases: ["u.s. sec", "sec", "securities and exchange commission"]
+    match_keywords: ["sec_afr", "securities and exchange commission"]
+  - canonical: "World Bank"
+    aliases: ["world bank", "worldbank", "owid"]
+    match_keywords: ["worldbank", "world bank", "owid"]

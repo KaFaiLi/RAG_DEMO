@@ -5,15 +5,25 @@ from __future__ import annotations
 import logging
 import os
 import re
+import time
 import uuid
+from collections.abc import Callable
 from datetime import UTC, date, datetime
+from functools import partial
 from pathlib import Path
-from typing import Any
+from typing import Any, TypeVar
 
+import httpx
 from qdrant_client import QdrantClient, models
+from qdrant_client.http.exceptions import UnexpectedResponse
 
 from src.config import VectorStoreConfig
 from src.indexing.bm25 import BM25SparseEncoder
+from src.indexing.entity_registry import (
+    CompanyEntityRegistry,
+    company_aliases_for,
+    normalize_filter_value,
+)
 from src.schemas import ChildChunk, DocumentMetadata, RetrievalFilter
 
 logger = logging.getLogger(__name__)
@@ -21,44 +31,15 @@ logger = logging.getLogger(__name__)
 _NAMESPACE = uuid.UUID("6f7a0b6c-8c1d-4d9f-a4c9-2c7b1e3f5a90")
 DENSE_VECTOR_NAME = "dense"
 SPARSE_VECTOR_NAME = "sparse"
-
-# Canonical company name -> normalized aliases (aligned with metadata_extractor._COMPANY_RULES)
-_COMPANY_CANONICAL_ALIASES: dict[str, tuple[str, ...]] = {
-    "Microsoft": ("microsoft", "msft"),
-    "Apple": ("apple", "aapl"),
-    "Berkshire Hathaway": ("berkshire hathaway", "brk", "berkshire"),
-    "BlackRock": ("blackrock", "blk"),
-    "Visa": ("visa", "v"),
-    "Mastercard": ("mastercard", "ma"),
-    "American Express": ("american express", "axp", "amex"),
-    "Charles Schwab": ("charles schwab", "schw", "schwab"),
-    "S&P Global": ("s&p global", "spgi", "s&p"),
-    "Moody's": ("moody's", "mco", "moodys", "moody"),
-    "NVIDIA": ("nvidia", "nvda"),
-    "Alphabet": ("alphabet", "googl", "goog", "google"),
-    "Federal Reserve": ("federal reserve", "fed", "frb"),
-    "FDIC": ("fdic",),
-    "HKMA": ("hkma", "hong kong monetary authority"),
-    "Bank of England PRA": ("bank of england pra", "boe", "pra", "bank of england"),
-    "European Banking Authority": ("european banking authority", "eba"),
-    "UK FCA": ("uk fca", "fca", "financial conduct authority"),
-    "U.S. Treasury FSOC": ("u.s. treasury fsoc", "fsoc"),
-    "UK Dept for Business & Trade": ("uk dept for business & trade", "dbt"),
-    "UK Insolvency Service": ("uk insolvency service", "insolvency service"),
-    "HM Treasury OFSI": ("hm treasury ofsi", "ofsi"),
-    "HM Treasury": ("hm treasury", "hmt"),
-    "BIS Basel Committee": ("bis basel committee", "bis", "bcbs", "basel committee"),
-    "U.S. SEC": ("u.s. sec", "sec", "securities and exchange commission"),
-    "World Bank": ("world bank", "worldbank", "owid"),
-}
-
-_ALIAS_TO_GROUP: dict[str, list[str]] = {}
-for _canonical, _aliases in _COMPANY_CANONICAL_ALIASES.items():
-    _group = list(dict.fromkeys([_canonical.lower(), *_aliases]))
-    for _alias in _group:
-        _ALIAS_TO_GROUP[_alias] = _group
+_DEFAULT_INDEXING_THRESHOLD = 20_000
 
 _Q_FY_RE = re.compile(r"^(q[1-4])\s*(fy\d{2,4})$", re.IGNORECASE)
+_TRANSIENT_HTTP_STATUSES = frozenset({408, 429, 500, 502, 503, 504})
+_TRANSIENT_GRPC_NAMES = frozenset(
+    {"UNAVAILABLE", "DEADLINE_EXCEEDED", "RESOURCE_EXHAUSTED", "INTERNAL", "ABORTED"}
+)
+
+_T = TypeVar("_T")
 
 
 def child_id_to_uuid(child_id: str) -> str:
@@ -68,14 +49,6 @@ def child_id_to_uuid(child_id: str) -> str:
 
 def _date_to_ordinal(d: date | None) -> int | None:
     return d.toordinal() if d is not None else None
-
-
-def normalize_filter_value(value: str | None) -> str | None:
-    """Lowercase and collapse whitespace for case-insensitive payload pre-filtering."""
-    if value is None:
-        return None
-    cleaned = " ".join(value.strip().lower().split())
-    return cleaned or None
 
 
 def normalize_fiscal_period_key(value: str | None) -> str | None:
@@ -89,14 +62,6 @@ def normalize_fiscal_period_key(value: str | None) -> str | None:
     return norm
 
 
-def company_aliases_for(company: str | None) -> list[str]:
-    """Return normalized canonical + ticker/short aliases for ``company``."""
-    norm = normalize_filter_value(company)
-    if norm is None:
-        return []
-    return list(_ALIAS_TO_GROUP.get(norm, [norm]))
-
-
 def _distance_from_name(name: str) -> models.Distance:
     mapping = {
         "cosine": models.Distance.COSINE,
@@ -106,12 +71,67 @@ def _distance_from_name(name: str) -> models.Distance:
     return mapping.get(name.lower(), models.Distance.COSINE)
 
 
+def _is_transient_qdrant_error(exc: Exception) -> bool:
+    """Return True for transient network/timeout/5xx/gRPC errors safe to retry."""
+    if isinstance(
+        exc,
+        (
+            TimeoutError,
+            ConnectionError,
+            httpx.TimeoutException,
+            httpx.ConnectError,
+            httpx.RemoteProtocolError,
+            httpx.NetworkError,
+        ),
+    ):
+        return True
+    if isinstance(exc, UnexpectedResponse):
+        return exc.status_code in _TRANSIENT_HTTP_STATUSES
+    code_fn = getattr(exc, "code", None)
+    if callable(code_fn):
+        code_obj = code_fn()
+        code_name = getattr(code_obj, "name", str(code_obj)).upper()
+        if any(name in code_name for name in _TRANSIENT_GRPC_NAMES):
+            return True
+    return False
+
+
+def _quantization_kind_from_config(q_cfg: Any) -> str:
+    if q_cfg is None:
+        return "none"
+    if isinstance(q_cfg, models.ScalarQuantization) or getattr(q_cfg, "scalar", None) is not None:
+        return "scalar_int8"
+    if isinstance(q_cfg, models.BinaryQuantization) or getattr(q_cfg, "binary", None) is not None:
+        return "binary"
+    if isinstance(q_cfg, models.ProductQuantization) or getattr(q_cfg, "product", None) is not None:
+        return "product"
+    return type(q_cfg).__name__.lower()
+
+
 def build_qdrant_filter(flt: RetrievalFilter | None) -> models.Filter | None:
     """Translate ``RetrievalFilter`` into Qdrant pre-filter conditions executed before ANN."""
     if flt is None or flt.is_empty():
         return None
 
     must: list[models.Condition] = []
+    if flt.tenant_id is not None:
+        norm_tenant = normalize_filter_value(flt.tenant_id)
+        if norm_tenant is not None:
+            must.append(
+                models.FieldCondition(key="tenant_id", match=models.MatchValue(value=norm_tenant))
+            )
+    if flt.acl_groups:
+        norm_acls = [v for g in flt.acl_groups if (v := normalize_filter_value(g)) is not None]
+        if norm_acls:
+            must.append(
+                models.FieldCondition(key="acl_groups", match=models.MatchAny(any=norm_acls))
+            )
+    if flt.sensitivities:
+        norm_sens = [v for s in flt.sensitivities if (v := normalize_filter_value(s)) is not None]
+        if norm_sens:
+            must.append(
+                models.FieldCondition(key="sensitivity_norm", match=models.MatchAny(any=norm_sens))
+            )
     if flt.doc_types:
         norm_types = [v for dt in flt.doc_types if (v := normalize_filter_value(dt)) is not None]
         if norm_types:
@@ -181,16 +201,24 @@ class QdrantHybridStore:
         vector_dim: int,
         bm25_encoder: BM25SparseEncoder,
         storage_path: Path | None = None,
+        entity_registry: CompanyEntityRegistry | None = None,
     ) -> None:
         self.config = config
         self.collection_name = config.collection_name
         self.vector_dim = vector_dim
         self.bm25 = bm25_encoder
+        self.entity_registry = entity_registry
+        self.retry_count: int = 0
+        self._staging_re = re.compile(
+            rf"^{re.escape(self.collection_name)}_v\d{{8}}_\d{{6}}_[0-9a-f]{{8}}$"
+        )
 
         if config.url:
             self.client = QdrantClient(
                 url=config.url,
                 api_key=os.getenv("QDRANT_API_KEY") or None,
+                prefer_grpc=config.prefer_grpc,
+                timeout=config.timeout_seconds,
             )
         else:
             path = storage_path or Path(config.storage_path)
@@ -198,6 +226,32 @@ class QdrantHybridStore:
             self.client = QdrantClient(path=str(path))
 
     # ------------------------------------------------------------------ internal helpers
+    def _run_with_retry(self, op_name: str, fn: Callable[[], _T]) -> _T:
+        """Execute a Qdrant operation with exponential backoff on transient failures."""
+        max_retries = max(0, self.config.max_retries) if self.config.url else 0
+        attempt = 0
+        while True:
+            try:
+                return fn()
+            except Exception as exc:
+                if attempt >= max_retries or not _is_transient_qdrant_error(exc):
+                    raise
+                delay = min(
+                    self.config.retry_max_seconds,
+                    self.config.retry_base_seconds * (2**attempt),
+                )
+                attempt += 1
+                self.retry_count += 1
+                logger.warning(
+                    "Qdrant %s failed transiently (attempt %d/%d, retrying in %.2fs): %s",
+                    op_name,
+                    attempt,
+                    max_retries,
+                    delay,
+                    exc,
+                )
+                time.sleep(delay)
+
     def _delete_collection_clean(self, name: str) -> None:
         """Close local collection handle before deleting so Windows releases storage.sqlite."""
         local = getattr(self.client, "_client", None)
@@ -206,10 +260,11 @@ class QdrantHybridStore:
             close_fn = getattr(collections[name], "close", None)
             if callable(close_fn):
                 close_fn()
-        self.client.delete_collection(name)
+        self._run_with_retry("delete_collection", lambda: self.client.delete_collection(name))
 
     def _resolve_alias_target(self, alias_name: str) -> str | None:
-        for desc in self.client.get_aliases().aliases:
+        aliases = self._run_with_retry("get_aliases", self.client.get_aliases).aliases
+        for desc in aliases:
             if desc.alias_name == alias_name:
                 return desc.collection_name
         return None
@@ -263,13 +318,18 @@ class QdrantHybridStore:
             )
         )
 
-    def _create_remote_payload_indexes(self, collection_name: str) -> None:
-        """Create Qdrant payload indexes on remote servers (skipped in local mode to avoid warnings)."""
-        if not self.config.url:
-            return
-        schema_map: dict[str, models.PayloadSchemaType] = {
+    @staticmethod
+    def _remote_payload_index_schemas() -> dict[str, Any]:
+        return {
+            "tenant_id": models.KeywordIndexParams(
+                type=models.KeywordIndexType.KEYWORD,
+                is_tenant=True,
+            ),
+            "acl_groups": models.PayloadSchemaType.KEYWORD,
+            "sensitivity_norm": models.PayloadSchemaType.KEYWORD,
             "doc_id": models.PayloadSchemaType.KEYWORD,
             "parent_id": models.PayloadSchemaType.KEYWORD,
+            "ingest_generation": models.PayloadSchemaType.KEYWORD,
             "file_format": models.PayloadSchemaType.KEYWORD,
             "doc_type_norm": models.PayloadSchemaType.KEYWORD,
             "company_norm": models.PayloadSchemaType.KEYWORD,
@@ -279,14 +339,37 @@ class QdrantHybridStore:
             "has_images": models.PayloadSchemaType.BOOL,
             "doc_date_ordinal": models.PayloadSchemaType.INTEGER,
         }
-        for field_name, field_schema in schema_map.items():
-            self.client.create_payload_index(
-                collection_name=collection_name,
-                field_name=field_name,
-                field_schema=field_schema,
-            )
 
-    def _chunk_to_point(self, ch: ChildChunk) -> models.PointStruct:
+    def _create_remote_payload_indexes(
+        self,
+        collection_name: str,
+        existing_fields: set[str] | None = None,
+    ) -> list[str]:
+        """Create Qdrant payload indexes on remote servers (skipped in local mode)."""
+        if not self.config.url:
+            return []
+        created: list[str] = []
+        for field_name, field_schema in self._remote_payload_index_schemas().items():
+            if existing_fields is not None and field_name in existing_fields:
+                continue
+            self._run_with_retry(
+                f"create_payload_index({field_name})",
+                partial(
+                    self.client.create_payload_index,
+                    collection_name=collection_name,
+                    field_name=field_name,
+                    field_schema=field_schema,
+                ),
+            )
+            created.append(field_name)
+        return created
+
+    def _chunk_to_point(
+        self,
+        ch: ChildChunk,
+        *,
+        ingest_generation: str | None = None,
+    ) -> models.PointStruct:
         if ch.dense_vector is None:
             raise ValueError(f"Chunk {ch.child_id} is missing dense_vector")
         sparse_map = ch.sparse_vector
@@ -297,6 +380,9 @@ class QdrantHybridStore:
         values = [float(sparse_map[i]) for i in indices]
 
         meta_payload = ch.metadata.model_dump(mode="json")
+        acl_groups_norm = [
+            v for g in ch.metadata.acl_groups if (v := normalize_filter_value(g)) is not None
+        ]
         payload: dict[str, Any] = {
             **meta_payload,
             "child_id": ch.child_id,
@@ -306,10 +392,17 @@ class QdrantHybridStore:
             "token_count": ch.token_count,
             "doc_date_ordinal": _date_to_ordinal(ch.metadata.doc_date),
             "company_norm": normalize_filter_value(ch.metadata.company),
-            "company_aliases": company_aliases_for(ch.metadata.company),
+            "company_aliases": company_aliases_for(
+                ch.metadata.company, registry=self.entity_registry
+            ),
             "doc_type_norm": normalize_filter_value(ch.metadata.doc_type),
             "fiscal_period_norm": normalize_fiscal_period_key(ch.metadata.fiscal_period),
+            "tenant_id": normalize_filter_value(ch.metadata.tenant_id),
+            "acl_groups": acl_groups_norm,
+            "sensitivity_norm": normalize_filter_value(ch.metadata.sensitivity),
         }
+        if ingest_generation is not None:
+            payload["ingest_generation"] = ingest_generation
         return models.PointStruct(
             id=child_id_to_uuid(ch.child_id),
             vector={
@@ -322,6 +415,61 @@ class QdrantHybridStore:
             payload=payload,
         )
 
+    def _validate_existing_collection(self, target: str) -> None:
+        """Validate dense dims, distance, sparse Modifier.IDF, quantization & payload indexes."""
+        info = self._run_with_retry("get_collection", lambda: self.client.get_collection(target))
+        dense_cfg = info.config.params.vectors
+        expected_distance = _distance_from_name(self.config.distance)
+        if isinstance(dense_cfg, dict) and DENSE_VECTOR_NAME in dense_cfg:
+            dense_params = dense_cfg[DENSE_VECTOR_NAME]
+            existing_dim = dense_params.size
+            if existing_dim != self.vector_dim:
+                raise ValueError(
+                    f"Existing Qdrant collection '{target}' has dense dim "
+                    f"{existing_dim}, but current embedder produces {self.vector_dim}. "
+                    "Re-run ingestion with --reset or use a different collection_name."
+                )
+            if dense_params.distance != expected_distance:
+                raise ValueError(
+                    f"Existing Qdrant collection '{target}' uses distance "
+                    f"'{dense_params.distance}', but config specifies '{expected_distance}'. "
+                    "Re-run ingestion with --reset or align vector_store.distance."
+                )
+
+        sparse_cfg = info.config.params.sparse_vectors
+        if not isinstance(sparse_cfg, dict) or SPARSE_VECTOR_NAME not in sparse_cfg:
+            raise ValueError(
+                f"Existing Qdrant collection '{target}' is missing sparse vector "
+                f"'{SPARSE_VECTOR_NAME}'. Re-run ingestion with --reset."
+            )
+        sparse_params = sparse_cfg[SPARSE_VECTOR_NAME]
+        if sparse_params.modifier != models.Modifier.IDF:
+            raise ValueError(
+                f"Existing Qdrant collection '{target}' sparse vector '{SPARSE_VECTOR_NAME}' "
+                f"has modifier={sparse_params.modifier!r} (expected Modifier.IDF). "
+                "Re-run ingestion with --reset."
+            )
+
+        existing_quant = _quantization_kind_from_config(info.config.quantization_config)
+        if existing_quant != self.config.quantization:
+            logger.warning(
+                "Qdrant collection '%s' quantization drift detected: existing=%s vs config=%s. "
+                "Re-run ingestion with --reset to apply new quantization settings.",
+                target,
+                existing_quant,
+                self.config.quantization,
+            )
+
+        if self.config.url:
+            existing_schema = set((info.payload_schema or {}).keys())
+            repaired = self._create_remote_payload_indexes(target, existing_fields=existing_schema)
+            if repaired:
+                logger.info(
+                    "Created missing remote payload indexes on '%s': %s",
+                    target,
+                    ", ".join(repaired),
+                )
+
     # ------------------------------------------------------------------ collection lifecycle
     def ensure_collection(
         self,
@@ -329,16 +477,21 @@ class QdrantHybridStore:
         collection_name_override: str | None = None,
     ) -> None:
         target = collection_name_override or self.collection_name
-        exists = self.client.collection_exists(target)
+        exists = bool(
+            self._run_with_retry("collection_exists", lambda: self.client.collection_exists(target))
+        )
         if exists and recreate:
             alias_target = self._resolve_alias_target(target)
             if alias_target is not None:
-                self.client.update_collection_aliases(
-                    change_aliases_operations=[
-                        models.DeleteAliasOperation(
-                            delete_alias=models.DeleteAlias(alias_name=target)
-                        )
-                    ]
+                self._run_with_retry(
+                    "delete_alias",
+                    lambda: self.client.update_collection_aliases(
+                        change_aliases_operations=[
+                            models.DeleteAliasOperation(
+                                delete_alias=models.DeleteAlias(alias_name=target)
+                            )
+                        ]
+                    ),
                 )
                 self._delete_collection_clean(alias_target)
             else:
@@ -346,17 +499,7 @@ class QdrantHybridStore:
             exists = False
 
         if exists:
-            # Verify vector dimension matches current embedding model; raise clearly if mismatched.
-            info = self.client.get_collection(target)
-            dense_cfg = info.config.params.vectors
-            if isinstance(dense_cfg, dict) and DENSE_VECTOR_NAME in dense_cfg:
-                existing_dim = dense_cfg[DENSE_VECTOR_NAME].size
-                if existing_dim != self.vector_dim:
-                    raise ValueError(
-                        f"Existing Qdrant collection '{target}' has dense dim "
-                        f"{existing_dim}, but current embedder produces {self.vector_dim}. "
-                        "Re-run ingestion with --reset or use a different collection_name."
-                    )
+            self._validate_existing_collection(target)
             return
 
         hnsw_config = models.HnswConfigDiff(
@@ -365,23 +508,26 @@ class QdrantHybridStore:
         )
         quantization_config = self._build_quantization_config()
 
-        self.client.create_collection(
-            collection_name=target,
-            vectors_config={
-                DENSE_VECTOR_NAME: models.VectorParams(
-                    size=self.vector_dim,
-                    distance=_distance_from_name(self.config.distance),
-                    hnsw_config=hnsw_config,
-                    on_disk=self.config.on_disk_vectors,
-                )
-            },
-            sparse_vectors_config={
-                SPARSE_VECTOR_NAME: models.SparseVectorParams(
-                    index=models.SparseIndexParams(on_disk=self.config.sparse_on_disk),
-                    modifier=models.Modifier.IDF,
-                ),
-            },
-            quantization_config=quantization_config,
+        self._run_with_retry(
+            "create_collection",
+            lambda: self.client.create_collection(
+                collection_name=target,
+                vectors_config={
+                    DENSE_VECTOR_NAME: models.VectorParams(
+                        size=self.vector_dim,
+                        distance=_distance_from_name(self.config.distance),
+                        hnsw_config=hnsw_config,
+                        on_disk=self.config.on_disk_vectors,
+                    )
+                },
+                sparse_vectors_config={
+                    SPARSE_VECTOR_NAME: models.SparseVectorParams(
+                        index=models.SparseIndexParams(on_disk=self.config.sparse_on_disk),
+                        modifier=models.Modifier.IDF,
+                    ),
+                },
+                quantization_config=quantization_config,
+            ),
         )
         self._create_remote_payload_indexes(target)
         logger.info(
@@ -402,10 +548,26 @@ class QdrantHybridStore:
         self.ensure_collection(recreate=True, collection_name_override=staging_name)
         return staging_name
 
-    def promote_staged_collection(self, staging_name: str) -> None:
-        """Atomically point alias ``self.collection_name`` to ``staging_name`` and drop old backing."""
+    def promote_staged_collection(
+        self,
+        staging_name: str,
+        *,
+        drop_old: bool = True,
+    ) -> str | None:
+        """Atomically point alias ``self.collection_name`` to ``staging_name``.
+
+        Returns the previous backing collection name (if an alias previously existed).
+        When ``drop_old=False``, callers preserve the previous backing collection so
+        ``rollback_alias(...)`` can restore it if downstream commits fail, then call
+        ``drop_collection(old_backing)`` once all stores succeed.
+        """
         old_backing = self._resolve_alias_target(self.collection_name)
-        physical_names = {c.name for c in self.client.get_collections().collections}
+        physical_names = {
+            c.name
+            for c in self._run_with_retry(
+                "get_collections", self.client.get_collections
+            ).collections
+        }
 
         if old_backing is not None:
             ops: list[models.AliasOperations] = [
@@ -419,33 +581,139 @@ class QdrantHybridStore:
                     )
                 ),
             ]
-            self.client.update_collection_aliases(change_aliases_operations=ops)
-            if old_backing != staging_name and old_backing in physical_names:
+            self._run_with_retry(
+                "promote_alias",
+                lambda: self.client.update_collection_aliases(change_aliases_operations=ops),
+            )
+            if drop_old and old_backing != staging_name and old_backing in physical_names:
                 self._delete_collection_clean(old_backing)
         else:
             # Transition cleanly if an unaliased physical collection already occupies the base name.
             if self.collection_name in physical_names:
                 self._delete_collection_clean(self.collection_name)
-            self.client.update_collection_aliases(
-                change_aliases_operations=[
-                    models.CreateAliasOperation(
-                        create_alias=models.CreateAlias(
-                            collection_name=staging_name,
-                            alias_name=self.collection_name,
+            self._run_with_retry(
+                "create_alias",
+                lambda: self.client.update_collection_aliases(
+                    change_aliases_operations=[
+                        models.CreateAliasOperation(
+                            create_alias=models.CreateAlias(
+                                collection_name=staging_name,
+                                alias_name=self.collection_name,
+                            )
                         )
-                    )
-                ]
+                    ]
+                ),
             )
         logger.info(
             "Promoted staged Qdrant collection '%s' under alias '%s'",
             staging_name,
             self.collection_name,
         )
+        return old_backing
+
+    def rollback_alias(self, previous_target: str | None, failed_staging: str) -> None:
+        """Restore alias ``self.collection_name`` to ``previous_target`` and drop ``failed_staging``."""
+        if (
+            previous_target
+            and previous_target != failed_staging
+            and self._run_with_retry(
+                "collection_exists", lambda: self.client.collection_exists(previous_target)
+            )
+        ):
+            ops: list[models.AliasOperations] = [
+                models.DeleteAliasOperation(
+                    delete_alias=models.DeleteAlias(alias_name=self.collection_name)
+                ),
+                models.CreateAliasOperation(
+                    create_alias=models.CreateAlias(
+                        collection_name=previous_target,
+                        alias_name=self.collection_name,
+                    )
+                ),
+            ]
+            self._run_with_retry(
+                "rollback_alias",
+                lambda: self.client.update_collection_aliases(change_aliases_operations=ops),
+            )
+            logger.warning(
+                "Rolled back Qdrant alias '%s' to previous collection '%s'",
+                self.collection_name,
+                previous_target,
+            )
+        self.abort_staged_collection(failed_staging)
+
+    def drop_collection(self, collection_name: str) -> None:
+        """Delete a physical collection cleanly if it still exists."""
+        if self._run_with_retry(
+            "collection_exists", lambda: self.client.collection_exists(collection_name)
+        ):
+            self._delete_collection_clean(collection_name)
 
     def abort_staged_collection(self, staging_name: str) -> None:
         """Drop an abandoned staging collection without affecting the live collection/alias."""
-        if self.client.collection_exists(staging_name):
+        if self._run_with_retry(
+            "collection_exists", lambda: self.client.collection_exists(staging_name)
+        ):
             self._delete_collection_clean(staging_name)
+
+    def begin_bulk_load(self, collection_name_override: str | None = None) -> None:
+        """Defer remote HNSW indexing during full/staged bulk uploads for faster throughput."""
+        if not self.config.url or not self.config.bulk_defer_indexing:
+            return
+        target = collection_name_override or self.collection_name
+        self._run_with_retry(
+            "begin_bulk_load",
+            lambda: self.client.update_collection(
+                collection_name=target,
+                optimizers_config=models.OptimizersConfigDiff(indexing_threshold=0),
+            ),
+        )
+        logger.info("Deferred remote HNSW indexing during bulk load on '%s'", target)
+
+    def end_bulk_load(self, collection_name_override: str | None = None) -> None:
+        """Re-enable remote HNSW indexing after bulk upload completes."""
+        if not self.config.url or not self.config.bulk_defer_indexing:
+            return
+        target = collection_name_override or self.collection_name
+        self._run_with_retry(
+            "end_bulk_load",
+            lambda: self.client.update_collection(
+                collection_name=target,
+                optimizers_config=models.OptimizersConfigDiff(
+                    indexing_threshold=_DEFAULT_INDEXING_THRESHOLD
+                ),
+            ),
+        )
+        logger.info("Re-enabled remote HNSW indexing on '%s'", target)
+
+    def list_orphaned_staging_collections(self) -> list[str]:
+        """Return physical staging collections not referenced by the live alias."""
+        active_target = self._resolve_alias_target(self.collection_name)
+        physical = [
+            c.name
+            for c in self._run_with_retry(
+                "get_collections", self.client.get_collections
+            ).collections
+        ]
+        return sorted(
+            name for name in physical if self._staging_re.match(name) and name != active_target
+        )
+
+    def cleanup_orphaned_staging_collections(
+        self,
+        keep: set[str] | None = None,
+    ) -> list[str]:
+        """Delete orphaned staging collections left behind by crashed/killed rebuilds."""
+        protected = keep or set()
+        removed: list[str] = []
+        for name in self.list_orphaned_staging_collections():
+            if name in protected:
+                continue
+            self._delete_collection_clean(name)
+            removed.append(name)
+        if removed:
+            logger.info("Cleaned up orphaned staging collections: %s", ", ".join(removed))
+        return removed
 
     # ------------------------------------------------------------------ mutations
     def delete_by_doc_ids(
@@ -455,50 +723,123 @@ class QdrantHybridStore:
         collection_name_override: str | None = None,
     ) -> None:
         target = collection_name_override or self.collection_name
-        if not doc_ids or not self.client.collection_exists(target):
+        if not doc_ids or not self._run_with_retry(
+            "collection_exists", lambda: self.client.collection_exists(target)
+        ):
             return
         unique_ids = list(dict.fromkeys(doc_ids))
         for i in range(0, len(unique_ids), batch_size):
             batch = unique_ids[i : i + batch_size]
-            self.client.delete(
-                collection_name=target,
-                points_selector=models.FilterSelector(
-                    filter=models.Filter(
-                        must=[
-                            models.FieldCondition(
-                                key="doc_id",
-                                match=models.MatchAny(any=batch),
-                            )
-                        ]
-                    )
+            selector = models.FilterSelector(
+                filter=models.Filter(
+                    must=[
+                        models.FieldCondition(
+                            key="doc_id",
+                            match=models.MatchAny(any=batch),
+                        )
+                    ]
+                )
+            )
+            self._run_with_retry(
+                "delete_by_doc_ids",
+                partial(
+                    self.client.delete,
+                    collection_name=target,
+                    points_selector=selector,
+                ),
+            )
+
+    def _delete_stale_generations(
+        self,
+        doc_ids: list[str],
+        keep_generation: str,
+        *,
+        batch_size: int = 200,
+        collection_name_override: str | None = None,
+    ) -> None:
+        """Prune points for ``doc_ids`` whose ``ingest_generation`` != ``keep_generation``."""
+        target = collection_name_override or self.collection_name
+        if not doc_ids or not self._run_with_retry(
+            "collection_exists", lambda: self.client.collection_exists(target)
+        ):
+            return
+        unique_ids = list(dict.fromkeys(doc_ids))
+        for i in range(0, len(unique_ids), batch_size):
+            batch = unique_ids[i : i + batch_size]
+            selector = models.FilterSelector(
+                filter=models.Filter(
+                    must=[
+                        models.FieldCondition(
+                            key="doc_id",
+                            match=models.MatchAny(any=batch),
+                        )
+                    ],
+                    must_not=[
+                        models.FieldCondition(
+                            key="ingest_generation",
+                            match=models.MatchValue(value=keep_generation),
+                        )
+                    ],
+                )
+            )
+            self._run_with_retry(
+                "delete_stale_generations",
+                partial(
+                    self.client.delete,
+                    collection_name=target,
+                    points_selector=selector,
                 ),
             )
 
     def upsert_chunks(
         self,
         chunks: list[ChildChunk],
-        batch_size: int = 128,
+        batch_size: int | None = None,
         collection_name_override: str | None = None,
+        *,
+        wait: bool = True,
+        skip_delete_existing: bool = False,
     ) -> int:
-        """Idempotently stream-upsert ``ChildChunk`` points (dense + sparse BM25 + payload)."""
+        """Upsert ``ChildChunk`` points first, then prune obsolete chunks for updated docs.
+
+        Using an ``ingest_generation`` marker prevents delete-before-insert outages if a
+        batch fails mid-upsert during incremental runs.
+        """
         if not chunks:
             return 0
         target = collection_name_override or self.collection_name
+        eff_batch_size = max(
+            1, batch_size if batch_size is not None else self.config.upsert_batch_size
+        )
         self.ensure_collection(recreate=False, collection_name_override=target)
-        # Clean previous chunks belonging to the same doc_ids so deleted sections don't linger.
-        doc_ids = sorted({c.doc_id for c in chunks})
-        self.delete_by_doc_ids(doc_ids, collection_name_override=target)
+        generation = uuid.uuid4().hex
 
         total_upserted = 0
-        for i in range(0, len(chunks), batch_size):
-            batch = chunks[i : i + batch_size]
-            points = [self._chunk_to_point(ch) for ch in batch]
-            self.client.upsert(
-                collection_name=target,
-                points=points,
-                wait=True,
+        total_chunks = len(chunks)
+        for i in range(0, total_chunks, eff_batch_size):
+            batch = chunks[i : i + eff_batch_size]
+            points = [self._chunk_to_point(ch, ingest_generation=generation) for ch in batch]
+            is_last_batch = (i + eff_batch_size) >= total_chunks
+            batch_wait = wait if (not self.config.url or is_last_batch) else False
+            self._run_with_retry(
+                "upsert",
+                partial(
+                    self.client.upsert,
+                    collection_name=target,
+                    points=points,
+                    wait=batch_wait,
+                ),
             )
             total_upserted += len(points)
+
+        if not skip_delete_existing:
+            # Prune previous chunks for these doc_ids only AFTER every new batch succeeded.
+            doc_ids = sorted({c.doc_id for c in chunks})
+            self._delete_stale_generations(
+                doc_ids,
+                keep_generation=generation,
+                collection_name_override=target,
+            )
         return total_upserted
 
     # ------------------------------------------------------------------ search
@@ -524,14 +865,17 @@ class QdrantHybridStore:
         filters: RetrievalFilter | None = None,
     ) -> list[dict[str, Any]]:
         q_filter = build_qdrant_filter(filters)
-        resp = self.client.query_points(
-            collection_name=self.collection_name,
-            query=query_vector,
-            using=DENSE_VECTOR_NAME,
-            query_filter=q_filter,
-            search_params=self._dense_search_params(),
-            limit=top_k,
-            with_payload=True,
+        resp = self._run_with_retry(
+            "search_dense",
+            lambda: self.client.query_points(
+                collection_name=self.collection_name,
+                query=query_vector,
+                using=DENSE_VECTOR_NAME,
+                query_filter=q_filter,
+                search_params=self._dense_search_params(),
+                limit=top_k,
+                with_payload=True,
+            ),
         )
         return [self._point_to_hit(pt) for pt in resp.points]
 
@@ -547,13 +891,16 @@ class QdrantHybridStore:
         q_filter = build_qdrant_filter(filters)
         indices = list(sparse_map.keys())
         values = [float(sparse_map[i]) for i in indices]
-        resp = self.client.query_points(
-            collection_name=self.collection_name,
-            query=models.SparseVector(indices=indices, values=values),
-            using=SPARSE_VECTOR_NAME,
-            query_filter=q_filter,
-            limit=top_k,
-            with_payload=True,
+        resp = self._run_with_retry(
+            "search_sparse",
+            lambda: self.client.query_points(
+                collection_name=self.collection_name,
+                query=models.SparseVector(indices=indices, values=values),
+                using=SPARSE_VECTOR_NAME,
+                query_filter=q_filter,
+                limit=top_k,
+                with_payload=True,
+            ),
         )
         return [self._point_to_hit(pt) for pt in resp.points]
 
@@ -589,12 +936,15 @@ class QdrantHybridStore:
                 limit=prefetch_limit,
             ),
         ]
-        resp = self.client.query_points(
-            collection_name=self.collection_name,
-            prefetch=prefetches,
-            query=self._build_fusion_query(),
-            limit=top_k,
-            with_payload=True,
+        resp = self._run_with_retry(
+            "search_hybrid",
+            lambda: self.client.query_points(
+                collection_name=self.collection_name,
+                prefetch=prefetches,
+                query=self._build_fusion_query(),
+                limit=top_k,
+                with_payload=True,
+            ),
         )
         return [self._point_to_hit(pt) for pt in resp.points]
 
@@ -620,29 +970,35 @@ class QdrantHybridStore:
                 return []
             indices = list(sparse_map.keys())
             values = [float(sparse_map[i]) for i in indices]
-            resp = self.client.query_points_groups(
-                collection_name=self.collection_name,
-                group_by="doc_id",
-                query=models.SparseVector(indices=indices, values=values),
-                using=SPARSE_VECTOR_NAME,
-                query_filter=q_filter,
-                group_size=group_size,
-                limit=limit,
-                with_payload=True,
+            resp = self._run_with_retry(
+                "search_grouped_sparse",
+                lambda: self.client.query_points_groups(
+                    collection_name=self.collection_name,
+                    group_by="doc_id",
+                    query=models.SparseVector(indices=indices, values=values),
+                    using=SPARSE_VECTOR_NAME,
+                    query_filter=q_filter,
+                    group_size=group_size,
+                    limit=limit,
+                    with_payload=True,
+                ),
             )
         elif effective_mode == "dense":
             if query_vector is None:
                 raise ValueError("query_vector is required for dense grouped search")
-            resp = self.client.query_points_groups(
-                collection_name=self.collection_name,
-                group_by="doc_id",
-                query=query_vector,
-                using=DENSE_VECTOR_NAME,
-                query_filter=q_filter,
-                search_params=self._dense_search_params(),
-                group_size=group_size,
-                limit=limit,
-                with_payload=True,
+            resp = self._run_with_retry(
+                "search_grouped_dense",
+                lambda: self.client.query_points_groups(
+                    collection_name=self.collection_name,
+                    group_by="doc_id",
+                    query=query_vector,
+                    using=DENSE_VECTOR_NAME,
+                    query_filter=q_filter,
+                    search_params=self._dense_search_params(),
+                    group_size=group_size,
+                    limit=limit,
+                    with_payload=True,
+                ),
             )
         else:
             if query_vector is None:
@@ -675,14 +1031,17 @@ class QdrantHybridStore:
                     limit=prefetch_limit,
                 ),
             ]
-            resp = self.client.query_points_groups(
-                collection_name=self.collection_name,
-                group_by="doc_id",
-                prefetch=prefetches,
-                query=self._build_fusion_query(),
-                group_size=group_size,
-                limit=limit,
-                with_payload=True,
+            resp = self._run_with_retry(
+                "search_grouped_hybrid",
+                lambda: self.client.query_points_groups(
+                    collection_name=self.collection_name,
+                    group_by="doc_id",
+                    prefetch=prefetches,
+                    query=self._build_fusion_query(),
+                    group_size=group_size,
+                    limit=limit,
+                    with_payload=True,
+                ),
             )
 
         hits: list[dict[str, Any]] = []
@@ -692,12 +1051,20 @@ class QdrantHybridStore:
         return hits
 
     def collection_exists(self) -> bool:
-        return bool(self.client.collection_exists(self.collection_name))
+        return bool(
+            self._run_with_retry(
+                "collection_exists", lambda: self.client.collection_exists(self.collection_name)
+            )
+        )
 
     def count(self) -> int:
         if not self.collection_exists():
             return 0
-        return int(self.client.count(self.collection_name, exact=True).count)
+        return int(
+            self._run_with_retry(
+                "count", lambda: self.client.count(self.collection_name, exact=True)
+            ).count
+        )
 
     def close(self) -> None:
         self.client.close()

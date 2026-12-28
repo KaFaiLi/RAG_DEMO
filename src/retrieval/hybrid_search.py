@@ -66,6 +66,8 @@ class HybridSearcher:
         dense_weight: float = 1.0,
         sparse_weight: float = 1.0,
         use_native_hybrid: bool = True,
+        use_grouped_search: bool = False,
+        grouped_search_group_size: int = 2,
     ) -> None:
         self.vector_store = vector_store
         self.embedder = embedder
@@ -74,6 +76,8 @@ class HybridSearcher:
         self.dense_weight = dense_weight
         self.sparse_weight = sparse_weight
         self.use_native_hybrid = use_native_hybrid
+        self.use_grouped_search = use_grouped_search
+        self.grouped_search_group_size = max(1, grouped_search_group_size)
 
     @staticmethod
     def _normalize_mode(mode: str) -> str:
@@ -130,7 +134,32 @@ class HybridSearcher:
         trace = SearchTrace(raw_query=query)
         effective_mode = self._normalize_mode(mode)
 
-        if effective_mode == "dense":
+        if self.use_grouped_search and not record_stage_traces:
+            t_g = time.perf_counter()
+            q_vec_grouped: list[float] | None = None
+            if effective_mode in {"dense", "hybrid"}:
+                q_vec_grouped = (
+                    precomputed_dense_vector
+                    if precomputed_dense_vector is not None
+                    else self.embedder.embed_query(dense_query_text or query)
+                )
+            group_limit = max(1, self.coarse_top_k // self.grouped_search_group_size)
+            grouped_hits = self.vector_store.search_grouped(
+                query_vector=q_vec_grouped,
+                query_text=query,
+                mode=effective_mode,
+                group_size=self.grouped_search_group_size,
+                limit=group_limit,
+                filters=filters,
+            )
+            trace.timings_ms["grouped_ms"] = round((time.perf_counter() - t_g) * 1000, 2)
+            if effective_mode == "dense":
+                candidates = self._merge_single_results("dense", grouped_hits, [])
+            elif effective_mode == "sparse":
+                candidates = self._merge_single_results("sparse", [], grouped_hits)
+            else:
+                candidates = self._tag_native_hybrid(grouped_hits)
+        elif effective_mode == "dense":
             t_d = time.perf_counter()
             q_vec = (
                 precomputed_dense_vector
@@ -239,7 +268,33 @@ class HybridSearcher:
             )
             return hits, round((time.perf_counter() - t_s) * 1000, 2)
 
-        if effective_mode == "dense":
+        if self.use_grouped_search and not record_stage_traces:
+            t_g = time.perf_counter()
+            q_vec_grouped: list[float] | None = None
+            if effective_mode in {"dense", "hybrid"}:
+                q_vec_grouped = (
+                    precomputed_dense_vector
+                    if precomputed_dense_vector is not None
+                    else await self.embedder.aembed_query(dense_query_text or query)
+                )
+            group_limit = max(1, self.coarse_top_k // self.grouped_search_group_size)
+            grouped_hits = await asyncio.to_thread(
+                self.vector_store.search_grouped,
+                q_vec_grouped,
+                query,
+                effective_mode,
+                self.grouped_search_group_size,
+                group_limit,
+                filters,
+            )
+            trace.timings_ms["grouped_ms"] = round((time.perf_counter() - t_g) * 1000, 2)
+            if effective_mode == "dense":
+                candidates = self._merge_single_results("dense", grouped_hits, [])
+            elif effective_mode == "sparse":
+                candidates = self._merge_single_results("sparse", [], grouped_hits)
+            else:
+                candidates = self._tag_native_hybrid(grouped_hits)
+        elif effective_mode == "dense":
             dense_hits, dense_ms = await _run_dense()
             trace.timings_ms["dense_ms"] = dense_ms
             trace.dense_top10 = [str(h["doc_id"]) for h in dense_hits[:10]]

@@ -13,7 +13,7 @@ from pydantic import BaseModel, Field
 
 from src.config import RerankerConfig
 from src.indexing.bm25 import tokenize_for_bm25
-from src.indexing.parent_store import ParentStore
+from src.indexing.protocol import ParentStoreProtocol
 from src.schemas import RetrievalResult
 
 logger = logging.getLogger(__name__)
@@ -36,7 +36,7 @@ class RerankerPipeline:
     def __init__(
         self,
         config: RerankerConfig,
-        parent_store: ParentStore,
+        parent_store: ParentStoreProtocol,
         llm: BaseChatModel | None = None,
         is_mock_llm: bool = False,
     ) -> None:

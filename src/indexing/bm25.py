@@ -1,11 +1,12 @@
-"""Stateless feature-hashed BM25 sparse encoder with financial & bilingual CJK tokenization.
+"""Stateless feature-hashed BM25F sparse encoder with financial & bilingual CJK tokenization.
 
 Designed for Qdrant sparse vectors configured with ``Modifier.IDF``:
 - Deterministic ``uint32`` term hashing (BLAKE2b-32) guarantees token IDs never drift across
   incremental ``reset=False`` ingestion runs.
-- Document vectors emit pure BM25 TF + document-length normalization (plus optional BM25F
-  title/section boost) without client-side IDF multiplication; query vectors emit pure TF
-  weights so Qdrant ``Modifier.IDF`` applies exact global corpus IDF exactly once at query time.
+- Document vectors emit saturated BM25F TF + document-length normalization (combining body
+  and title/section pseudo-TF *before* saturation so title weights stay bounded ``< k1 + 1``
+  and never inflate body ``dl``) without client-side IDF multiplication; query vectors emit
+  pure TF weights so Qdrant ``Modifier.IDF`` applies exact global corpus IDF once at query time.
 """
 
 from __future__ import annotations
@@ -16,7 +17,9 @@ import math
 import re
 from collections import Counter
 from pathlib import Path
+from typing import Any
 
+# Expanded Traditional -> Simplified CJK financial, accounting, banking & regulatory mapping.
 _TRAD_TO_SIMP_MAP: dict[str, str] = {
     "銀": "银",
     "資": "资",
@@ -139,8 +142,139 @@ _TRAD_TO_SIMP_MAP: dict[str, str] = {
     "強": "强",
     "勁": "劲",
     "聯": "联",
+    "虧": "亏",
+    "償": "偿",
+    "還": "还",
+    "擴": "扩",
+    "單": "单",
+    "雙": "双",
+    "僅": "仅",
+    "優": "优",
+    "擇": "择",
+    "歷": "历",
+    "預": "预",
+    "績": "绩",
+    "餘": "余",
+    "撥": "拨",
+    "結": "结",
+    "併": "并",
+    "購": "购",
+    "組": "组",
+    "盤": "盘",
+    "導": "导",
+    "聲": "声",
+    "綜": "综",
+    "變": "变",
+    "負": "负",
+    "獨": "独",
+    "決": "决",
+    "紅": "红",
+    "選": "选",
+    "槓": "杠",
+    "桿": "杆",
+    "適": "适",
+    "蓋": "盖",
+    "舊": "旧",
+    "攤": "摊",
+    "譽": "誉",
+    "貨": "货",
+    "遞": "递",
+    "歸": "归",
+    "屬": "属",
+    "釋": "释",
+    "別": "别",
+    "係": "系",
+    "諾": "诺",
+    "後": "后",
+    "註": "注",
+    "見": "见",
+    "師": "师",
+    "內": "内",
+    "員": "员",
+    "錢": "钱",
+    "擊": "击",
+    "脹": "胀",
+    "緊": "紧",
+    "縮": "缩",
+    "寬": "宽",
+    "鬆": "松",
+    "兌": "兑",
+    "沖": "冲",
+    "倉": "仓",
+    "斬": "斩",
+    "記": "记",
+    "薦": "荐",
+    "憑": "凭",
+    "遠": "远",
+    "復": "复",
+    "週": "周",
+    "廠": "厂",
+    "廣": "广",
+    "護": "护",
+    "華": "华",
+    "灣": "湾",
+    "滬": "沪",
+    "臺": "台",
+    "歐": "欧",
+    "亞": "亚",
+    "銖": "铢",
+    "鎊": "镑",
+    "圓": "圆",
+    "參": "参",
+    "補": "补",
+    "貼": "贴",
+    "獎": "奖",
+    "勵": "励",
+    "訴": "诉",
+    "訟": "讼",
+    "調": "调",
+    "懲": "惩",
+    "毀": "毁",
+    "隱": "隐",
+    "鎖": "锁",
+    "鏈": "链",
+    "塊": "块",
+    "礦": "矿",
+    "節": "节",
+    "創": "创",
+    "納": "纳",
+    "紐": "纽",
+    "倫": "伦",
+    "蘇": "苏",
+    "蘭": "兰",
+    "檢": "检",
+    "驗": "验",
+    "確": "确",
+    "終": "终",
+    "暫": "暂",
+    "緩": "缓",
+    "遲": "迟",
+    "滯": "滞",
+    "繳": "缴",
+    "費": "费",
+    "傭": "佣",
+    "訂": "订",
+    "細": "细",
+    "辦": "办",
+    "戰": "战",
+    "劃": "划",
+    "樣": "样",
+    "佈": "布",
+    "異": "异",
+    "趨": "趋",
+    "勢": "势",
+    "環": "环",
+    "極": "极",
+    "檻": "槛",
+    "閥": "阀",
+    "頭": "头",
+    "場": "场",
+    "氣": "气",
+    "綠": "绿",
 }
-_TRAD_TO_SIMP = str.maketrans(_TRAD_TO_SIMP_MAP)
+_TRAD_TO_SIMP = str.maketrans({k: v for k, v in _TRAD_TO_SIMP_MAP.items() if k != v})
+
+_CITATION_HEADER_LINE_RE = re.compile(r"^\[[^\]\n]{1,260}\]\n")
 
 _COMPOUND_NUM_RE = re.compile(
     r"\b(tier|pillar|basel|stage|scope|note|level|chapter|section|part|schedule|form|rule|article|item|phase)"
@@ -242,6 +376,12 @@ def _emit_word_and_stem(word: str, out: list[str]) -> None:
     stem = _light_stem(cleaned)
     if stem and stem != cleaned and len(stem) >= 3 and stem not in _STOPWORDS:
         out.append(stem)
+
+
+def strip_citation_prefix(text: str) -> str:
+    """Strip the chunker's leading ``[Title | Company | ...]\\n`` line when title boost is active."""
+    stripped = _CITATION_HEADER_LINE_RE.sub("", text, count=1)
+    return stripped if stripped.strip() else text
 
 
 def tokenize_for_bm25(text: str) -> list[str]:
@@ -356,10 +496,11 @@ def hash_term(term: str) -> int:
 
 
 class BM25SparseEncoder:
-    """Stateless feature-hashed BM25 encoder paired with Qdrant ``Modifier.IDF``.
+    """Stateless feature-hashed BM25F encoder paired with Qdrant ``Modifier.IDF``.
 
-    Tracks only incremental corpus length statistics (``doc_token_stats``, ``num_docs``,
-    ``avg_doc_len``) while delegating exact global IDF multiplication to Qdrant at query time.
+    Tracks incremental corpus length statistics (``doc_token_stats``, ``num_docs``,
+    ``avg_doc_len``, ``baseline_avg_doc_len``) while delegating exact global IDF
+    multiplication to Qdrant at query time.
     """
 
     DEFAULT_AVG_DOC_LEN: float = 128.0
@@ -370,6 +511,12 @@ class BM25SparseEncoder:
         self.doc_token_stats: dict[str, tuple[int, int]] = {}
         self.num_docs: int = 0
         self.avg_doc_len: float = self.DEFAULT_AVG_DOC_LEN
+        self.baseline_avg_doc_len: float | None = None
+
+    def sync_hyperparams(self, k1: float, b: float) -> None:
+        """Apply updated ``k1`` / ``b`` hyperparameters from config."""
+        self.k1 = float(k1)
+        self.b = float(b)
 
     def clone(self) -> BM25SparseEncoder:
         """Return an isolated copy so staged/incremental rebuilds never mutate live state on error."""
@@ -377,6 +524,7 @@ class BM25SparseEncoder:
         copy.doc_token_stats = dict(self.doc_token_stats)
         copy.num_docs = self.num_docs
         copy.avg_doc_len = self.avg_doc_len
+        copy.baseline_avg_doc_len = self.baseline_avg_doc_len
         return copy
 
     def _recompute_aggregates(self) -> None:
@@ -386,6 +534,18 @@ class BM25SparseEncoder:
         self.avg_doc_len = (
             (total_tokens / total_chunks) if total_chunks > 0 else self.DEFAULT_AVG_DOC_LEN
         )
+        if self.baseline_avg_doc_len is None and total_chunks > 0:
+            self.baseline_avg_doc_len = self.avg_doc_len
+
+    def record_baseline(self) -> None:
+        """Anchor ``baseline_avg_doc_len`` after a full reset/rebuild for drift tracking."""
+        self.baseline_avg_doc_len = self.avg_doc_len if self.num_docs > 0 else None
+
+    def avg_doc_len_drift_ratio(self) -> float:
+        """Relative drift of ``avg_doc_len`` since the last full baseline build."""
+        if self.baseline_avg_doc_len is None or self.baseline_avg_doc_len <= 1e-6:
+            return 0.0
+        return abs(self.avg_doc_len - self.baseline_avg_doc_len) / self.baseline_avg_doc_len
 
     def fit(self, corpus_texts: list[str]) -> BM25SparseEncoder:
         """Compute aggregate chunk length statistics directly from a flat list of chunk texts."""
@@ -395,6 +555,7 @@ class BM25SparseEncoder:
         self.avg_doc_len = (
             (total_len / self.num_docs) if self.num_docs > 0 else self.DEFAULT_AVG_DOC_LEN
         )
+        self.record_baseline()
         return self
 
     def update_doc_stats(self, doc_id: str, chunk_texts: list[str]) -> None:
@@ -403,7 +564,9 @@ class BM25SparseEncoder:
         if chunk_count == 0:
             self.doc_token_stats.pop(doc_id, None)
         else:
-            total_tokens = sum(len(tokenize_for_bm25(t)) for t in chunk_texts)
+            total_tokens = sum(
+                len(tokenize_for_bm25(strip_citation_prefix(t))) for t in chunk_texts
+            )
             self.doc_token_stats[doc_id] = (chunk_count, total_tokens)
         self._recompute_aggregates()
 
@@ -419,32 +582,40 @@ class BM25SparseEncoder:
         title_boost_text: str | None = None,
         title_boost: float = 1.5,
     ) -> dict[int, float]:
-        """Compute pure BM25 TF + length-normalized document weights (no client-side IDF).
+        """Compute saturated BM25F TF + length-normalized document weights (no client-side IDF).
 
-        When ``title_boost_text`` is provided and ``title_boost > 0``, each unique term in
-        ``title_boost_text`` receives an additive BM25F boost without inflating body ``dl``.
+        When ``title_boost_text`` is provided and ``title_boost > 0``, redundant leading
+        ``[Title | ...]`` citation prefixes are stripped from body text so title terms are
+        weighted cleanly via saturated BM25F pseudo-TF (strictly bounded ``< k1 + 1``)
+        without distorting body ``dl``.
         """
-        tokens = tokenize_for_bm25(text)
-        vec: dict[int, float] = {}
+        body_text = (
+            strip_citation_prefix(text) if (title_boost_text and title_boost > 0.0) else text
+        )
+        tokens = tokenize_for_bm25(body_text)
+        pseudo_tf: dict[int, float] = {}
 
         if tokens:
             dl = len(tokens)
             tf_counts = Counter(tokens)
-            norm_denom_const = self.k1 * (
-                1.0 - self.b + self.b * (dl / max(1e-6, self.avg_doc_len))
-            )
+            b_norm = max(1e-6, 1.0 - self.b + self.b * (dl / max(1e-6, self.avg_doc_len)))
             for term, tf in tf_counts.items():
                 idx = hash_term(term)
-                weight = (tf * (self.k1 + 1.0)) / (tf + norm_denom_const)
-                if weight > 0.0:
-                    vec[idx] = vec.get(idx, 0.0) + weight
+                pseudo_tf[idx] = pseudo_tf.get(idx, 0.0) + (tf / b_norm)
 
         if title_boost_text and title_boost > 0.0:
-            for term in set(tokenize_for_bm25(title_boost_text)):
-                idx = hash_term(term)
-                vec[idx] = vec.get(idx, 0.0) + title_boost
+            title_hashes = {hash_term(term) for term in tokenize_for_bm25(title_boost_text)}
+            for idx in title_hashes:
+                pseudo_tf[idx] = pseudo_tf.get(idx, 0.0) + title_boost
 
-        return {idx: round(w, 5) for idx, w in vec.items() if w > 0.0}
+        vec: dict[int, float] = {}
+        for idx, p_tf in pseudo_tf.items():
+            if p_tf <= 0.0:
+                continue
+            weight = (p_tf * (self.k1 + 1.0)) / (self.k1 + p_tf)
+            if weight > 0.0:
+                vec[idx] = round(weight, 5)
+        return vec
 
     def encode_query(self, query: str) -> dict[int, float]:
         """Compute pure query term weights ``1 + ln(tf)`` (IDF applied by Qdrant Modifier.IDF)."""
@@ -460,39 +631,40 @@ class BM25SparseEncoder:
                 vec[idx] = vec.get(idx, 0.0) + weight
         return {idx: round(w, 5) for idx, w in vec.items() if w > 0.0}
 
-    def save(self, path: str | Path) -> None:
-        """Atomically persist BM25 hyperparameters and incremental length statistics."""
-        out = Path(path)
-        out.parent.mkdir(parents=True, exist_ok=True)
-        payload = {
+    def to_dict(self) -> dict[str, Any]:
+        """Serialize v2 BM25 hyperparameters, baseline & incremental length statistics."""
+        return {
             "version": 2,
             "k1": self.k1,
             "b": self.b,
             "num_docs": self.num_docs,
             "avg_doc_len": self.avg_doc_len,
+            "baseline_avg_doc_len": self.baseline_avg_doc_len,
             "doc_token_stats": {
                 doc_id: [count, total_tokens]
                 for doc_id, (count, total_tokens) in sorted(self.doc_token_stats.items())
             },
         }
-        tmp = out.with_suffix(".tmp")
-        tmp.write_text(json.dumps(payload, indent=2), encoding="utf-8")
-        tmp.replace(out)
 
     @classmethod
-    def load(cls, path: str | Path) -> BM25SparseEncoder:
-        """Load persisted v2 BM25 length statistics from JSON (fails loudly on legacy v1)."""
-        raw = json.loads(Path(path).read_text(encoding="utf-8"))
+    def from_dict(cls, raw: dict[str, Any], source: str = "<dict>") -> BM25SparseEncoder:
+        """Deserialize v2 BM25 length statistics from a dict (fails loudly on legacy v1)."""
         version = int(raw.get("version", 1))
         if version < 2:
             raise RuntimeError(
-                f"Legacy BM25 stats schema (version={version}) detected at '{path}'. "
+                f"Legacy BM25 stats schema (version={version}) detected at '{source}'. "
                 "Delete this file or re-run ingestion with --reset to rebuild using "
                 "stateless v2 BM25 stats."
             )
         enc = cls(k1=float(raw["k1"]), b=float(raw["b"]))
         enc.num_docs = int(raw.get("num_docs", 0))
         enc.avg_doc_len = float(raw.get("avg_doc_len", cls.DEFAULT_AVG_DOC_LEN))
+        raw_baseline = raw.get("baseline_avg_doc_len")
+        enc.baseline_avg_doc_len = (
+            float(raw_baseline)
+            if raw_baseline is not None
+            else (enc.avg_doc_len if enc.num_docs > 0 else None)
+        )
         raw_stats = raw.get("doc_token_stats", {})
         if isinstance(raw_stats, dict):
             enc.doc_token_stats = {
@@ -501,3 +673,17 @@ class BM25SparseEncoder:
                 if isinstance(pair, (list, tuple)) and len(pair) == 2
             }
         return enc
+
+    def save(self, path: str | Path) -> None:
+        """Atomically persist BM25 hyperparameters and incremental length statistics."""
+        out = Path(path)
+        out.parent.mkdir(parents=True, exist_ok=True)
+        tmp = out.with_suffix(".tmp")
+        tmp.write_text(json.dumps(self.to_dict(), indent=2), encoding="utf-8")
+        tmp.replace(out)
+
+    @classmethod
+    def load(cls, path: str | Path) -> BM25SparseEncoder:
+        """Load persisted v2 BM25 length statistics from JSON (fails loudly on legacy v1)."""
+        raw = json.loads(Path(path).read_text(encoding="utf-8"))
+        return cls.from_dict(raw, source=str(path))

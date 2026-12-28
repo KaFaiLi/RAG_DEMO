@@ -54,6 +54,11 @@ def main() -> int:
         action="store_true",
         help="Bypass delta hash skipping and re-chunk/re-index all parsed documents",
     )
+    parser.add_argument(
+        "--allow-mass-prune",
+        action="store_true",
+        help="Allow incremental runs to prune > max_stale_prune_ratio or all docs on empty raw_dir",
+    )
     parser.add_argument("--limit", type=int, default=None, help="Limit number of files to parse")
     parser.add_argument("--log-level", type=str, default="INFO")
     args = parser.parse_args()
@@ -97,6 +102,7 @@ def main() -> int:
             force_reindex=args.force_reindex,
             embedding_mode=args.embedding_mode,
             resume_batch_id=args.resume_batch,
+            allow_mass_prune=args.allow_mass_prune,
         )
     except BatchPendingError as exc:
         primary_batch = exc.batch_ids[0] if exc.batch_ids else "<batch_id>"

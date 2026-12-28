@@ -11,6 +11,7 @@ from pathlib import Path
 from langchain_core.language_models.chat_models import BaseChatModel
 from pydantic import BaseModel, Field
 
+from src.indexing.entity_registry import CompanyEntityRegistry, match_company
 from src.schemas import RawDocument
 
 logger = logging.getLogger(__name__)
@@ -81,35 +82,6 @@ _DOC_TYPE_RULES: list[tuple[tuple[str, ...], str]] = [
     (("email", "memo"), "email_memo"),
 ]
 
-_COMPANY_RULES: list[tuple[tuple[str, ...], str]] = [
-    (("msft", "microsoft"), "Microsoft"),
-    (("aapl", "apple"), "Apple"),
-    (("berkshire", "brk"), "Berkshire Hathaway"),
-    (("blk", "blackrock"), "BlackRock"),
-    (("visa",), "Visa"),
-    (("_ma_", "mastercard"), "Mastercard"),
-    (("axp", "american express"), "American Express"),
-    (("schw", "schwab"), "Charles Schwab"),
-    (("spgi", "s&p global"), "S&P Global"),
-    (("mco", "moody"), "Moody's"),
-    (("nvda", "nvidia"), "NVIDIA"),
-    (("googl", "alphabet", "google"), "Alphabet"),
-    (("federalreserve", "fed_"), "Federal Reserve"),
-    (("fdic",), "FDIC"),
-    (("hkma_", "hong kong monetary"), "HKMA"),
-    (("boe_", "bank of england", "prudential regulation authority"), "Bank of England PRA"),
-    (("eba_", "european banking"), "European Banking Authority"),
-    (("fca_", "financial conduct"), "UK FCA"),
-    (("fsoc_",), "U.S. Treasury FSOC"),
-    (("dbt_",), "UK Dept for Business & Trade"),
-    (("uk_insolvency", "insolvency_service"), "UK Insolvency Service"),
-    (("ofsi",), "HM Treasury OFSI"),
-    (("hmt_", "hm treasury"), "HM Treasury"),
-    (("bis_", "basel committee"), "BIS Basel Committee"),
-    (("sec_afr", "securities and exchange commission"), "U.S. SEC"),
-    (("worldbank", "world bank", "owid"), "World Bank"),
-]
-
 
 class _LLMMetadataSuggestion(BaseModel):
     title: str | None = Field(default=None, description="Concise document title")
@@ -170,16 +142,16 @@ def _infer_doc_type(doc: RawDocument) -> str | None:
     return f"{doc.metadata.file_format}_document"
 
 
-def _infer_company(doc: RawDocument) -> str | None:
+def _infer_company(
+    doc: RawDocument,
+    registry: CompanyEntityRegistry | None = None,
+) -> str | None:
     if doc.metadata.company:
         return doc.metadata.company
     haystack = (
         f"{Path(doc.metadata.source_path).name} {doc.metadata.title} {doc.content[:500]}".lower()
     )
-    for keywords, name in _COMPANY_RULES:
-        if any(kw in haystack for kw in keywords):
-            return name
-    return None
+    return match_company(haystack, registry=registry)
 
 
 def enrich_metadata(
@@ -187,12 +159,13 @@ def enrich_metadata(
     manifest_date: str | None = None,
     llm: BaseChatModel | None = None,
     use_llm_fallback: bool = False,
+    entity_registry: CompanyEntityRegistry | None = None,
 ) -> RawDocument:
     """Populate normalized metadata fields using regex rules (+ optional LangChain LLM fallback)."""
     meta = doc.metadata
     meta.title = _infer_title(doc)
     meta.doc_type = _infer_doc_type(doc)
-    meta.company = _infer_company(doc)
+    meta.company = _infer_company(doc, registry=entity_registry)
 
     # Date extraction priority: explicit manifest date -> raw email header -> content text
     if meta.doc_date is None and manifest_date:

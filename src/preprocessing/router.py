@@ -338,23 +338,80 @@ def parse_single_file(
     return results
 
 
-def parse_directory(
-    raw_dir: Path,
-    config: AppConfig,
-    analyzer: ImageAnalyzer | None = None,
-    limit: int | None = None,
-) -> list[RawDocument]:
-    """Parse all supported documents under ``raw_dir`` deterministically."""
-    manifest_map = _load_manifest_map(config.resolve_path(config.project.manifest_path))
+def discover_files(raw_dir: Path, limit: int | None = None) -> list[Path]:
+    """Deterministically discover supported document files under ``raw_dir``."""
     files = sorted(
         p for p in raw_dir.rglob("*") if p.is_file() and p.suffix.lower() in SUPPORTED_EXTENSIONS
     )
-    if limit is not None:
-        files = files[:limit]
+    return files[:limit] if limit is not None else files
 
-    all_docs: list[RawDocument] = []
+
+def resolve_doc_ids_for_files(
+    files: list[Path],
+    raw_dir: Path,
+    existing_owners: dict[str, str] | None = None,
+) -> dict[str, str]:
+    """Assign deterministic ``doc_id`` per relative file path, disambiguating collisions.
+
+    Non-colliding files keep their exact ``make_doc_id(path)`` slug (aligned with golden eval);
+    files sharing a stem across subdirectories or extensions get ``{slug}__{sha256(rel)[:8]}``.
+    """
+    owners = existing_owners or {}
+    rel_and_base: list[tuple[str, str]] = []
+    base_counts: dict[str, int] = {}
+
     for path in files:
-        rel_key = path.relative_to(raw_dir).as_posix()
+        try:
+            rel_key = path.relative_to(raw_dir).as_posix()
+        except ValueError:
+            rel_key = path.name
+        base_id = make_doc_id(path)
+        rel_and_base.append((rel_key, base_id))
+        base_counts[base_id] = base_counts.get(base_id, 0) + 1
+
+    resolved: dict[str, str] = {}
+    for rel_key, base_id in rel_and_base:
+        owner = owners.get(base_id)
+        collides_with_batch = base_counts[base_id] > 1
+        collides_with_existing = owner is not None and owner != rel_key
+        if collides_with_batch or collides_with_existing:
+            suffix = hashlib.sha256(rel_key.encode("utf-8")).hexdigest()[:8]
+            disambiguated = f"{base_id}__{suffix}"
+            logger.warning(
+                "doc_id collision on '%s' for '%s'; disambiguated to '%s'",
+                base_id,
+                rel_key,
+                disambiguated,
+            )
+            resolved[rel_key] = disambiguated
+        else:
+            resolved[rel_key] = base_id
+    return resolved
+
+
+def parse_files(
+    files: list[Path],
+    raw_dir: Path,
+    config: AppConfig,
+    analyzer: ImageAnalyzer | None = None,
+    doc_id_overrides: dict[str, str] | None = None,
+) -> tuple[list[RawDocument], dict[str, list[str]], list[str]]:
+    """Parse an explicit file list and return ``(docs, rel_path_to_doc_ids, failed_rel_paths)``."""
+    manifest_map = _load_manifest_map(config.resolve_path(config.project.manifest_path))
+    id_map = (
+        doc_id_overrides
+        if doc_id_overrides is not None
+        else resolve_doc_ids_for_files(files, raw_dir)
+    )
+    all_docs: list[RawDocument] = []
+    source_to_doc_ids: dict[str, list[str]] = {}
+    failed_rel_paths: list[str] = []
+
+    for path in files:
+        try:
+            rel_key = path.relative_to(raw_dir).as_posix()
+        except ValueError:
+            rel_key = path.name
         logger.info("Parsing [%s] %s", path.suffix.lstrip(".").lower(), rel_key)
         try:
             manifest_entry = manifest_map.get(rel_key) or manifest_map.get(path.name)
@@ -363,8 +420,23 @@ def parse_directory(
                 config=config,
                 analyzer=analyzer,
                 manifest_entry=manifest_entry,
+                doc_id_override=id_map.get(rel_key),
             )
             all_docs.extend(docs)
+            source_to_doc_ids[rel_key] = [d.doc_id for d in docs]
         except Exception as exc:
             logger.exception("Failed to parse %s: %s", rel_key, exc)
-    return all_docs
+            failed_rel_paths.append(rel_key)
+    return all_docs, source_to_doc_ids, failed_rel_paths
+
+
+def parse_directory(
+    raw_dir: Path,
+    config: AppConfig,
+    analyzer: ImageAnalyzer | None = None,
+    limit: int | None = None,
+) -> list[RawDocument]:
+    """Parse all supported documents under ``raw_dir`` deterministically."""
+    files = discover_files(raw_dir, limit=limit)
+    docs, _source_map, _failed = parse_files(files, raw_dir, config=config, analyzer=analyzer)
+    return docs
