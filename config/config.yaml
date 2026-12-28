@@ -186,6 +186,30 @@ agent:
   enable_excel_tool: true
   enable_image_tool: true
   enable_calculator_tool: true
+  enable_graph_tools: true
+
+graph:
+  enabled: true
+  backend: "sqlite"                   # "sqlite" (local WAL + FTS5; GraphStore Protocol allows Neo4j)
+  storage_path: "data/graph_store.db"
+  enable_deterministic_extraction: true
+  enable_llm_extraction: false        # Opt-in async LLM structured extraction over ParentChunks
+  enable_communities: true            # Hierarchical Louvain communities + summaries
+  enable_community_llm_summaries: false
+  enable_entity_embeddings: true      # Embed entity/community descriptions for hybrid anchoring
+  ontology_version: "v1"
+  max_concurrency: 4
+  max_parents_for_llm_per_doc: 40
+  max_hops: 2
+  ppr_alpha: 0.85
+  max_anchor_entities: 8
+  max_subgraph_entities: 25
+  max_subgraph_edges: 40
+  graph_coarse_top_k: 50
+  graph_rrf_weight: 0.6               # 3rd channel weight alongside dense/sparse in hybrid_graph
+  community_resolutions: [1.0, 2.0]
+  community_min_size: 3
+  global_top_communities: 6
 
 evaluation:
   golden_dataset_path: "data/eval/golden.jsonl"

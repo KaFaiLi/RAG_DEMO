@@ -27,8 +27,16 @@ def main() -> int:
     parser.add_argument(
         "--modes",
         nargs="+",
-        default=["dense", "sparse", "hybrid", "hybrid_rerank"],
-        choices=["dense", "sparse", "hybrid", "hybrid_rerank"],
+        default=["dense", "sparse", "hybrid", "hybrid_rerank", "hybrid_graph_rerank"],
+        choices=[
+            "dense",
+            "sparse",
+            "hybrid",
+            "hybrid_rerank",
+            "graph_local",
+            "hybrid_graph",
+            "hybrid_graph_rerank",
+        ],
     )
     parser.add_argument("--log-level", type=str, default="WARNING")
     args = parser.parse_args()
@@ -74,8 +82,8 @@ def main() -> int:
                     query=gq.query,
                     filters=gq.filters,
                     mode=mode,
-                    use_query_optimizer=(mode == "hybrid_rerank"),
-                    apply_rerank=(mode == "hybrid_rerank"),
+                    use_query_optimizer=(mode in {"hybrid_rerank", "hybrid_graph_rerank"}),
+                    apply_rerank=(mode in {"hybrid_rerank", "hybrid_graph_rerank"}),
                     top_k=max(config.evaluation.recall_ks),
                     record_stage_traces=True,
                 )

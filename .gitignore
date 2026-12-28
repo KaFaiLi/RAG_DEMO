@@ -22,6 +22,7 @@ data/qdrant_storage/
 data/embedding_cache.db
 data/vision_cache.db
 data/parent_store.db
+data/graph_store.db
 data/eval/bad_cases.jsonl
 data/eval/reports/
 *.db-shm

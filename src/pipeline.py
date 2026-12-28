@@ -7,6 +7,7 @@ import hashlib
 import json
 import logging
 import time
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -26,6 +27,11 @@ from src.config import AppConfig
 from src.embedding.azure_batch import AzureBatchEmbedder
 from src.embedding.contextual import ContextualEnricher
 from src.embedding.embedder import CachedBatchEmbedder
+from src.graph.canonicalizer import EntityCanonicalizer
+from src.graph.communities import CommunityBuilder
+from src.graph.extractor import DocGraphPayload, ExtractionStats, HybridGraphExtractor
+from src.graph.protocol import GraphStore
+from src.graph.store import SQLiteGraphStore
 from src.indexing.bm25 import BM25SparseEncoder
 from src.indexing.entity_registry import (
     CompanyEntityRegistry,
@@ -55,7 +61,8 @@ from src.preprocessing.router import (
     parse_files,
     resolve_doc_ids_for_files,
 )
-from src.retrieval.hybrid_search import HybridSearcher
+from src.retrieval.graph_search import GraphSearcher
+from src.retrieval.hybrid_search import HybridSearcher, fuse_hybrid_and_graph
 from src.retrieval.query_optimizer import QueryOptimizer
 from src.retrieval.reranker import RerankerPipeline
 from src.schemas import (
@@ -166,6 +173,14 @@ def _merge_embed_stats(accum: dict[str, Any], delta: dict[str, Any]) -> None:
         accum[key] = int(accum.get(key, 0)) + int(delta.get(key, 0))
 
 
+def _merge_extraction_stats(accum: ExtractionStats, delta: ExtractionStats) -> None:
+    accum.docs_processed += delta.docs_processed
+    accum.llm_parents_processed += delta.llm_parents_processed
+    accum.llm_cache_hits += delta.llm_cache_hits
+    accum.llm_cache_misses += delta.llm_cache_misses
+    accum.llm_failures += delta.llm_failures
+
+
 class EnterpriseRAGPipeline:
     """Unified runtime owning caches, vector store, parent store, optimizer & reranker."""
 
@@ -176,6 +191,7 @@ class EnterpriseRAGPipeline:
         *,
         parent_store: ParentStoreProtocol | None = None,
         vector_store: HybridVectorStore | None = None,
+        graph_store: GraphStore | None = None,
         entity_registry: CompanyEntityRegistry | None = None,
     ) -> None:
         self.config = config
@@ -200,6 +216,12 @@ class EnterpriseRAGPipeline:
                 config.resolve_path(config.project.parent_store_path),
                 entity_registry=self.entity_registry,
             )
+        )
+        self.graph_canonicalizer = EntityCanonicalizer(entity_registry=self.entity_registry)
+        self.graph_store: GraphStore = (
+            graph_store
+            if graph_store is not None
+            else SQLiteGraphStore(config.resolve_path(config.graph.storage_path))
         )
 
         embeddings, self.embed_model_version = create_embeddings(config)
@@ -286,6 +308,30 @@ class EnterpriseRAGPipeline:
             llm=self.fast_llm,
             is_mock_llm=is_mock_llm,
         )
+        self.graph_extractor = HybridGraphExtractor(
+            config=config.graph,
+            canonicalizer=self.graph_canonicalizer,
+            llm=self.fast_llm,
+            model_version=config.llm.fast_model_name,
+            is_mock=is_mock_llm,
+            graph_store=self.graph_store,
+        )
+        self.community_builder = CommunityBuilder(
+            config=config.graph,
+            graph_store=self.graph_store,
+            embedder=self.embedder,
+            llm=self.fast_llm,
+            model_version=config.llm.fast_model_name,
+            is_mock=is_mock_llm,
+        )
+        self.graph_searcher = GraphSearcher(
+            config=config.graph,
+            graph_store=self.graph_store,
+            parent_store=self.parent_store,
+            embedder=self.embedder,
+            canonicalizer=self.graph_canonicalizer,
+            entity_registry=self.entity_registry,
+        )
 
     def _build_chunker(self) -> ParentChildChunker:
         return ParentChildChunker(
@@ -305,12 +351,15 @@ class EnterpriseRAGPipeline:
         self,
         ocr_engine: str,
         ocr_backend_version: str | None,
+        *,
+        skip_graph: bool = False,
     ) -> str:
-        """Canonical hash of all parser, chunking, BM25 & embedding knobs affecting indexed output."""
+        """Canonical hash of all parser, chunking, BM25, embedding & graph knobs."""
         prep = self.config.preprocessing
         manifest_sha = _file_sha256_or_empty(
             self.config.resolve_path(self.config.project.manifest_path)
         )
+        graph_enabled = self.config.graph.enabled and not skip_graph
         payload = {
             "ocr_engine": ocr_engine,
             "ocr_backend": ocr_backend_version,
@@ -330,6 +379,21 @@ class EnterpriseRAGPipeline:
             "ctx_model": (
                 self.config.llm.fast_model_name
                 if self.config.embedding.enable_contextual_enrichment
+                else None
+            ),
+            "graph_enabled": graph_enabled,
+            "graph_ontology_version": (
+                self.config.graph.ontology_version if graph_enabled else None
+            ),
+            "graph_deterministic": (
+                self.config.graph.enable_deterministic_extraction if graph_enabled else False
+            ),
+            "graph_llm_enabled": (
+                self.config.graph.enable_llm_extraction if graph_enabled else False
+            ),
+            "graph_llm_model": (
+                self.config.llm.fast_model_name
+                if (graph_enabled and self.config.graph.enable_llm_extraction)
                 else None
             ),
             "embed_model_version": self.embed_model_version,
@@ -407,6 +471,7 @@ class EnterpriseRAGPipeline:
         force_reindex: bool,
         effective_mode: str,
         allow_mass_prune: bool = False,
+        skip_graph: bool = False,
     ) -> _IngestPrepResult:
         """Discover, pre-parse delta filter, parse changed files, dedup & optionally chunk."""
         target_dir = raw_dir or self.config.resolve_path(self.config.project.raw_data_dir)
@@ -452,6 +517,7 @@ class EnterpriseRAGPipeline:
         pipeline_sig = self._compute_pipeline_config_sig(
             ocr_engine=ocr_engine,
             ocr_backend_version=ocr_backend.version if ocr_backend is not None else None,
+            skip_graph=skip_graph,
         )
 
         # Stage 0: Pre-parse file discovery & SHA-256 delta skip (avoids re-parsing unchanged files)
@@ -957,6 +1023,7 @@ class EnterpriseRAGPipeline:
         effective_mode: str,
         reset: bool,
         t0: float,
+        skip_graph: bool = False,
     ) -> dict[str, Any]:
         """Bounded-memory sync ingestion streaming docs in fixed-size batches."""
         batch_size = max(1, self.config.project.ingest_doc_batch_size)
@@ -965,6 +1032,9 @@ class EnterpriseRAGPipeline:
         title_boost = self.config.vector_store.bm25_title_boost
         vacuum_reset = self.config.vector_store.sqlite_vacuum_after_reset
         use_staged = reset and self.config.vector_store.use_collection_aliases
+        graph_active = self.config.graph.enabled and not skip_graph
+        graph_mutated = False
+        graph_stats_accum = ExtractionStats()
 
         embed_stats: dict[str, Any] = {
             "total": 0,
@@ -1010,6 +1080,9 @@ class EnterpriseRAGPipeline:
             if prep_res.stale_doc_ids:
                 # Checkpoint BM25 immediately after stale docs are pruned from Qdrant/ParentStore.
                 self._checkpoint_live_bm25(next_bm25)
+                if graph_active:
+                    self.graph_store.delete_documents(prep_res.stale_doc_ids)
+                    graph_mutated = True
 
         docs = prep_res.docs_to_index
         num_batches = 0
@@ -1081,6 +1154,19 @@ class EnterpriseRAGPipeline:
                     next_bm25 = batch_bm25
                     self._checkpoint_live_bm25(next_bm25)
                     parent_ms_total += (time.perf_counter() - t_p0) * 1000
+                    if graph_active:
+                        b_payloads, b_gstats = self.graph_extractor.extract_documents(
+                            batch_docs, b_parents
+                        )
+                        for payload in b_payloads:
+                            self.graph_store.upsert_document_graph(
+                                doc_id=payload.doc_id,
+                                entities=payload.entities,
+                                mentions=payload.mentions,
+                                relations=payload.relations,
+                            )
+                        _merge_extraction_stats(graph_stats_accum, b_gstats)
+                        graph_mutated = True
 
             if reset:
                 next_bm25.record_baseline()
@@ -1147,7 +1233,7 @@ class EnterpriseRAGPipeline:
             if bulk_load_active:
                 self.vector_store.end_bulk_load()
 
-        return self._commit_bm25_and_summarize(
+        summary = self._commit_bm25_and_summarize(
             next_bm25=next_bm25,
             prep_res=prep_res,
             total_parents=total_parents,
@@ -1164,6 +1250,25 @@ class EnterpriseRAGPipeline:
             },
             t0=t0,
         )
+        if not graph_active:
+            summary["graph"] = {"enabled": False}
+        elif reset:
+            summary["graph"] = self._update_graph_index(
+                docs=docs,
+                parents=staged_parents_buffer,
+                stale_doc_ids=[],
+                reset=True,
+                skip_graph=skip_graph,
+            )
+        else:
+            comm_info = (
+                self.community_builder.rebuild()
+                if graph_mutated
+                else {"communities": self.graph_store.get_graph_stats()["communities"]}
+            )
+            summary["graph"] = self._format_graph_summary(graph_stats_accum, comm_info)
+        summary["elapsed_seconds"] = round(time.perf_counter() - t0, 2)
+        return summary
 
     async def _arun_streaming_ingest(
         self,
@@ -1171,6 +1276,7 @@ class EnterpriseRAGPipeline:
         effective_mode: str,
         reset: bool,
         t0: float,
+        skip_graph: bool = False,
     ) -> dict[str, Any]:
         """Bounded-memory async ingestion streaming docs in fixed-size batches."""
         batch_size = max(1, self.config.project.ingest_doc_batch_size)
@@ -1179,6 +1285,9 @@ class EnterpriseRAGPipeline:
         title_boost = self.config.vector_store.bm25_title_boost
         vacuum_reset = self.config.vector_store.sqlite_vacuum_after_reset
         use_staged = reset and self.config.vector_store.use_collection_aliases
+        graph_active = self.config.graph.enabled and not skip_graph
+        graph_mutated = False
+        graph_stats_accum = ExtractionStats()
 
         embed_stats: dict[str, Any] = {
             "total": 0,
@@ -1225,6 +1334,11 @@ class EnterpriseRAGPipeline:
                 parent_ms_total += (time.perf_counter() - t_p0) * 1000
             if prep_res.stale_doc_ids:
                 await asyncio.to_thread(self._checkpoint_live_bm25, next_bm25)
+                if graph_active:
+                    await asyncio.to_thread(
+                        self.graph_store.delete_documents, prep_res.stale_doc_ids
+                    )
+                    graph_mutated = True
 
         docs = prep_res.docs_to_index
         num_batches = 0
@@ -1314,6 +1428,13 @@ class EnterpriseRAGPipeline:
                     next_bm25 = batch_bm25
                     await asyncio.to_thread(self._checkpoint_live_bm25, next_bm25)
                     parent_ms_total += (time.perf_counter() - t_p0) * 1000
+                    if graph_active:
+                        b_payloads, b_gstats = await self.graph_extractor.aextract_documents(
+                            batch_docs, b_parents
+                        )
+                        await asyncio.to_thread(self._upsert_graph_payloads, b_payloads)
+                        _merge_extraction_stats(graph_stats_accum, b_gstats)
+                        graph_mutated = True
 
             if reset:
                 next_bm25.record_baseline()
@@ -1389,7 +1510,7 @@ class EnterpriseRAGPipeline:
             if bulk_load_active:
                 await asyncio.to_thread(self.vector_store.end_bulk_load)
 
-        return await asyncio.to_thread(
+        summary = await asyncio.to_thread(
             self._commit_bm25_and_summarize,
             next_bm25=next_bm25,
             prep_res=prep_res,
@@ -1407,6 +1528,25 @@ class EnterpriseRAGPipeline:
             },
             t0=t0,
         )
+        if not graph_active:
+            summary["graph"] = {"enabled": False}
+        elif reset:
+            summary["graph"] = await self._aupdate_graph_index(
+                docs=docs,
+                parents=staged_parents_buffer,
+                stale_doc_ids=[],
+                reset=True,
+                skip_graph=skip_graph,
+            )
+        else:
+            comm_info = (
+                await self.community_builder.arebuild()
+                if graph_mutated
+                else {"communities": self.graph_store.get_graph_stats()["communities"]}
+            )
+            summary["graph"] = self._format_graph_summary(graph_stats_accum, comm_info)
+        summary["elapsed_seconds"] = round(time.perf_counter() - t0, 2)
+        return summary
 
     def reconcile_index(self) -> IndexHealthReport:
         """Cross-check Qdrant, ParentStore and BM25 counts, drift & orphaned staging collections."""
@@ -1453,18 +1593,99 @@ class EnterpriseRAGPipeline:
             timeout_seconds=self.config.project.ingest_lock_timeout_seconds,
         )
 
+    def _upsert_graph_payloads(self, payloads: list[DocGraphPayload]) -> None:
+        for payload in payloads:
+            self.graph_store.upsert_document_graph(
+                doc_id=payload.doc_id,
+                entities=payload.entities,
+                mentions=payload.mentions,
+                relations=payload.relations,
+            )
+
+    def _commit_graph_payloads(
+        self,
+        payloads: list[DocGraphPayload],
+        stale_doc_ids: list[str],
+        reset: bool,
+    ) -> bool:
+        if reset:
+            self.graph_store.clear()
+        elif stale_doc_ids:
+            self.graph_store.delete_documents(stale_doc_ids)
+
+        self._upsert_graph_payloads(payloads)
+        return bool(reset or payloads or stale_doc_ids)
+
+    def _format_graph_summary(
+        self,
+        stats: ExtractionStats,
+        comm_info: dict[str, int],
+    ) -> dict[str, Any]:
+        return {
+            "enabled": True,
+            "stats": self.graph_store.get_graph_stats(),
+            "docs_extracted": stats.docs_processed,
+            "llm_parents_processed": stats.llm_parents_processed,
+            "llm_cache_hits": stats.llm_cache_hits,
+            "llm_cache_misses": stats.llm_cache_misses,
+            "community_rebuild": comm_info,
+        }
+
+    async def _aupdate_graph_index(
+        self,
+        *,
+        docs: list[RawDocument],
+        parents: list[ParentChunk],
+        stale_doc_ids: list[str],
+        reset: bool,
+        skip_graph: bool,
+    ) -> dict[str, Any]:
+        if not self.config.graph.enabled or skip_graph:
+            return {"enabled": False}
+        payloads, stats = await self.graph_extractor.aextract_documents(docs, parents)
+        mutated = await asyncio.to_thread(
+            self._commit_graph_payloads, payloads, stale_doc_ids, reset
+        )
+        comm_info = (
+            await self.community_builder.arebuild()
+            if mutated
+            else {"communities": self.graph_store.get_graph_stats()["communities"]}
+        )
+        return self._format_graph_summary(stats, comm_info)
+
+    def _update_graph_index(
+        self,
+        *,
+        docs: list[RawDocument],
+        parents: list[ParentChunk],
+        stale_doc_ids: list[str],
+        reset: bool,
+        skip_graph: bool,
+    ) -> dict[str, Any]:
+        if not self.config.graph.enabled or skip_graph:
+            return {"enabled": False}
+        payloads, stats = self.graph_extractor.extract_documents(docs, parents)
+        mutated = self._commit_graph_payloads(payloads, stale_doc_ids, reset)
+        comm_info = (
+            self.community_builder.rebuild()
+            if mutated
+            else {"communities": self.graph_store.get_graph_stats()["communities"]}
+        )
+        return self._format_graph_summary(stats, comm_info)
+
     async def aingest(
         self,
         raw_dir: Path | None = None,
         reset: bool = False,
         skip_vision: bool = False,
+        skip_graph: bool = False,
         limit: int | None = None,
         force_reindex: bool = False,
         embedding_mode: str | None = None,
         resume_batch_id: str | None = None,
         allow_mass_prune: bool = False,
     ) -> dict[str, Any]:
-        """Run full offline ingestion asynchronously with pre-parse delta, streaming & aliases."""
+        """Run full offline ingestion asynchronously with pre-parse delta, streaming, graph & aliases."""
         t0 = time.perf_counter()
         effective_mode = self._resolve_embedding_mode(embedding_mode, resume_batch_id)
         lock = self._ingestion_lock()
@@ -1479,9 +1700,12 @@ class EnterpriseRAGPipeline:
                 force_reindex,
                 effective_mode,
                 allow_mass_prune,
+                skip_graph,
             )
             if prep_res.chunking_deferred:
-                return await self._arun_streaming_ingest(prep_res, effective_mode, reset, t0)
+                return await self._arun_streaming_ingest(
+                    prep_res, effective_mode, reset, t0, skip_graph=skip_graph
+                )
 
             children = await self.contextual_enricher.aenrich_chunks(
                 prep_res.children,
@@ -1509,7 +1733,7 @@ class EnterpriseRAGPipeline:
                     resume_batch_id=resume_batch_id,
                 )
 
-            return await asyncio.to_thread(
+            summary = await asyncio.to_thread(
                 self._index_embedded_chunks,
                 prep_res,
                 children,
@@ -1519,6 +1743,15 @@ class EnterpriseRAGPipeline:
                 reset,
                 t0,
             )
+            summary["graph"] = await self._aupdate_graph_index(
+                docs=prep_res.docs_to_index,
+                parents=prep_res.parents,
+                stale_doc_ids=prep_res.stale_doc_ids,
+                reset=reset,
+                skip_graph=skip_graph,
+            )
+            summary["elapsed_seconds"] = round(time.perf_counter() - t0, 2)
+            return summary
         finally:
             lock.release()
 
@@ -1527,13 +1760,14 @@ class EnterpriseRAGPipeline:
         raw_dir: Path | None = None,
         reset: bool = False,
         skip_vision: bool = False,
+        skip_graph: bool = False,
         limit: int | None = None,
         force_reindex: bool = False,
         embedding_mode: str | None = None,
         resume_batch_id: str | None = None,
         allow_mass_prune: bool = False,
     ) -> dict[str, Any]:
-        """Run full offline ingestion: pre-parse delta -> parse -> dedup -> chunk -> embed -> index."""
+        """Run full offline ingestion: pre-parse delta -> parse -> dedup -> chunk -> embed -> index -> graph."""
         effective_mode = self._resolve_embedding_mode(embedding_mode, resume_batch_id)
 
         if effective_mode == "async":
@@ -1545,6 +1779,7 @@ class EnterpriseRAGPipeline:
                         raw_dir=raw_dir,
                         reset=reset,
                         skip_vision=skip_vision,
+                        skip_graph=skip_graph,
                         limit=limit,
                         force_reindex=force_reindex,
                         embedding_mode="async",
@@ -1567,9 +1802,12 @@ class EnterpriseRAGPipeline:
                 force_reindex,
                 effective_mode,
                 allow_mass_prune,
+                skip_graph,
             )
             if prep_res.chunking_deferred:
-                return self._run_streaming_ingest(prep_res, effective_mode, reset, t0)
+                return self._run_streaming_ingest(
+                    prep_res, effective_mode, reset, t0, skip_graph=skip_graph
+                )
 
             children = self.contextual_enricher.enrich_chunks(prep_res.children, prep_res.parents)
             child_texts = [c.text for c in children]
@@ -1590,7 +1828,7 @@ class EnterpriseRAGPipeline:
                     resume_batch_id=resume_batch_id,
                 )
 
-            return self._index_embedded_chunks(
+            summary = self._index_embedded_chunks(
                 prep_res,
                 children,
                 dense_vectors,
@@ -1599,6 +1837,15 @@ class EnterpriseRAGPipeline:
                 reset,
                 t0,
             )
+            summary["graph"] = self._update_graph_index(
+                docs=prep_res.docs_to_index,
+                parents=prep_res.parents,
+                stale_doc_ids=prep_res.stale_doc_ids,
+                reset=reset,
+                skip_graph=skip_graph,
+            )
+            summary["elapsed_seconds"] = round(time.perf_counter() - t0, 2)
+            return summary
 
     def retrieve(
         self,
@@ -1611,7 +1858,7 @@ class EnterpriseRAGPipeline:
         chat_history: str = "",
         record_stage_traces: bool = False,
     ) -> tuple[list[RetrievalResult], SearchTrace]:
-        """Run full online retrieval: optimize -> coarse dense/sparse/hybrid -> rerank -> hydrate."""
+        """Run full online retrieval: optimize -> dense/sparse/hybrid/graph -> rerank -> hydrate."""
         t0 = time.perf_counter()
         if use_query_optimizer:
             rewritten, sub_queries, hyde_doc = self.query_optimizer.optimize(
@@ -1620,23 +1867,68 @@ class EnterpriseRAGPipeline:
         else:
             rewritten, sub_queries, hyde_doc = query, [query], None
 
-        candidates, trace = self.searcher.search_multi(
-            queries=sub_queries,
-            hyde_document=hyde_doc,
-            filters=filters,
-            mode=mode,
-            record_stage_traces=record_stage_traces,
-        )
+        if mode == "graph_local":
+            candidates, _gctx, trace = self.graph_searcher.search_local(
+                query=rewritten,
+                filters=filters,
+                top_k=self.config.graph.graph_coarse_top_k,
+            )
+        elif mode == "graph_global":
+            candidates, _gctx, trace = self.graph_searcher.search_global(
+                query=rewritten,
+                filters=filters,
+                top_k=top_k or self.config.graph.global_top_communities,
+            )
+        elif mode in {"hybrid_graph", "hybrid_graph_rerank"} and self.config.graph.enabled:
+            with ThreadPoolExecutor(max_workers=2) as pool:
+                fut_h = pool.submit(
+                    self.searcher.search_multi,
+                    sub_queries,
+                    hyde_doc,
+                    filters,
+                    "hybrid",
+                    record_stage_traces,
+                )
+                fut_g = pool.submit(
+                    self.graph_searcher.search_local,
+                    rewritten,
+                    filters,
+                    self.config.graph.graph_coarse_top_k,
+                    None,
+                )
+                hybrid_cands, trace = fut_h.result()
+                graph_cands, _gctx, g_trace = fut_g.result()
+
+            candidates = fuse_hybrid_and_graph(
+                hybrid_candidates=hybrid_cands,
+                graph_candidates=graph_cands,
+                rrf_k=self.config.vector_store.rrf_k,
+                hybrid_weight=1.0,
+                graph_weight=self.config.graph.graph_rrf_weight,
+                top_n=self.config.vector_store.coarse_top_k,
+            )
+            trace.graph_top10 = g_trace.graph_top10
+            trace.graph_entities = g_trace.graph_entities
+            trace.rrf_top10 = [str(c["doc_id"]) for c in candidates[:10]]
+            trace.timings_ms["graph_ms"] = g_trace.timings_ms.get("graph_ms", 0.0)
+        else:
+            candidates, trace = self.searcher.search_multi(
+                queries=sub_queries,
+                hyde_document=hyde_doc,
+                filters=filters,
+                mode=mode,
+                record_stage_traces=record_stage_traces,
+            )
+
         trace.raw_query = query
         trace.rewritten_query = rewritten
         trace.sub_queries = sub_queries
         trace.hyde_document = hyde_doc
 
-        # For ablation modes dense/sparse/hybrid without reranking, disable rerank step.
         should_rerank = (
             apply_rerank
             if apply_rerank is not None
-            else (mode == "hybrid_rerank" and self.config.reranker.enabled)
+            else (mode in {"hybrid_rerank", "hybrid_graph_rerank"} and self.config.reranker.enabled)
         )
         results, rerank_ms = self.reranker.rerank_and_hydrate(
             query=rewritten,
@@ -1660,7 +1952,7 @@ class EnterpriseRAGPipeline:
         chat_history: str = "",
         record_stage_traces: bool = False,
     ) -> tuple[list[RetrievalResult], SearchTrace]:
-        """Async online retrieval: optimize -> batched async dense/sparse/hybrid -> rerank -> hydrate."""
+        """Async online retrieval: optimize -> dense/sparse/hybrid/graph -> rerank -> hydrate."""
         t0 = time.perf_counter()
         if use_query_optimizer:
             rewritten, sub_queries, hyde_doc = await asyncio.to_thread(
@@ -1671,13 +1963,54 @@ class EnterpriseRAGPipeline:
         else:
             rewritten, sub_queries, hyde_doc = query, [query], None
 
-        candidates, trace = await self.searcher.asearch_multi(
-            queries=sub_queries,
-            hyde_document=hyde_doc,
-            filters=filters,
-            mode=mode,
-            record_stage_traces=record_stage_traces,
-        )
+        if mode == "graph_local":
+            candidates, _gctx, trace = await self.graph_searcher.asearch_local(
+                query=rewritten,
+                filters=filters,
+                top_k=self.config.graph.graph_coarse_top_k,
+            )
+        elif mode == "graph_global":
+            candidates, _gctx, trace = await self.graph_searcher.asearch_global(
+                query=rewritten,
+                filters=filters,
+                top_k=top_k or self.config.graph.global_top_communities,
+            )
+        elif mode in {"hybrid_graph", "hybrid_graph_rerank"} and self.config.graph.enabled:
+            (hybrid_cands, trace), (graph_cands, _gctx, g_trace) = await asyncio.gather(
+                self.searcher.asearch_multi(
+                    queries=sub_queries,
+                    hyde_document=hyde_doc,
+                    filters=filters,
+                    mode="hybrid",
+                    record_stage_traces=record_stage_traces,
+                ),
+                self.graph_searcher.asearch_local(
+                    query=rewritten,
+                    filters=filters,
+                    top_k=self.config.graph.graph_coarse_top_k,
+                ),
+            )
+            candidates = fuse_hybrid_and_graph(
+                hybrid_candidates=hybrid_cands,
+                graph_candidates=graph_cands,
+                rrf_k=self.config.vector_store.rrf_k,
+                hybrid_weight=1.0,
+                graph_weight=self.config.graph.graph_rrf_weight,
+                top_n=self.config.vector_store.coarse_top_k,
+            )
+            trace.graph_top10 = g_trace.graph_top10
+            trace.graph_entities = g_trace.graph_entities
+            trace.rrf_top10 = [str(c["doc_id"]) for c in candidates[:10]]
+            trace.timings_ms["graph_ms"] = g_trace.timings_ms.get("graph_ms", 0.0)
+        else:
+            candidates, trace = await self.searcher.asearch_multi(
+                queries=sub_queries,
+                hyde_document=hyde_doc,
+                filters=filters,
+                mode=mode,
+                record_stage_traces=record_stage_traces,
+            )
+
         trace.raw_query = query
         trace.rewritten_query = rewritten
         trace.sub_queries = sub_queries
@@ -1686,7 +2019,7 @@ class EnterpriseRAGPipeline:
         should_rerank = (
             apply_rerank
             if apply_rerank is not None
-            else (mode == "hybrid_rerank" and self.config.reranker.enabled)
+            else (mode in {"hybrid_rerank", "hybrid_graph_rerank"} and self.config.reranker.enabled)
         )
         results, rerank_ms = await asyncio.to_thread(
             self.reranker.rerank_and_hydrate,
@@ -1715,6 +2048,7 @@ class EnterpriseRAGPipeline:
         self.contextual_enricher.close()
         self.vector_store.close()
         self.parent_store.close()
+        self.graph_store.close()
         self.embed_cache.close()
         self.vision_cache.close()
 

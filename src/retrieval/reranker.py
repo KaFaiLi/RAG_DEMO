@@ -178,7 +178,15 @@ class RerankerPipeline:
             return [], 0.0
 
         provider = self.config.provider if use_rerank else "none"
-        source_label: Literal["dense", "sparse", "hybrid_rrf", "reranked"]
+        source_label: Literal[
+            "dense",
+            "sparse",
+            "hybrid_rrf",
+            "graph_local",
+            "graph_global",
+            "hybrid_graph_rrf",
+            "reranked",
+        ]
         if provider == "cross_encoder":
             scored = self._score_cross_encoder(query, candidates)
             source_label = "reranked"
@@ -195,6 +203,12 @@ class RerankerPipeline:
                 source_label = "dense"
             elif raw_source == "sparse":
                 source_label = "sparse"
+            elif raw_source == "graph_local":
+                source_label = "graph_local"
+            elif raw_source == "graph_global":
+                source_label = "graph_global"
+            elif raw_source == "hybrid_graph_rrf":
+                source_label = "hybrid_graph_rrf"
             else:
                 source_label = "hybrid_rrf"
 

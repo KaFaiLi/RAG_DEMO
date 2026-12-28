@@ -54,6 +54,93 @@ def reciprocal_rank_fusion(
     return merged
 
 
+def fuse_hybrid_and_graph(
+    hybrid_candidates: list[dict[str, Any]],
+    graph_candidates: list[dict[str, Any]],
+    rrf_k: int = 60,
+    hybrid_weight: float = 1.0,
+    graph_weight: float = 0.6,
+    top_n: int = 100,
+) -> list[dict[str, Any]]:
+    """Parent-aware weighted RRF fusing Qdrant hybrid candidates with GraphRAG candidates.
+
+    - Candidates sharing a ``parent_id`` across both channels receive an additive graph RRF boost
+      while keeping the fine-grained Qdrant ``child_text`` and stage scores.
+    - Bridge parents discovered exclusively via multi-hop graph traversal enter the fused pool
+      cleanly so downstream reranking and ParentStore hydration score them uniformly.
+    """
+    if not graph_candidates:
+        return hybrid_candidates[:top_n]
+    if not hybrid_candidates:
+        return [
+            {
+                **g,
+                "score": round(graph_weight / (rrf_k + rank), 6),
+                "source": "hybrid_graph_rrf",
+                "stage_scores": {
+                    **dict(g.get("stage_scores", {})),
+                    "rrf_score": round(graph_weight / (rrf_k + rank), 6),
+                },
+            }
+            for rank, g in enumerate(graph_candidates[:top_n], start=1)
+        ]
+
+    # Map parent_id -> (best graph rank, graph candidate)
+    graph_by_parent: dict[str, tuple[int, dict[str, Any]]] = {}
+    for rank, g in enumerate(graph_candidates, start=1):
+        pid = str(g.get("parent_id", ""))
+        if pid and pid not in graph_by_parent:
+            graph_by_parent[pid] = (rank, g)
+
+    fused: list[dict[str, Any]] = []
+    seen_graph_parents: set[str] = set()
+
+    for h_rank, h in enumerate(hybrid_candidates, start=1):
+        pid = str(h.get("parent_id", ""))
+        score = hybrid_weight / (rrf_k + h_rank)
+        stage_scores = {
+            **dict(h.get("stage_scores", {})),
+            "hybrid_rank": float(h_rank),
+        }
+        if pid and pid in graph_by_parent:
+            g_rank, g_hit = graph_by_parent[pid]
+            seen_graph_parents.add(pid)
+            score += graph_weight / (rrf_k + g_rank)
+            stage_scores["graph_rank"] = float(g_rank)
+            stage_scores["graph_score"] = float(g_hit.get("score", 0.0))
+        stage_scores["rrf_score"] = round(score, 6)
+        fused.append(
+            {
+                **h,
+                "score": round(score, 6),
+                "source": "hybrid_graph_rrf",
+                "stage_scores": stage_scores,
+            }
+        )
+
+    for g_rank, g in enumerate(graph_candidates, start=1):
+        pid = str(g.get("parent_id", ""))
+        if pid and pid in seen_graph_parents:
+            continue
+        score = graph_weight / (rrf_k + g_rank)
+        stage_scores = {
+            **dict(g.get("stage_scores", {})),
+            "graph_rank": float(g_rank),
+            "rrf_score": round(score, 6),
+        }
+        fused.append(
+            {
+                **g,
+                "score": round(score, 6),
+                "source": "hybrid_graph_rrf",
+                "stage_scores": stage_scores,
+            }
+        )
+
+    fused.sort(key=lambda item: float(item["score"]), reverse=True)
+    return fused[:top_n]
+
+
 class HybridSearcher:
     """Coarse-stage searcher supporting native Qdrant fusion or parallel dense+sparse RRF."""
 
@@ -81,7 +168,9 @@ class HybridSearcher:
 
     @staticmethod
     def _normalize_mode(mode: str) -> str:
-        effective_mode = "hybrid" if mode == "hybrid_rerank" else mode
+        effective_mode = (
+            "hybrid" if mode in {"hybrid_rerank", "hybrid_graph", "hybrid_graph_rerank"} else mode
+        )
         if effective_mode not in {"dense", "sparse", "hybrid"}:
             raise ValueError(f"Unsupported search mode: {mode}")
         return effective_mode

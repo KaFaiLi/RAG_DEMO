@@ -29,7 +29,16 @@ def main() -> int:
     )
     parser.add_argument(
         "--search-mode",
-        choices=["dense", "sparse", "hybrid", "hybrid_rerank"],
+        choices=[
+            "dense",
+            "sparse",
+            "hybrid",
+            "hybrid_rerank",
+            "graph_local",
+            "graph_global",
+            "hybrid_graph",
+            "hybrid_graph_rerank",
+        ],
         default="hybrid_rerank",
     )
     parser.add_argument("--provider", choices=["azure", "mock"], default=None)
@@ -85,9 +94,15 @@ def main() -> int:
             use_query_optimizer=not args.no_optimizer,
             top_k=args.top_k,
         )
+        graph_line = (
+            f"[bold]Graph Entities:[/bold] {', '.join(trace.graph_entities)}\n"
+            if trace.graph_entities
+            else ""
+        )
         console.print(
             f"[bold]Query:[/bold] {trace.raw_query}\n"
             f"[bold]Rewritten:[/bold] {trace.rewritten_query}\n"
+            f"{graph_line}"
             f"[bold]Timings (ms):[/bold] {trace.timings_ms}\n"
         )
         table = Table(title=f"Top {len(hits)} Results ({args.search_mode})")

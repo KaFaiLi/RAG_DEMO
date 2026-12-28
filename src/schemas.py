@@ -157,7 +157,15 @@ class RetrievalResult(BaseModel):
     child_text: str = ""
     parent_text: str
     score: float
-    source: Literal["dense", "sparse", "hybrid_rrf", "reranked"]
+    source: Literal[
+        "dense",
+        "sparse",
+        "hybrid_rrf",
+        "graph_local",
+        "graph_global",
+        "hybrid_graph_rrf",
+        "reranked",
+    ]
     metadata: DocumentMetadata
     stage_scores: dict[str, float] = Field(default_factory=dict)
 
@@ -171,6 +179,8 @@ class SearchTrace(BaseModel):
     hyde_document: str | None = None
     dense_top10: list[str] = Field(default_factory=list)
     sparse_top10: list[str] = Field(default_factory=list)
+    graph_top10: list[str] = Field(default_factory=list)
+    graph_entities: list[str] = Field(default_factory=list)
     rrf_top10: list[str] = Field(default_factory=list)
     rerank_top10: list[str] = Field(default_factory=list)
     timings_ms: dict[str, float] = Field(default_factory=dict)
@@ -209,6 +219,7 @@ class BadCaseRecord(BaseModel):
     rewritten_query: str | None = None
     dense_top10: list[str] = Field(default_factory=list)
     sparse_top10: list[str] = Field(default_factory=list)
+    graph_top10: list[str] = Field(default_factory=list)
     rrf_top10: list[str] = Field(default_factory=list)
     rerank_top10: list[str] = Field(default_factory=list)
     failure_stage: str = "unknown"
@@ -259,3 +270,80 @@ class IndexHealthReport(BaseModel):
     orphaned_staging_collections: list[str] = Field(default_factory=list)
     issues: list[str] = Field(default_factory=list)
     checked_at: datetime = Field(default_factory=lambda: datetime.now(UTC))
+
+
+EntityType = Literal[
+    "ORGANIZATION",
+    "REGULATOR",
+    "PERSON",
+    "REGULATION",
+    "FINANCIAL_METRIC",
+    "RISK_FACTOR",
+    "PRODUCT_SEGMENT",
+    "LOCATION",
+    "FISCAL_PERIOD",
+    "EVENT",
+    "DOCUMENT",
+]
+
+
+class GraphEntity(BaseModel):
+    """Canonical entity node in the enterprise finance knowledge graph."""
+
+    entity_id: str
+    name: str
+    entity_type: EntityType
+    description: str = ""
+    aliases: list[str] = Field(default_factory=list)
+    doc_count: int = 0
+    mention_count: int = 0
+    degree: int = 0
+    metadata: dict[str, Any] = Field(default_factory=dict)
+
+
+class GraphMention(BaseModel):
+    """Provenance link tying a canonical entity to a specific document and ParentChunk."""
+
+    entity_id: str
+    doc_id: str
+    parent_id: str
+    surface_form: str = ""
+    confidence: float = 1.0
+
+
+class GraphRelation(BaseModel):
+    """Typed directed relationship between two canonical entities with chunk provenance."""
+
+    relation_id: str
+    source_id: str
+    target_id: str
+    relation_type: str
+    description: str = ""
+    weight: float = 1.0
+    doc_ids: list[str] = Field(default_factory=list)
+    parent_ids: list[str] = Field(default_factory=list)
+    fiscal_period: str | None = None
+
+
+class GraphCommunity(BaseModel):
+    """Hierarchical Louvain community cluster with summary for Global GraphRAG."""
+
+    community_id: str
+    level: int = 0
+    title: str
+    summary: str
+    entity_ids: list[str] = Field(default_factory=list)
+    top_entities: list[str] = Field(default_factory=list)
+    doc_ids: list[str] = Field(default_factory=list)
+    size: int = 0
+    rank_score: float = 0.0
+    member_digest: str = ""
+
+
+class GraphContext(BaseModel):
+    """Structured subgraph or community bundle returned alongside graph retrieval hits."""
+
+    anchor_entities: list[GraphEntity] = Field(default_factory=list)
+    subgraph_entities: list[GraphEntity] = Field(default_factory=list)
+    relations: list[GraphRelation] = Field(default_factory=list)
+    communities: list[GraphCommunity] = Field(default_factory=list)

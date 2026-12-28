@@ -21,6 +21,7 @@ dependencies = [
     # Vector DB & Retrieval
     "qdrant-client>=1.13.0",
     "datasketch>=1.6.5",
+    "networkx>=3.4",
     "numpy>=2.0.0",
     # Complex Document & Multimodal Parsing
     "pymupdf>=1.25.0",
@@ -134,6 +135,7 @@ module = [
     "extract_msg.*",
     "langchain_azure_ai.*",
     "markdownify.*",
+    "networkx.*",
     "openpyxl.*",
     "paddleocr.*",
     "pptx.*",

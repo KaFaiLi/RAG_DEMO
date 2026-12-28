@@ -45,6 +45,16 @@ def main() -> int:
         help="Skip Vision LLM / OCR calls for embedded & standalone images",
     )
     parser.add_argument(
+        "--skip-graph",
+        action="store_true",
+        help="Skip knowledge graph extraction and community building",
+    )
+    parser.add_argument(
+        "--graph-llm",
+        action="store_true",
+        help="Enable async LLM structured entity/relation extraction over ParentChunks",
+    )
+    parser.add_argument(
         "--reset",
         action="store_true",
         help="Recreate Qdrant collection and clear parent/document SQLite tables before indexing",
@@ -76,6 +86,8 @@ def main() -> int:
             overrides["reranker"] = {"provider": "lexical"}
     if args.embedding_mode:
         overrides.setdefault("embedding", {})["mode"] = args.embedding_mode
+    if args.graph_llm:
+        overrides.setdefault("graph", {})["enable_llm_extraction"] = True
 
     config = load_config(config_path=args.config, overrides=overrides or None)
     if (
@@ -98,6 +110,7 @@ def main() -> int:
             raw_dir=Path(args.raw_dir) if args.raw_dir else None,
             reset=args.reset,
             skip_vision=args.skip_vision,
+            skip_graph=args.skip_graph,
             limit=args.limit,
             force_reindex=args.force_reindex,
             embedding_mode=args.embedding_mode,
