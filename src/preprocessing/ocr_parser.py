@@ -6,11 +6,10 @@ import logging
 from collections.abc import Sequence
 from pathlib import Path
 
-import pdfplumber
-import pymupdf
-
+from src.config import PdfParsingConfig
 from src.preprocessing.image_processor import save_image_asset
-from src.schemas import DocumentMetadata, ImageAsset, RawDocument
+from src.preprocessing.pdf_layout import extract_pdf_layout
+from src.schemas import DocumentMetadata, RawDocument
 
 logger = logging.getLogger(__name__)
 
@@ -41,129 +40,48 @@ def parse_pdf_document(
     min_image_height: int = 80,
     max_images_per_doc: int = 12,
     source_url: str | None = None,
+    options: PdfParsingConfig | None = None,
 ) -> RawDocument:
-    """Parse native and scanned PDFs into structured Markdown preserving tables and images.
+    """Parse digital, scanned, hybrid, and multi-column PDFs into structured Markdown.
 
-    Strategy per page:
-    - Extract tables via ``pdfplumber`` and render them as Markdown tables.
-    - Extract text via PyMuPDF (``fitz``) keeping natural reading layout.
-    - Extract embedded raster images to ``images_root/<doc_id>/``.
-    - If a page has very little selectable text (< 40 chars), render the full page at 180 DPI
-      as an ``ImageAsset`` so Vision LLM / OCR can read scanned tables and text.
+    Uses PyMuPDF's unified coordinate space (``src.preprocessing.pdf_layout``) for text,
+    tables, images, and vector drawings so tables are de-duplicated against prose and every
+    element is emitted in natural reading order.
     """
-    doc_images_dir = images_root / doc_id
-    images: list[ImageAsset] = []
-    seen_img_hashes: set[str] = set()
-    page_blocks: list[str] = []
-    has_tables = False
-    img_idx = 0
-
-    pdf = pymupdf.open(str(path))
-    try:
-        total_pages = len(pdf)
-        pdf_title = (pdf.metadata or {}).get("title") or path.stem.replace("_", " ").title()
-
-        with pdfplumber.open(str(path)) as plumber_pdf:
-            for page_index in range(total_pages):
-                page_num = page_index + 1
-                fitz_page = pdf[page_index]
-                page_text = fitz_page.get_text("text").strip()
-
-                # Table extraction via pdfplumber (handles bordered & aligned financial tables)
-                md_tables: list[str] = []
-                if page_index < len(plumber_pdf.pages):
-                    p_page = plumber_pdf.pages[page_index]
-                    try:
-                        tables = p_page.extract_tables() or []
-                    except Exception as exc:
-                        logger.debug(
-                            "pdfplumber table extract error p.%d of %s: %s",
-                            page_num,
-                            path.name,
-                            exc,
-                        )
-                        tables = []
-                    for tbl in tables:
-                        md_tbl = rows_to_markdown_table(tbl)
-                        if md_tbl:
-                            md_tables.append(md_tbl)
-                            has_tables = True
-
-                # Extract embedded images (deduplicated by sha256)
-                page_img_notes: list[str] = []
-                if len(images) < max_images_per_doc:
-                    for img_info in fitz_page.get_images(full=True):
-                        if len(images) >= max_images_per_doc:
-                            break
-                        xref = img_info[0]
-                        try:
-                            base = pdf.extract_image(xref)
-                            img_bytes = base.get("image")
-                            if not img_bytes:
-                                continue
-                            asset = save_image_asset(
-                                data=img_bytes,
-                                out_dir=doc_images_dir,
-                                parent_doc_id=doc_id,
-                                source_location=f"page_{page_num}",
-                                index=img_idx,
-                                min_width=min_image_width,
-                                min_height=min_image_height,
-                            )
-                            if asset and asset.sha256 not in seen_img_hashes:
-                                seen_img_hashes.add(asset.sha256)
-                                images.append(asset)
-                                img_idx += 1
-                                page_img_notes.append(f"[IMAGE_REF:{asset.image_id}]")
-                            elif asset:
-                                Path(asset.image_path).unlink(missing_ok=True)
-                        except Exception:
-                            continue
-
-                # Scanned page detection: low selectable text triggers full-page rasterization
-                if len(page_text) < 40 and len(images) < max_images_per_doc:
-                    pix = fitz_page.get_pixmap(dpi=180)
-                    asset = save_image_asset(
-                        data=pix.tobytes("png"),
-                        out_dir=doc_images_dir,
-                        parent_doc_id=doc_id,
-                        source_location=f"scanned_page_{page_num}",
-                        index=img_idx,
-                        min_width=min_image_width,
-                        min_height=min_image_height,
-                    )
-                    if asset:
-                        images.append(asset)
-                        img_idx += 1
-                        page_img_notes.append(f"[IMAGE_REF:{asset.image_id}]")
-
-                parts = [f"## Page {page_num}"]
-                if page_text:
-                    parts.append(page_text)
-                for t_idx, md_tbl in enumerate(md_tables, start=1):
-                    parts.append(f"### Extracted Table {page_num}.{t_idx}\n{md_tbl}")
-                if page_img_notes:
-                    parts.append("\n".join(page_img_notes))
-                page_blocks.append("\n\n".join(parts))
-    finally:
-        pdf.close()
+    cfg = options or PdfParsingConfig()
+    result = extract_pdf_layout(
+        path=path,
+        doc_id=doc_id,
+        images_root=images_root,
+        options=cfg,
+        rows_to_markdown_table_fn=rows_to_markdown_table,
+        min_image_width=min_image_width,
+        min_image_height=min_image_height,
+        max_images_per_doc=max_images_per_doc,
+    )
 
     metadata = DocumentMetadata(
         doc_id=doc_id,
-        title=pdf_title.strip() or path.stem,
+        title=result.pdf_title,
         source_path=str(path),
         file_format="pdf",
         source_url=source_url,
-        total_pages=total_pages,
-        has_tables=has_tables,
-        has_images=len(images) > 0,
-        image_count=len(images),
+        total_pages=result.total_pages,
+        has_tables=result.has_tables,
+        has_images=len(result.images) > 0,
+        image_count=len(result.images),
+        extra={
+            "pdf_page_kinds": result.page_kinds,
+            "pdf_tables_detected": result.tables_detected,
+            "pdf_running_lines_removed": result.running_lines_removed,
+            "pdf_fallback_pages": result.fallback_pages,
+        },
     )
     return RawDocument(
         doc_id=doc_id,
-        content="\n\n".join(page_blocks),
+        content="\n\n".join(result.page_blocks),
         metadata=metadata,
-        images=images,
+        images=result.images,
     )
 
 
