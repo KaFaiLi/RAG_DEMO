@@ -9,6 +9,7 @@ from pathlib import Path
 from typing import Any
 
 from langchain_core.callbacks import CallbackManagerForRetrieverRun
+from langchain_core.decisions import BaseDecisionModel
 from langchain_core.documents import Document
 from langchain_core.retrievers import BaseRetriever
 from pydantic import ConfigDict
@@ -20,10 +21,12 @@ from src.embedding.embedder import CachedBatchEmbedder
 from src.indexing.bm25 import BM25SparseEncoder
 from src.indexing.parent_store import ParentStore
 from src.indexing.vector_store import QdrantHybridStore
-from src.llm_factory import create_chat_llm, create_embeddings
+from src.llm_factory import create_chat_llm, create_decision_model, create_embeddings
 from src.preprocessing.deduplicator import MinHashDeduplicator
 from src.preprocessing.image_processor import ImageAnalyzer
 from src.preprocessing.metadata_extractor import enrich_metadata
+from src.preprocessing.ocr_backends import create_ocr_backend
+from src.preprocessing.ocr_router import create_route_decider
 from src.preprocessing.qa_sampler import export_qa_sample
 from src.preprocessing.router import parse_directory
 from src.retrieval.hybrid_search import HybridSearcher
@@ -94,6 +97,8 @@ class EnterpriseRAGPipeline:
             if (enable_llm_components and config.preprocessing.enable_vision_descriptions)
             else None
         )
+        self.decision_model: BaseDecisionModel | None = None
+        self.decision_model_version: str = ""
 
         self.query_optimizer = QueryOptimizer(
             config=config.query_optimizer,
@@ -125,17 +130,41 @@ class EnterpriseRAGPipeline:
         target_dir = raw_dir or self.config.resolve_path(self.config.project.raw_data_dir)
         prep = self.config.preprocessing
 
-        ocr_engine = "none" if skip_vision else prep.ocr_engine
-        if ocr_engine == "azure_vision" and self.config.llm.provider == "mock":
+        ocr_engine = (
+            "none" if (skip_vision or not prep.enable_vision_descriptions) else prep.ocr_engine
+        )
+        if ocr_engine in {"azure_vision", "hybrid"} and self.config.llm.provider == "mock":
             # Never pretend mock chat produces vision captions
             ocr_engine = "none"
 
+        if (
+            ocr_engine == "hybrid"
+            and prep.routing_decider != "heuristic"
+            and self.decision_model is None
+        ):
+            self.decision_model, self.decision_model_version = create_decision_model(self.config)
+
+        ocr_backend = (
+            create_ocr_backend(self.config) if ocr_engine in {"hybrid", "paddleocr"} else None
+        )
+        route_decider = (
+            create_route_decider(
+                self.config,
+                decision_model=self.decision_model,
+                decider_version=self.decision_model_version,
+            )
+            if ocr_engine == "hybrid"
+            else None
+        )
+
         analyzer = ImageAnalyzer(
             ocr_engine=ocr_engine,
-            vision_llm=self.vision_llm if ocr_engine == "azure_vision" else None,
+            vision_llm=self.vision_llm if ocr_engine in {"azure_vision", "hybrid"} else None,
             vision_model_version=self.config.llm.vision_model_name,
             cache=self.vision_cache,
             enhance_for_ocr=prep.enhance_images_for_ocr,
+            ocr_backend=ocr_backend,
+            route_decider=route_decider,
         )
 
         # Stage 1: Parse complex multimodal files
@@ -235,6 +264,8 @@ class EnterpriseRAGPipeline:
             "embedding_stats": embed_stats,
             "embedding_model": self.embed_model_version,
             "vision_engine": ocr_engine,
+            "ocr_backend": ocr_backend.version if ocr_backend is not None else None,
+            "image_routing_counts": dict(analyzer.route_counts),
             "total_images_extracted": sum(len(d.images) for d in docs_to_chunk),
             "formats": _count_formats(docs_to_chunk),
         }

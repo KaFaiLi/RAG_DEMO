@@ -19,10 +19,19 @@ azure_openai:
   api_version_default: "2025-04-01-preview"
   max_retries: 4
   timeout_seconds: 60
-  temperature: 0.0
+  temperature: null                 # Omit for fixed-temp models (gpt-6-luna, o1/o3); set e.g. 0.0 for gpt-4o
 
 preprocessing:
-  ocr_engine: "azure_vision"        # "azure_vision" | "paddleocr" | "none"
+  ocr_engine: "azure_vision"        # "hybrid" | "azure_vision" | "paddleocr" | "none"
+  ocr_backend: "paddleocr"          # Pluggable OCR backend: "paddleocr" | "deepseek_ocr" | "http_ocr"
+  ocr_api_url: null                 # Optional REST endpoint for "http_ocr" or "deepseek_ocr"
+  ocr_model_name: "deepseek-ocr"    # Model name when using OpenAI-compatible OCR endpoints
+  routing_decider: "azure_decisions" # "azure_decisions" | "openai_decisions" | "heuristic"
+  decision_min_confidence: 0.75     # Escalate low-confidence OCR decisions to Vision LLM
+  decision_fallback_route: "vision" # Fallback route on decider timeout/error: "ocr" | "vision" | "ocr_plus_vision"
+  hybrid_min_ocr_chars: 40          # Heuristic fallback threshold
+  hybrid_min_ocr_confidence: 0.85   # Heuristic fallback threshold
+  hybrid_min_text_area_ratio: 0.08  # Heuristic fallback threshold
   enable_vision_descriptions: true
   max_images_per_doc: 25            # Cap Vision LLM calls per deck/report (covers full earnings decks)
   min_image_width: 120              # Skip tiny icons/logos/bullet images
@@ -76,6 +85,7 @@ llm:
   model_name: "gpt-4o"
   fast_model_name: "gpt-4o-mini"
   vision_model_name: "gpt-4o"
+  decisions_model_name: "gpt-6-luna"
 
 vector_store:
   backend: "qdrant"                 # "qdrant" (local disk or server URL)

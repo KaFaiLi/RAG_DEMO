@@ -25,6 +25,10 @@ class ImageAsset(BaseModel):
     description: str | None = None
     ocr_text: str | None = None
     vision_model: str | None = None
+    routing_decision: str | None = None
+    image_category: str | None = None
+    routing_confidence: float | None = None
+    ocr_confidence: float | None = None
 
 
 class AttachmentAsset(BaseModel):

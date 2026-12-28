@@ -91,10 +91,12 @@ RAG_DEMO/
 │   ├── config.py                   # Pydantic Settings + YAML loader
 │   ├── schemas.py                  # Pydantic v2 data contracts
 │   ├── cache.py                    # SQLite embedding & vision description caches
-│   ├── llm_factory.py              # LangChain AzureChatOpenAI / AzureOpenAIEmbeddings (+ mock)
+│   ├── llm_factory.py              # LangChain AzureChatOpenAI, AzureOpenAIEmbeddings & Azure Decisions API (+ mock)
 │   ├── pipeline.py                 # End-to-end orchestration + LangChain BaseRetriever
 │   ├── preprocessing/
-│   │   ├── image_processor.py      # Pillow/NumPy enhancement, table-line detection, Vision/OCR
+│   │   ├── image_processor.py      # Pillow/NumPy enhancement, table-line detection, ImageAnalyzer (hybrid / Vision / OCR)
+│   │   ├── ocr_backends.py         # Pluggable OCRBackend registry (PaddleOCR v3/v2, DeepSeek-OCR, HTTP OCR)
+│   │   ├── ocr_router.py           # LangChain Decisions API router (ocr / vision / ocr_plus_vision / skip_decorative) & HeuristicDecider
 │   │   ├── ocr_parser.py           # PyMuPDF + pdfplumber PDF & standalone image parser
 │   │   ├── office_parsers.py       # XLSX, PPTX, DOCX, MSG, EML parsers
 │   │   ├── router.py               # Format dispatcher + recursive email attachments
@@ -151,6 +153,7 @@ Required variables for default `provider="azure"`:
 - `AZURE_OPENAI_CHAT_DEPLOYMENT` (e.g., `gpt-4o`)
 - `AZURE_OPENAI_FAST_CHAT_DEPLOYMENT` (e.g., `gpt-4o-mini`)
 - `AZURE_OPENAI_VISION_DEPLOYMENT` (e.g., `gpt-4o`)
+- `AZURE_OPENAI_DECISIONS_DEPLOYMENT` (optional, e.g., `gpt-6-luna`, used when `preprocessing.ocr_engine: "hybrid"`)
 - `AZURE_OPENAI_EMBEDDING_DEPLOYMENT` (e.g., `text-embedding-3-large`)
 
 > Note: When Azure credentials are missing, `provider="azure"` fails loudly with an explicit `AzureConfigError` instead of silently falling back to fake vectors.

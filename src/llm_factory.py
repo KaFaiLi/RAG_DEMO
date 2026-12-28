@@ -18,11 +18,23 @@ import re
 from typing import Any
 
 from langchain_core.callbacks import CallbackManagerForLLMRun
+from langchain_core.decisions import BaseDecisionModel
+from langchain_core.decisions.types import (
+    Answer,
+    Choice,
+    ChoiceAnswer,
+    ClassifierResponse,
+    Noul,
+    NoulAnswer,
+    Question,
+    State,
+)
 from langchain_core.embeddings import Embeddings
 from langchain_core.language_models.chat_models import BaseChatModel
 from langchain_core.messages import AIMessage, BaseMessage
 from langchain_core.outputs import ChatGeneration, ChatResult
 from langchain_openai import AzureChatOpenAI, AzureOpenAIEmbeddings
+from langchain_openai.decisions import OpenAIClassifier
 from pydantic import SecretStr
 
 from src.config import AppConfig
@@ -145,6 +157,121 @@ class DeterministicMockChatModel(BaseChatModel):
         return ChatResult(generations=[ChatGeneration(message=AIMessage(content=reply))])
 
 
+class DeterministicMockDecisionModel(BaseDecisionModel):
+    """Offline deterministic LangChain ``BaseDecisionModel`` for unit tests and CI."""
+
+    model: str = "mock-decisions"
+    default_route: str = "ocr"
+    default_category: str = "text_scan"
+    default_confidence: float = 0.92
+    default_noul: float = 0.25
+
+    @property
+    def _provider(self) -> str:
+        return "mock"
+
+    def _classify(self, state: State, questions: dict[str, Question]) -> ClassifierResponse:
+        answers: dict[str, Answer] = {}
+        for q_name, question in questions.items():
+            if isinstance(question, Choice):
+                criteria = question.criteria
+                keys = list(criteria.keys())
+                if q_name == "route" and self.default_route in keys:
+                    chosen = self.default_route
+                elif q_name == "image_category" and self.default_category in keys:
+                    chosen = self.default_category
+                else:
+                    chosen = keys[0]
+                remaining = max(0.0, 1.0 - self.default_confidence)
+                other_count = max(1, len(keys) - 1)
+                probs = {
+                    k: (self.default_confidence if k == chosen else remaining / other_count)
+                    for k in keys
+                }
+                answers[q_name] = ChoiceAnswer(
+                    type="choice",
+                    choice=chosen,
+                    probabilities=probs,
+                    confidence=self.default_confidence,
+                )
+            elif isinstance(question, Noul):
+                answers[q_name] = NoulAnswer(type="noul", noul=self.default_noul)
+        return ClassifierResponse(model=self.model, answers=answers)
+
+
+def create_decision_model(
+    config: AppConfig,
+    decider_type: str | None = None,
+) -> tuple[BaseDecisionModel, str]:
+    """Create a LangChain ``BaseDecisionModel`` (Azure Decisions API, OpenAI, or mock).
+
+    Returns ``(decision_model, version_string)``.
+    """
+    selected = decider_type or config.preprocessing.routing_decider
+    if config.llm.provider == "mock":
+        return DeterministicMockDecisionModel(), "mock-decisions-v1"
+
+    if selected == "openai_decisions":
+        api_key = _clean_env("OPENAI_API_KEY")
+        if not api_key:
+            raise AzureConfigError("Missing OPENAI_API_KEY for routing_decider='openai_decisions'.")
+        base_url = _clean_env("OPENAI_BASE_URL")
+        model_name = _clean_env("OPENAI_DECISIONS_MODEL") or config.llm.decisions_model_name
+        kwargs: dict[str, Any] = {
+            "model": model_name,
+            "api_key": SecretStr(api_key),
+            "timeout": float(config.azure_openai.timeout_seconds),
+            "max_retries": config.azure_openai.max_retries,
+        }
+        if base_url:
+            kwargs["base_url"] = base_url
+        return OpenAIClassifier(**kwargs), f"openai_decisions:{model_name}"
+
+    # Default: Azure Foundry / Azure OpenAI Decisions API (/openai/v1/decisions)
+    from langchain_azure_ai.decisions import AzureAIOpenAIApiDecisionsClassifier
+
+    decisions_endpoint = _clean_env("AZURE_OPENAI_DECISIONS_ENDPOINT")
+    if not decisions_endpoint:
+        raw_endpoint = _clean_env("AZURE_OPENAI_ENDPOINT")
+        if not raw_endpoint:
+            raise AzureConfigError(
+                "Missing AZURE_OPENAI_ENDPOINT (or AZURE_OPENAI_DECISIONS_ENDPOINT) "
+                "for Azure Decisions API."
+            )
+        base = raw_endpoint.rstrip("/")
+        decisions_endpoint = base if base.endswith("/openai/v1") else f"{base}/openai/v1"
+
+    deployment = _clean_env("AZURE_OPENAI_DECISIONS_DEPLOYMENT") or config.llm.decisions_model_name
+
+    credential: Any
+    if _use_entra_id():
+        try:
+            from azure.identity import DefaultAzureCredential
+        except ImportError as exc:
+            raise AzureConfigError(
+                "AZURE_OPENAI_USE_ENTRA_ID=true requires azure-identity. "
+                "Install it with: uv sync --extra azure-identity"
+            ) from exc
+        credential = DefaultAzureCredential()
+    else:
+        api_key = _clean_env("AZURE_OPENAI_API_KEY")
+        if not api_key:
+            raise AzureConfigError(
+                "Missing AZURE_OPENAI_API_KEY for Azure Decisions API "
+                "(or set AZURE_OPENAI_USE_ENTRA_ID=true)."
+            )
+        credential = api_key
+
+    classifier: BaseDecisionModel = AzureAIOpenAIApiDecisionsClassifier(
+        model=deployment,
+        endpoint=decisions_endpoint,
+        credential=credential,
+        timeout=float(config.azure_openai.timeout_seconds),
+        max_retries=config.azure_openai.max_retries,
+    )
+    return classifier, f"azure_decisions:{deployment}"
+
+
 def create_chat_llm(
     config: AppConfig,
     role: str = "chat",
@@ -155,7 +282,10 @@ def create_chat_llm(
     Args:
         config: Loaded ``AppConfig``.
         role: ``"chat"`` | ``"fast"`` | ``"vision"``.
-        temperature: Override default sampling temperature.
+        temperature: Optional sampling temperature override. When ``None`` (and
+            ``config.azure_openai.temperature`` is ``None``), ``temperature`` is
+            omitted so fixed-temperature deployments (e.g., ``gpt-6-luna``, ``o1``/``o3``)
+            use their model default.
     """
     if config.llm.provider == "mock":
         return DeterministicMockChatModel(model_name=f"mock-{role}")
@@ -182,11 +312,11 @@ def create_chat_llm(
     deployment, _ = deployment_map[role]
     temp = config.azure_openai.temperature if temperature is None else temperature
 
-    return AzureChatOpenAI(
-        azure_deployment=deployment,
-        temperature=temp,
-        **common,
-    )
+    chat_kwargs: dict[str, Any] = {"azure_deployment": deployment, **common}
+    if temp is not None:
+        chat_kwargs["temperature"] = temp
+
+    return AzureChatOpenAI(**chat_kwargs)
 
 
 def create_embeddings(config: AppConfig) -> tuple[Embeddings, str]:
