@@ -53,8 +53,10 @@ uv run python scripts/run_eval.py --provider mock
 uv run python scripts/download_corpus.py
 # Optional subset: uv run python scripts/download_corpus.py --formats xlsx pdf --concurrency 6 --force
 
-# 2. Ingest corpus (add --reset when switching embedding models/dimensions; add --skip-vision for fast text-only runs)
+# 2. Ingest corpus (default embedding.mode="async"; add --reset when switching embedding models/dims; add --embedding-mode azure_batch for Azure OpenAI v1 Batch API)
 uv run python scripts/run_ingest.py --reset
+uv run python scripts/run_ingest.py --reset --embedding-mode azure_batch
+uv run python scripts/run_ingest.py --embedding-mode azure_batch --resume-batch <batch_id>
 
 # 3. Query: ranked retrieval mode or LangChain v1 create_agent analyst mode
 uv run python scripts/run_query.py "Microsoft FY26 Q4 revenue" --company Microsoft --search-mode hybrid_rerank --top-k 5
@@ -97,9 +99,9 @@ config/config.yaml                # Default hyperparameters, paths, and provider
 src/
 ├── config.py                     # AppConfig (Pydantic v2) + load_config() (YAML + .env + deep-merge overrides)
 ├── schemas.py                    # Pydantic v2 contracts (RawDocument, ParentChunk, ChildChunk, RetrievalFilter, etc.)
-├── llm_factory.py                # create_chat_llm(), create_embeddings(), create_decision_model() (Azure OpenAI / Decisions API / mocks)
-├── cache.py                      # Thread-safe SQLite WAL caches: EmbeddingCache & VisionDescriptionCache
-├── pipeline.py                   # EnterpriseRAGPipeline facade (ingest/retrieve/close) & EnterpriseHybridRetriever
+├── llm_factory.py                # create_chat_llm(), create_embeddings(), create_azure_v1_batch_client(), create_async_azure_v1_batch_client(), create_decision_model()
+├── cache.py                      # Thread-safe SQLite WAL caches: EmbeddingCache (v2 float32 BLOB, LRU/prune/stats) & VisionDescriptionCache
+├── pipeline.py                   # EnterpriseRAGPipeline facade (ingest/aingest/retrieve/aretrieve/close) & EnterpriseHybridRetriever (sync + async)
 ├── preprocessing/
 │   ├── router.py                 # Format dispatcher, make_doc_id(), manifest lookup, recursive email attachments (_depth < 2)
 │   ├── office_parsers.py         # XLSX (sheet priority, multi-row merged headers, col cap, formula diagnostics), PPTX, DOCX, MSG, EML
@@ -115,7 +117,10 @@ src/
 ├── chunking/
 │   ├── parent_child.py           # Structure- & table-aware ParentChildChunker (~1024-tok parents capped at 1200; exact per-child slide/page/sheet metadata, ~256-tok children w/ context prefix)
 │   └── table_splitter.py         # Row-wise Markdown table splitter repeating header + separator in every parent & child chunk
-├── embedding/embedder.py         # CachedBatchEmbedder (in-call dedup, tenacity retry, ThreadPoolExecutor, SQLite persistence)
+├── embedding/
+│   ├── embedder.py               # Async & sync CachedBatchEmbedder (token-budget batching, transient-only retries, 429 cooldown gate, bisect-on-400)
+│   ├── azure_batch.py            # Offline AzureBatchEmbedder targeting strictly Azure OpenAI v1 /v1/embeddings (50k sharding, atomic resume state)
+│   └── contextual.py             # Optional async ContextualEnricher (no-op when disabled/mock, SQLite-cached)
 ├── indexing/
 │   ├── bm25.py                   # Persisted BM25SparseEncoder (EN financial numbers/tickers + CJK bigrams)
 │   ├── parent_store.py           # SQLite ParentStore for ParentChunk hydration + indexed document/image catalog
@@ -173,7 +178,7 @@ data/
   - Local-disk `QdrantClient(path=...)` holds an exclusive file lock on `data/qdrant_storage`, and `EmbeddingCache`, `VisionDescriptionCache`, and `ParentStore` maintain open SQLite WAL connections.
   - Always wrap `EnterpriseRAGPipeline` (or direct `QdrantHybridStore` / SQLite store instances in tests) in `try: ... finally: pipeline.close()` so file locks release cleanly and parallel processes or `pytest` `tmp_path` teardown do not fail on Windows.
 - **Cache Keys & Idempotent Re-Ingestion**:
-  - Embedding cache keys follow `sha256(normalize_text_for_cache(text)):model_version`; image vision cache keys follow `sha256(image_bytes):{ocr_engine}:{vision_model_version}`. Bump or scope `model_version` if changing embedding/vision models or dimensions.
+  - Embedding cache v2 (`PRAGMA user_version = 2`, `float32` BLOB storage) uses role-namespaced keys `{role}:{sha256(normalize_text_for_cache(text))}:{model_version}` (`role` in `{"doc", "query"}`) and a canonical `model_version` (`azure:{model_name}:{dims}` + optional instruction hash) shared across real-time and Azure Batch deployments. Legacy v1 JSON-vector cache DBs fail loudly with rebuild instructions. Image vision cache keys follow `sha256(image_bytes):{ocr_engine}:{vision_model_version}`.
   - Qdrant points use deterministic `uuid.uuid5(_NAMESPACE, child_id)`. Both `QdrantHybridStore.upsert_chunks` and `ParentStore.upsert_parents` delete existing records for the incoming `doc_id`s before inserting so re-ingesting an edited document leaves zero stale chunks.
 - **Deterministic `doc_id` Alignment with Golden Evaluation**:
   - `make_doc_id()` in `src/preprocessing/router.py` slugifies filenames (and prefixes recursive email attachments with `{parent_email_doc_id}__`). `data/eval/golden.jsonl` expects these exact `doc_id`s in `expected_doc_ids` and `relevance_grades`. Do not alter `make_doc_id()` slug formatting without auditing `data/eval/golden.jsonl`.

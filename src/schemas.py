@@ -216,3 +216,20 @@ class EvalReport(BaseModel):
     ndcg_at_10: float
     bad_case_count: int
     avg_latency_ms: float = 0.0
+
+
+class EmbeddingBatchState(BaseModel):
+    """Atomically persisted state for resumable Azure OpenAI v1 Batch embedding jobs."""
+
+    batch_ids: list[str] = Field(default_factory=list)
+    input_file_ids: list[str] = Field(default_factory=list)
+    output_file_ids: dict[str, str] = Field(default_factory=dict)
+    error_file_ids: dict[str, str] = Field(default_factory=dict)
+    model_version: str
+    expected_dims: int
+    endpoint: str = "/v1/embeddings"
+    deployment: str
+    custom_id_to_cache_key: dict[str, str] = Field(default_factory=dict)
+    status: str = "submitted"
+    created_at: str = Field(default_factory=lambda: datetime.now(UTC).isoformat())
+    updated_at: str = Field(default_factory=lambda: datetime.now(UTC).isoformat())

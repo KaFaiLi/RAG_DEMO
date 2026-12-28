@@ -11,10 +11,12 @@ Supports:
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import math
 import os
 import re
+from collections.abc import Awaitable, Callable
 from typing import Any
 
 from langchain_core.callbacks import CallbackManagerForLLMRun
@@ -35,6 +37,7 @@ from langchain_core.messages import AIMessage, BaseMessage
 from langchain_core.outputs import ChatGeneration, ChatResult
 from langchain_openai import AzureChatOpenAI, AzureOpenAIEmbeddings
 from langchain_openai.decisions import OpenAIClassifier
+from openai import AsyncOpenAI, OpenAI
 from pydantic import SecretStr
 
 from src.config import AppConfig
@@ -319,13 +322,105 @@ def create_chat_llm(
     return AzureChatOpenAI(**chat_kwargs)
 
 
+def build_embedding_model_version(config: AppConfig) -> str:
+    """Build a canonical embedding ``model_version`` shared by real-time and Batch API paths."""
+    if config.embedding.provider == "mock":
+        return f"mock-hash-v1-{config.embedding.mock_dimensions}d"
+    dims = config.embedding.active_dimensions
+    base = f"azure:{config.embedding.model_name}:{dims}"
+    if config.embedding.query_instruction or config.embedding.document_instruction:
+        instr_payload = (
+            f"q={config.embedding.query_instruction}\nd={config.embedding.document_instruction}"
+        )
+        instr_hash = hashlib.sha256(instr_payload.encode("utf-8")).hexdigest()[:8]
+        return f"{base}:instr-{instr_hash}"
+    return base
+
+
+def _resolve_azure_v1_base_url() -> str:
+    """Resolve ``AZURE_OPENAI_ENDPOINT`` to an Azure OpenAI v1 base URL ending in ``/openai/v1/``."""
+    raw_endpoint = _clean_env("AZURE_OPENAI_ENDPOINT")
+    if not raw_endpoint:
+        raise AzureConfigError(
+            "Missing required Azure OpenAI environment variable(s): AZURE_OPENAI_ENDPOINT. "
+            "Copy .env.example to .env and configure your Azure OpenAI endpoint."
+        )
+    base = raw_endpoint.rstrip("/")
+    if base.endswith("/openai/v1"):
+        return f"{base}/"
+    return f"{base}/openai/v1/"
+
+
+def _resolve_azure_batch_deployment() -> str:
+    """Resolve the Azure OpenAI Batch deployment name with fallback to embedding deployment."""
+    deployment = _clean_env("AZURE_OPENAI_EMBEDDING_BATCH_DEPLOYMENT") or _clean_env(
+        "AZURE_OPENAI_EMBEDDING_DEPLOYMENT"
+    )
+    if not deployment:
+        raise AzureConfigError(
+            "Missing AZURE_OPENAI_EMBEDDING_BATCH_DEPLOYMENT (and fallback "
+            "AZURE_OPENAI_EMBEDDING_DEPLOYMENT) in environment / .env."
+        )
+    return deployment
+
+
+def _get_entra_id_token_provider() -> Callable[[], str]:
+    try:
+        from azure.identity import DefaultAzureCredential, get_bearer_token_provider
+    except ImportError as exc:
+        raise AzureConfigError(
+            "AZURE_OPENAI_USE_ENTRA_ID=true requires azure-identity. "
+            "Install it with: uv sync --extra azure-identity"
+        ) from exc
+    provider: Callable[[], str] = get_bearer_token_provider(
+        DefaultAzureCredential(), "https://cognitiveservices.azure.com/.default"
+    )
+    return provider
+
+
+def _resolve_azure_v1_sync_api_key() -> str | Callable[[], str]:
+    if _use_entra_id():
+        return _get_entra_id_token_provider()
+
+    api_key = _clean_env("AZURE_OPENAI_API_KEY")
+    if not api_key:
+        raise AzureConfigError(
+            "Missing required Azure OpenAI environment variable(s): AZURE_OPENAI_API_KEY. "
+            "Copy .env.example to .env and configure your API key (or set "
+            "AZURE_OPENAI_USE_ENTRA_ID=true)."
+        )
+    return api_key
+
+
+def _resolve_azure_v1_async_api_key() -> str | Callable[[], Awaitable[str]]:
+    if _use_entra_id():
+        sync_provider = _get_entra_id_token_provider()
+
+        async def _async_token_provider() -> str:
+            return await asyncio.to_thread(sync_provider)
+
+        return _async_token_provider
+
+    api_key = _clean_env("AZURE_OPENAI_API_KEY")
+    if not api_key:
+        raise AzureConfigError(
+            "Missing required Azure OpenAI environment variable(s): AZURE_OPENAI_API_KEY. "
+            "Copy .env.example to .env and configure your API key (or set "
+            "AZURE_OPENAI_USE_ENTRA_ID=true)."
+        )
+    return api_key
+
+
 def create_embeddings(config: AppConfig) -> tuple[Embeddings, str]:
     """Create a LangChain embeddings instance and return ``(embeddings, model_version)``."""
+    model_version = build_embedding_model_version(config)
     if config.embedding.provider == "mock":
         dims = config.embedding.mock_dimensions
-        return DeterministicMockEmbeddings(dimensions=dims), f"mock-hash-v1-{dims}d"
+        return DeterministicMockEmbeddings(dimensions=dims), model_version
 
     common = _get_azure_common_kwargs(config)
+    # Single retry layer lives inside CachedBatchEmbedder; disable SDK-level retries here.
+    common["max_retries"] = 0
     deployment = _clean_env("AZURE_OPENAI_EMBEDDING_DEPLOYMENT")
     if not deployment:
         raise AzureConfigError(
@@ -334,7 +429,6 @@ def create_embeddings(config: AppConfig) -> tuple[Embeddings, str]:
         )
 
     dims = config.embedding.active_dimensions
-    model_version = f"azure:{deployment}:{dims}"
     kwargs: dict[str, Any] = {
         "azure_deployment": deployment,
         "model": config.embedding.model_name,
@@ -346,3 +440,39 @@ def create_embeddings(config: AppConfig) -> tuple[Embeddings, str]:
         kwargs["dimensions"] = dims
 
     return AzureOpenAIEmbeddings(**kwargs), model_version
+
+
+def create_azure_v1_batch_client(config: AppConfig) -> tuple[OpenAI, str, str]:
+    """Create a sync OpenAI v1 client targeting Azure ``/openai/v1/`` for Batch embeddings.
+
+    Returns ``(client, batch_deployment, canonical_model_version)``.
+    """
+    base_url = _resolve_azure_v1_base_url()
+    api_key = _resolve_azure_v1_sync_api_key()
+    deployment = _resolve_azure_batch_deployment()
+    model_version = build_embedding_model_version(config)
+    client = OpenAI(
+        base_url=base_url,
+        api_key=api_key,
+        timeout=float(config.azure_openai.timeout_seconds),
+        max_retries=config.azure_openai.max_retries,
+    )
+    return client, deployment, model_version
+
+
+def create_async_azure_v1_batch_client(config: AppConfig) -> tuple[AsyncOpenAI, str, str]:
+    """Create an async OpenAI v1 client targeting Azure ``/openai/v1/`` for Batch embeddings.
+
+    Returns ``(client, batch_deployment, canonical_model_version)``.
+    """
+    base_url = _resolve_azure_v1_base_url()
+    api_key = _resolve_azure_v1_async_api_key()
+    deployment = _resolve_azure_batch_deployment()
+    model_version = build_embedding_model_version(config)
+    client = AsyncOpenAI(
+        base_url=base_url,
+        api_key=api_key,
+        timeout=float(config.azure_openai.timeout_seconds),
+        max_retries=config.azure_openai.max_retries,
+    )
+    return client, deployment, model_version
