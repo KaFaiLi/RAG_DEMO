@@ -57,9 +57,12 @@ milvus = [
 
 [dependency-groups]
 dev = [
+    "mypy>=1.14.0",
+    "pre-commit>=4.4.0",
     "pytest>=8.3.0",
     "pytest-asyncio>=0.25.0",
     "ruff>=0.9.0",
+    "types-pyyaml>=6.0.12",
 ]
 
 [build-system]
@@ -110,3 +113,29 @@ testpaths = ["tests"]
 pythonpath = ["."]
 addopts = "-q --tb=short"
 asyncio_default_fixture_loop_scope = "function"
+
+[tool.mypy]
+python_version = "3.11"
+files = ["src", "scripts", "tests"]
+plugins = ["pydantic.mypy"]
+check_untyped_defs = true
+disallow_untyped_defs = true
+no_implicit_optional = true
+warn_redundant_casts = true
+warn_unused_ignores = true
+pretty = true
+
+[[tool.mypy.overrides]]
+module = [
+    "azure.*",
+    "bs4.*",
+    "datasketch.*",
+    "docx.*",
+    "extract_msg.*",
+    "markdownify.*",
+    "openpyxl.*",
+    "pdfplumber.*",
+    "pptx.*",
+    "pymupdf.*",
+]
+ignore_missing_imports = true

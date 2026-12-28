@@ -173,7 +173,7 @@ class ImageAnalyzer:
 
     def _run_paddle_ocr(self, image_path: Path) -> str:
         ocr = self._get_paddle_ocr()
-        img = Image.open(image_path)
+        img: Image.Image = Image.open(image_path)
         if self.enhance_for_ocr:
             img = enhance_image_for_ocr(img)
         arr = np.asarray(img)

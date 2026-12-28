@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+from collections.abc import Sequence
 from pathlib import Path
 
 import pdfplumber
@@ -14,7 +15,7 @@ from src.schemas import DocumentMetadata, ImageAsset, RawDocument
 logger = logging.getLogger(__name__)
 
 
-def rows_to_markdown_table(rows: list[list[str | None]]) -> str:
+def rows_to_markdown_table(rows: Sequence[Sequence[str | None]]) -> str:
     """Convert extracted table cell rows into a clean GitHub-Flavored Markdown table."""
     cleaned: list[list[str]] = []
     for row in rows:

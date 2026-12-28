@@ -249,6 +249,9 @@ def build_rag_agent(pipeline: EnterpriseRAGPipeline) -> Any:
 
         tools.append(financial_calculator)
 
+    if pipeline.chat_llm is None:
+        raise RuntimeError("build_rag_agent requires enable_llm_components=True on pipeline.")
+
     return create_agent(
         model=pipeline.chat_llm,
         tools=tools,

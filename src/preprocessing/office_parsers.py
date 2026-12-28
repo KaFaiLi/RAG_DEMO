@@ -221,8 +221,8 @@ def parse_xlsx_document(
             # Split merged title banner rows from the main table header row (>=2 *distinct* values)
             banner_lines: list[str] = []
             header_idx = 0
-            for i, r in enumerate(trimmed[:6]):
-                distinct_vals = {c for c in r if c}
+            for i, row_cells in enumerate(trimmed[:6]):
+                distinct_vals = {c for c in row_cells if c}
                 if len(distinct_vals) >= 2:
                     header_idx = i
                     break
@@ -627,16 +627,14 @@ def parse_msg_document(
         msg_date = _safe_msg_field(msg, "date")
 
         body_text = _safe_msg_field(msg, "body")
-        if not body_text and getattr(msg, "htmlBody", None):
-            html_raw = msg.htmlBody
+        if not body_text and (html_raw := getattr(msg, "htmlBody", None)):
             html_str = (
                 html_raw.decode("utf-8", errors="replace")
                 if isinstance(html_raw, (bytes, bytearray))
                 else str(html_raw)
             )
             body_text = _html_to_clean_markdown(html_str)
-        elif not body_text and getattr(msg, "rtfBody", None):
-            rtf_raw = msg.rtfBody
+        elif not body_text and (rtf_raw := getattr(msg, "rtfBody", None)):
             body_text = (
                 rtf_raw.decode("latin-1", errors="replace")
                 if isinstance(rtf_raw, (bytes, bytearray))
@@ -780,7 +778,7 @@ def parse_eml_document(
 
         if disp == "attachment" or (filename and ctype.startswith("image/")):
             payload = part.get_payload(decode=True)
-            if not payload:
+            if not isinstance(payload, bytes) or not payload:
                 continue
             safe_name = (
                 re.sub(r'[\x00-\x1f<>:"/\\|?*]', "_", filename or f"part_{img_idx}").strip(" ._")

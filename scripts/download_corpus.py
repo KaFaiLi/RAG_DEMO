@@ -1423,7 +1423,8 @@ def download_corpus(
     for e in ordered_entries:
         fmt = str(e["file_format"])
         counts_by_format[fmt] = counts_by_format.get(fmt, 0) + 1
-        total_bytes += int(e.get("size_bytes", 0))
+        size_raw = e.get("size_bytes", 0)
+        total_bytes += size_raw if isinstance(size_raw, int) else int(str(size_raw))
 
     manifest = {
         "generated_at": datetime.now(UTC).isoformat(),

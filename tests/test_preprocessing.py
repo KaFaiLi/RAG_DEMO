@@ -123,7 +123,7 @@ def test_parse_pptx_table_chart_notes_and_image(tmp_path: Path) -> None:
     slide.notes_slide.notes_text_frame.text = "Management emphasized strong Azure demand."
 
     pptx_path = tmp_path / "deck.pptx"
-    prs.save(pptx_path)
+    prs.save(str(pptx_path))
 
     doc = parse_pptx_document(pptx_path, "deck", tmp_path / "images")
     assert "## Slide 1: FY26 Q4 Cloud Highlights" in doc.content
@@ -145,7 +145,7 @@ def test_parse_docx_preserves_paragraph_table_order(tmp_path: Path) -> None:
     d.add_paragraph("OUTRO_MARKER after table.")
 
     docx_path = tmp_path / "release.docx"
-    d.save(docx_path)
+    d.save(str(docx_path))
 
     doc = parse_docx_document(docx_path, "release", tmp_path / "images")
     i_intro = doc.content.index("INTRO_MARKER")

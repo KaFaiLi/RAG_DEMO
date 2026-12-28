@@ -209,7 +209,10 @@ Observed results on the real 110-source corpus (**117 parsed documents** includi
 ## Code Quality & Testing
 
 ```bash
-uv run ruff format --check src scripts tests
-uv run ruff check src scripts tests
+uv run pre-commit install
+uv run pre-commit run --all-files
+uv run --locked ruff format --check src scripts tests
+uv run --locked ruff check src scripts tests
+uv run --locked mypy
 uv run pytest
 ```
