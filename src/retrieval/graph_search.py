@@ -388,7 +388,9 @@ class GraphSearcher:
                 pchunk = parent_map.get(pid)
                 if pchunk is None or pid in seen_parents:
                     continue
-                if not matches_retrieval_filter(pchunk.metadata, filters):
+                if not matches_retrieval_filter(
+                    pchunk.metadata, filters, entity_registry=self.entity_registry
+                ):
                     continue
                 chosen_parent = pchunk
                 break

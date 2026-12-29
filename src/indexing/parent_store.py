@@ -615,6 +615,45 @@ class ParentStore:
                 assets.append(ImageAsset.model_validate(item))
         return assets
 
+    def get_document_metadata(
+        self,
+        doc_ids: list[str] | None = None,
+    ) -> dict[str, DocumentMetadata]:
+        """Return ``{doc_id: DocumentMetadata}`` for all or selected indexed documents."""
+        conn = self._get_read_conn()
+        results: dict[str, DocumentMetadata] = {}
+        if doc_ids is None:
+            cur = conn.execute("SELECT doc_id, metadata_json FROM documents")
+            for did, meta_json in cur.fetchall():
+                results[str(did)] = DocumentMetadata.model_validate_json(str(meta_json))
+            return results
+
+        unique_ids = list(dict.fromkeys(doc_ids))
+        for i in range(0, len(unique_ids), 200):
+            batch = unique_ids[i : i + 200]
+            placeholders = ",".join("?" for _ in batch)
+            cur = conn.execute(
+                f"SELECT doc_id, metadata_json FROM documents WHERE doc_id IN ({placeholders})",
+                batch,
+            )
+            for did, meta_json in cur.fetchall():
+                results[str(did)] = DocumentMetadata.model_validate_json(str(meta_json))
+        return results
+
+    def get_image_by_id(self, image_id: str) -> ImageAsset | None:
+        """Look up a single extracted ``ImageAsset`` by exact ``image_id``."""
+        conn = self._get_read_conn()
+        cur = conn.execute(
+            "SELECT images_json FROM documents WHERE image_count > 0 AND images_json LIKE ?",
+            (f"%{image_id}%",),
+        )
+        for (images_json,) in cur.fetchall():
+            for item in json.loads(images_json):
+                asset = ImageAsset.model_validate(item)
+                if asset.image_id == image_id:
+                    return asset
+        return None
+
     # ------------------------------------------------------------------ pre-parse delta state
     def get_source_file_records(self) -> dict[str, tuple[str, str, list[str]]]:
         """Return ``{source_path: (file_sha256, pipeline_sig, produced_doc_ids)}``."""

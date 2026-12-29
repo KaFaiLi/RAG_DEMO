@@ -221,10 +221,18 @@ class QueryOptimizerConfig(BaseModel):
 class AgentConfig(BaseModel):
     max_iterations: int = 8
     default_top_k: int = 6
+    preview_chars: int = 750
+    use_query_optimizer_in_agent: bool = False
+    routing_mode: Literal["auto", "fast_rag", "agentic", "global_map_reduce"] = "auto"
+    enable_verifier: bool = True
+    enable_llm_faithfulness_check: bool = False
+    max_repair_attempts: int = 1
     enable_excel_tool: bool = True
     enable_image_tool: bool = True
+    enable_vision_zoom_tool: bool = True
     enable_calculator_tool: bool = True
     enable_graph_tools: bool = True
+    enable_memory: bool = True
 
 
 class GraphConfig(BaseModel):

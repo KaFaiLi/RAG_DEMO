@@ -44,15 +44,13 @@ flowchart LR
   - **Qdrant Dual Index (`HybridVectorStore` protocol)**: Dense HNSW + Sparse `Modifier.IDF`, configurable on-disk vectors & quantization (`scalar_int8`/`binary`/`product` with rescore/oversampling), single-request native hybrid prefetch + weighted RRF or DBSF, `query_points_groups` doc-level grouping, case-insensitive + company-alias pre-filtering (`msft`/`Microsoft` → `company_aliases`), streaming batch upsert, and optional zero-downtime staging collection + atomic alias swap (`use_collection_aliases: true`).
   - **SQLite v2 `ParentStore` & Incremental Delta/Tombstone Sync**: WAL + `foreign_keys=ON` (`ON DELETE CASCADE`), `ON CONFLICT DO UPDATE` catalog upserts, FTS5 prefix document catalog search (`documents_fts`), ordered `parent_index` with optional ±N neighbor-window hydration, automatic skipping of unchanged documents via composite hash signatures (`--force-reindex` to override), and stale/deleted document tombstone pruning across Qdrant, `ParentStore`, and BM25 stats.
   - Batched multi-query / HyDE dense embedding (`search_multi` / `asearch_multi`), async `aretrieve()` / `BaseRetriever.ainvoke()`, pluggable two-stage reranker (`azure_llm` | `cross_encoder` | `lexical` | `none`) with `pre_rerank_max_chunks_per_doc` diversity capping before `candidate_limit` slicing and `ParentChunk` (+ neighbor) hydration.
-- **Agentic Financial Analyst (`src/agent/rag_agent.py`)**:
-  - Built with LangChain v1 `create_agent` and 5 tools:
-    1. `search_financial_documents` (hybrid RRF + rerank + pre-filters + inline citations)
-    2. `list_indexed_documents` (catalog inspection across formats/companies/dates)
-    3. `inspect_excel_sheet` (direct row/column verification inside `.xlsx` workbooks)
-    4. `inspect_document_images` (Vision/OCR transcripts of embedded charts and slides)
-    5. `financial_calculator` (safe AST-based arithmetic — never `eval()`)
-- **Offline Evaluation & Attribution (`src/evaluation/metrics.py`)**:
-  - Exact `Recall@K`, `Hit Rate@K`, `MRR`, `NDCG@10` (graded relevance), 4-mode ablation (`dense` / `sparse` / `hybrid` / `hybrid_rerank`), and stage-by-stage `bad_cases.jsonl` failure attribution (`coarse_retrieval_miss`, `rrf_fusion_drop`, `reranker_demotion`).
+- **Agentic Financial Analyst & Generation Layer (`src/agent/`)**:
+  - **Adaptive Complexity Routing (`router.py`)**: Routes queries across Fast Cited RAG (`--mode answer`), Global Louvain Map-Reduce (`--mode global`), and the LangChain v1 `create_agent` loop (`--mode agent`, or automatic via `--mode auto`).
+  - **Progressive-Disclosure, ACL-Safe Toolset (`tools.py`, `evidence.py`)**: Shared session `EvidenceLedger` (`[E#]`/`[C#]`) with `parent_id` deduplication, immutable `security_filter` (tenant/ACL/sensitivity + CLI scope) enforcement across all tools, compact search previews + zero-hit diagnostics, `read_chunk_context` neighbor hydration, paginated/searchable `inspect_excel_sheet`, on-demand `ask_document_image`, `get_related_documents` (email ↔ attachment + peer filings), safe AST `financial_calculator`, and 4 GraphRAG tools.
+  - **Verification Gate, Budget Control & Memory (`verifier.py`, `rag_agent.py`)**: `IterationBudgetMiddleware` gracefully strips tools on the final allowed turn (`agent.max_iterations`); deterministic citation & numerical grounding verification with optional LLM faithfulness audit + repair loop; multi-turn `InMemorySaver` memory (`--interactive` / `--thread-id`) and `--stream` progress events.
+- **Offline Retrieval & Generation Evaluation (`src/evaluation/`)**:
+  - Retrieval ablation (`metrics.py` / `scripts/run_eval.py`): `Recall@K`, `Hit Rate@K`, `MRR`, `NDCG@10`, and `bad_cases.jsonl` stage attribution.
+  - Generation & Agentic eval (`agent_metrics.py` / `scripts/run_agent_eval.py`): citation precision/recall, invalid citation rate, numeric accuracy, fact coverage, tool trajectory hit rate, and abstention accuracy.
 
 ---
 

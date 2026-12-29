@@ -183,10 +183,18 @@ query_optimizer:
 agent:
   max_iterations: 8
   default_top_k: 6
+  preview_chars: 750                # Compact progressive-disclosure search snippet length
+  use_query_optimizer_in_agent: false  # Avoid redundant LLM rewrite on agent-crafted sub-queries
+  routing_mode: "auto"              # "auto" | "fast_rag" | "agentic" | "global_map_reduce"
+  enable_verifier: true             # Deterministic citation + numeric grounding gate
+  enable_llm_faithfulness_check: false  # Optional fast_llm faithfulness audit + repair turn
+  max_repair_attempts: 1
   enable_excel_tool: true
   enable_image_tool: true
+  enable_vision_zoom_tool: true     # On-demand Vision-LLM inspection for specific chart questions
   enable_calculator_tool: true
   enable_graph_tools: true
+  enable_memory: true               # InMemorySaver checkpointer for multi-turn sessions
 
 graph:
   enabled: true
