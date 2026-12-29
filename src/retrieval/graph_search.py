@@ -3,15 +3,20 @@
 from __future__ import annotations
 
 import asyncio
+import re
 import time
+from collections.abc import Sequence
+from collections.abc import Set as AbstractSet
 from typing import Any
 
 import networkx as nx
 
+from src.chunking.table_splitter import Block, segment_blocks
 from src.config import GraphConfig
 from src.embedding.embedder import CachedBatchEmbedder
 from src.graph.canonicalizer import EntityCanonicalizer
 from src.graph.protocol import GraphStore
+from src.indexing.bm25 import tokenize_for_bm25
 from src.indexing.entity_registry import (
     CompanyEntityRegistry,
     company_aliases_for,
@@ -25,6 +30,192 @@ from src.schemas import (
     RetrievalFilter,
     SearchTrace,
 )
+
+_WS_RE = re.compile(r"\s+")
+_CITATION_HEADER_RE = re.compile(r"^(\[[^\n]{1,200}\])\n")
+_LONE_HEADING_RE = re.compile(r"^#{1,3}\s+\S[^\n]*$")
+_PARAGRAPH_SPLIT_RE = re.compile(r"\n\s*\n")
+
+
+def _split_long_prose(paragraph: str, budget: int) -> list[str]:
+    """Split an oversized prose paragraph into overlapping windows <= ``budget`` chars."""
+    if len(paragraph) <= budget:
+        return [paragraph]
+
+    windows: list[str] = []
+    stride = max(80, budget // 2)
+    n = len(paragraph)
+    start = 0
+    while start < n:
+        end = min(n, start + budget)
+        if end < n:
+            min_cut = start + int(budget * 0.75)
+            cut = -1
+            for delim in ("\n", ". ", "。", "！", "？", "; ", " "):
+                pos = paragraph.rfind(delim, min_cut, end)
+                if pos != -1:
+                    cut = pos + len(delim)
+                    break
+            if cut > start:
+                end = cut
+        chunk = paragraph[start:end].strip()
+        if chunk:
+            windows.append(chunk)
+        if end >= n:
+            break
+        start = max(start + 1, min(end, start + stride))
+    return windows
+
+
+def _extract_prose_windows(block: Block, budget: int) -> list[str]:
+    """Build contiguous prose candidate windows <= ``budget`` chars, preserving headings."""
+    raw_paras = [p.strip() for p in _PARAGRAPH_SPLIT_RE.split("\n".join(block.lines)) if p.strip()]
+    merged: list[str] = []
+    pending_heading: list[str] = []
+    for para in raw_paras:
+        if _LONE_HEADING_RE.match(para):
+            pending_heading.append(para)
+            continue
+        if pending_heading:
+            para = "\n".join([*pending_heading, para])
+            pending_heading = []
+        merged.append(para)
+    if pending_heading:
+        merged.append("\n".join(pending_heading))
+
+    units: list[str] = []
+    for para in merged:
+        units.extend(_split_long_prose(para, budget))
+
+    if not units:
+        return []
+
+    windows: list[str] = []
+    num_units = len(units)
+    for start in range(num_units):
+        acc = units[start]
+        end = start + 1
+        while end < num_units and len(acc) + 2 + len(units[end]) <= budget:
+            acc = f"{acc}\n\n{units[end]}"
+            end += 1
+        windows.append(acc)
+        if end >= num_units:
+            break
+    return windows
+
+
+def _extract_table_windows(block: Block, budget: int) -> list[str]:
+    """Build Markdown table row-windows <= ``budget`` chars, always repeating table headers."""
+    head_prefix = ""
+    if block.header:
+        sep = block.separator or "|---|"
+        head = f"{block.header}\n{sep}"
+        max_head = max(40, budget // 2)
+        if len(head) > max_head:
+            short_hdr = f"{block.header[: max(20, max_head - 12)].rstrip()} …|"
+            head = f"{short_hdr}\n|---|"
+        head_prefix = f"{head}\n"
+
+    if not block.lines:
+        return [head_prefix.rstrip("\n")[:budget]] if head_prefix else []
+
+    row_budget = max(40, budget - len(head_prefix))
+    windows: list[str] = []
+    num_rows = len(block.lines)
+    start = 0
+    while start < num_rows:
+        rows: list[str] = []
+        used = 0
+        end = start
+        while end < num_rows:
+            row = block.lines[end]
+            add_len = len(row) if not rows else len(row) + 1
+            if rows and used + add_len > row_budget:
+                break
+            if not rows and len(row) > row_budget:
+                rows.append(row[:row_budget])
+                end += 1
+                break
+            rows.append(row)
+            used += add_len
+            end += 1
+        windows.append(f"{head_prefix}" + "\n".join(rows))
+        if end >= num_rows:
+            break
+        span = end - start
+        start = max(start + 1, end - (span // 3))
+    return windows
+
+
+def select_focused_passage_window(
+    text: str,
+    query: str,
+    anchor_terms: Sequence[str] = (),
+    max_chars: int = 1000,
+    *,
+    precomputed_query_tokens: AbstractSet[str] | None = None,
+    precomputed_query_lower: str | None = None,
+) -> str:
+    """Select the highest query/anchor-overlap ~256-token window from a ParentChunk.
+
+    Preserves any leading ``[citation]`` header and Markdown table column headers so
+    graph-discovered parents match Qdrant ``ChildChunk`` length during reranking while
+    full parent context continues to hydrate from ``ParentStore`` afterwards.
+    """
+    if not text or len(text) <= max_chars:
+        return text
+
+    citation_header = ""
+    body = text
+    match = _CITATION_HEADER_RE.match(text)
+    if match is not None:
+        citation_header = match.group(1)
+        body = text[match.end() :]
+
+    overhead = len(citation_header) + 1 if citation_header else 0
+    body_budget = max(120, max_chars - overhead)
+
+    candidates: list[str] = []
+    for block in segment_blocks(body):
+        if block.kind == "table":
+            candidates.extend(_extract_table_windows(block, body_budget))
+        else:
+            candidates.extend(_extract_prose_windows(block, body_budget))
+
+    if not candidates:
+        return text[:max_chars]
+
+    q_tokens = (
+        precomputed_query_tokens
+        if precomputed_query_tokens is not None
+        else frozenset(tokenize_for_bm25(query))
+    )
+    q_lower = (
+        precomputed_query_lower
+        if precomputed_query_lower is not None
+        else _WS_RE.sub(" ", query.lower()).strip()
+    )
+    a_tokens = (
+        frozenset(tokenize_for_bm25(" ".join(anchor_terms))) - q_tokens
+        if anchor_terms
+        else frozenset()
+    )
+
+    best_window = candidates[0]
+    best_key = (-1.0, 0)
+    for idx, window in enumerate(candidates):
+        w_tokens = set(tokenize_for_bm25(window))
+        q_overlap = (len(q_tokens & w_tokens) / len(q_tokens)) if q_tokens else 0.0
+        a_overlap = (len(a_tokens & w_tokens) / len(a_tokens)) if a_tokens else 0.0
+        exact_bonus = 0.25 if (q_lower and q_lower in _WS_RE.sub(" ", window.lower())) else 0.0
+        score = q_overlap + 0.5 * a_overlap + exact_bonus
+        key = (score, -idx)
+        if key > best_key:
+            best_key = key
+            best_window = window
+
+    assembled = f"{citation_header}\n{best_window}" if citation_header else best_window
+    return assembled[:max_chars]
 
 
 def matches_retrieval_filter(
@@ -226,9 +417,8 @@ class GraphSearcher:
         )
         ranked_ent_map = self.graph_store.get_entities(ranked_node_ids)
         anchor_ents = [ranked_ent_map[eid] for eid in anchor_ids if eid in ranked_ent_map]
-        all_sub_ents = list(
-            {e.entity_id: e for e in [*ranked_ent_map.values(), *sub_ents]}.values()
-        )
+        all_ent_map = {e.entity_id: e for e in [*ranked_ent_map.values(), *sub_ents]}
+        all_sub_ents = list(all_ent_map.values())
         graph_ctx = GraphContext(
             anchor_entities=anchor_ents,
             subgraph_entities=all_sub_ents[: self.config.max_subgraph_entities],
@@ -279,6 +469,9 @@ class GraphSearcher:
         ]
         parent_map = self.parent_store.get_parents(ordered_pids)
 
+        query_tokens = frozenset(tokenize_for_bm25(query))
+        query_lower = _WS_RE.sub(" ", query.lower()).strip()
+
         candidates: list[dict[str, Any]] = []
         for pid in ordered_pids:
             pchunk = parent_map.get(pid)
@@ -289,18 +482,33 @@ class GraphSearcher:
             ):
                 continue
             sc = round(parent_scores[pid], 6)
+            matched_eids = parent_entity_hits.get(pid, set())
+            anchor_terms: list[str] = []
+            for eid in matched_eids:
+                ent = all_ent_map.get(eid)
+                if ent is not None:
+                    anchor_terms.append(ent.name)
+                    anchor_terms.extend(ent.aliases[:3])
+            focused_text = select_focused_passage_window(
+                pchunk.text,
+                query,
+                anchor_terms=anchor_terms,
+                max_chars=self.config.local_window_chars,
+                precomputed_query_tokens=query_tokens,
+                precomputed_query_lower=query_lower,
+            )
             candidates.append(
                 {
                     "child_id": f"graph::{pid}",
                     "parent_id": pid,
                     "doc_id": pchunk.doc_id,
-                    "child_text": pchunk.text[:1400],
+                    "child_text": focused_text,
                     "score": sc,
                     "source": "graph_local",
                     "metadata": pchunk.metadata,
                     "stage_scores": {
                         "graph_score": sc,
-                        "graph_matched_entities": float(len(parent_entity_hits.get(pid, set()))),
+                        "graph_matched_entities": float(len(matched_eids)),
                     },
                 }
             )
@@ -369,6 +577,10 @@ class GraphSearcher:
         graph_ctx = GraphContext(communities=matched_comms)
 
         # Resolve representative provenance ParentChunks for each matched community
+        query_tokens = frozenset(tokenize_for_bm25(query))
+        query_lower = _WS_RE.sub(" ", query.lower()).strip()
+        parent_budget = max(300, self.config.local_window_chars)
+
         candidates: list[dict[str, Any]] = []
         seen_parents: set[str] = set()
         for comm, score in comm_hits:
@@ -398,12 +610,20 @@ class GraphSearcher:
             if chosen_parent is not None:
                 seen_parents.add(chosen_parent.parent_id)
                 prefix = f"[Graph Community: {comm.title}] {comm.summary}\n\n"
+                focused_parent = select_focused_passage_window(
+                    chosen_parent.text,
+                    query,
+                    anchor_terms=comm.top_entities,
+                    max_chars=parent_budget,
+                    precomputed_query_tokens=query_tokens,
+                    precomputed_query_lower=query_lower,
+                )
                 candidates.append(
                     {
                         "child_id": f"community::{comm.community_id}",
                         "parent_id": chosen_parent.parent_id,
                         "doc_id": chosen_parent.doc_id,
-                        "child_text": (prefix + chosen_parent.text)[:1600],
+                        "child_text": prefix + focused_parent,
                         "score": round(score, 6),
                         "source": "graph_global",
                         "metadata": chosen_parent.metadata,
