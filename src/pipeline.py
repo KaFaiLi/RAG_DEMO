@@ -63,7 +63,7 @@ from src.preprocessing.router import (
 )
 from src.retrieval.graph_search import GraphSearcher
 from src.retrieval.hybrid_search import HybridSearcher, fuse_hybrid_and_graph
-from src.retrieval.query_optimizer import QueryOptimizer
+from src.retrieval.query_optimizer import QueryOptimizer, queries_equivalent
 from src.retrieval.reranker import RerankerPipeline
 from src.schemas import (
     ChildChunk,
@@ -254,9 +254,15 @@ class EnterpriseRAGPipeline:
             self.bm25 = BM25SparseEncoder.from_dict(kv_bm25, source="parent_store:bm25_stats")
         else:
             self.bm25 = BM25SparseEncoder(
-                k1=config.vector_store.bm25_k1, b=config.vector_store.bm25_b
+                k1=config.vector_store.bm25_k1,
+                b=config.vector_store.bm25_b,
+                query_stem_weight=config.vector_store.bm25_query_stem_weight,
             )
-        self.bm25.sync_hyperparams(config.vector_store.bm25_k1, config.vector_store.bm25_b)
+        self.bm25.sync_hyperparams(
+            config.vector_store.bm25_k1,
+            config.vector_store.bm25_b,
+            config.vector_store.bm25_query_stem_weight,
+        )
 
         self.vector_store: HybridVectorStore = (
             vector_store
@@ -298,6 +304,7 @@ class EnterpriseRAGPipeline:
             coarse_top_k=config.vector_store.coarse_top_k,
             dense_weight=config.vector_store.dense_weight,
             sparse_weight=config.vector_store.sparse_weight,
+            fusion_mode=config.vector_store.fusion_mode,
             use_native_hybrid=config.vector_store.use_native_hybrid,
             use_grouped_search=config.vector_store.use_grouped_search,
             grouped_search_group_size=config.vector_store.grouped_search_group_size,
@@ -743,10 +750,13 @@ class EnterpriseRAGPipeline:
             return BM25SparseEncoder(
                 k1=self.config.vector_store.bm25_k1,
                 b=self.config.vector_store.bm25_b,
+                query_stem_weight=self.config.vector_store.bm25_query_stem_weight,
             )
         next_bm25 = self.bm25.clone()
         next_bm25.sync_hyperparams(
-            self.config.vector_store.bm25_k1, self.config.vector_store.bm25_b
+            self.config.vector_store.bm25_k1,
+            self.config.vector_store.bm25_b,
+            self.config.vector_store.bm25_query_stem_weight,
         )
         for stale_id in stale_doc_ids:
             next_bm25.remove_doc_stats(stale_id)
@@ -1867,6 +1877,16 @@ class EnterpriseRAGPipeline:
         else:
             rewritten, sub_queries, hyde_doc = query, [query], None
 
+        raw_lexical_query = (
+            query
+            if (
+                use_query_optimizer
+                and self.config.query_optimizer.preserve_raw_query
+                and not queries_equivalent(rewritten, query)
+            )
+            else None
+        )
+
         if mode == "graph_local":
             candidates, _gctx, trace = self.graph_searcher.search_local(
                 query=rewritten,
@@ -1888,6 +1908,7 @@ class EnterpriseRAGPipeline:
                     filters,
                     "hybrid",
                     record_stage_traces,
+                    raw_lexical_query,
                 )
                 fut_g = pool.submit(
                     self.graph_searcher.search_local,
@@ -1903,8 +1924,10 @@ class EnterpriseRAGPipeline:
                 hybrid_candidates=hybrid_cands,
                 graph_candidates=graph_cands,
                 rrf_k=self.config.vector_store.rrf_k,
-                hybrid_weight=1.0,
+                dense_weight=self.config.vector_store.dense_weight,
+                sparse_weight=self.config.vector_store.sparse_weight,
                 graph_weight=self.config.graph.graph_rrf_weight,
+                fusion_mode=self.config.vector_store.fusion_mode,
                 top_n=self.config.vector_store.coarse_top_k,
             )
             trace.graph_top10 = g_trace.graph_top10
@@ -1918,6 +1941,7 @@ class EnterpriseRAGPipeline:
                 filters=filters,
                 mode=mode,
                 record_stage_traces=record_stage_traces,
+                raw_lexical_query=raw_lexical_query,
             )
 
         trace.raw_query = query
@@ -1963,6 +1987,16 @@ class EnterpriseRAGPipeline:
         else:
             rewritten, sub_queries, hyde_doc = query, [query], None
 
+        raw_lexical_query = (
+            query
+            if (
+                use_query_optimizer
+                and self.config.query_optimizer.preserve_raw_query
+                and not queries_equivalent(rewritten, query)
+            )
+            else None
+        )
+
         if mode == "graph_local":
             candidates, _gctx, trace = await self.graph_searcher.asearch_local(
                 query=rewritten,
@@ -1983,6 +2017,7 @@ class EnterpriseRAGPipeline:
                     filters=filters,
                     mode="hybrid",
                     record_stage_traces=record_stage_traces,
+                    raw_lexical_query=raw_lexical_query,
                 ),
                 self.graph_searcher.asearch_local(
                     query=rewritten,
@@ -1994,8 +2029,10 @@ class EnterpriseRAGPipeline:
                 hybrid_candidates=hybrid_cands,
                 graph_candidates=graph_cands,
                 rrf_k=self.config.vector_store.rrf_k,
-                hybrid_weight=1.0,
+                dense_weight=self.config.vector_store.dense_weight,
+                sparse_weight=self.config.vector_store.sparse_weight,
                 graph_weight=self.config.graph.graph_rrf_weight,
+                fusion_mode=self.config.vector_store.fusion_mode,
                 top_n=self.config.vector_store.coarse_top_k,
             )
             trace.graph_top10 = g_trace.graph_top10
@@ -2009,6 +2046,7 @@ class EnterpriseRAGPipeline:
                 filters=filters,
                 mode=mode,
                 record_stage_traces=record_stage_traces,
+                raw_lexical_query=raw_lexical_query,
             )
 
         trace.raw_query = query

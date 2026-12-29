@@ -1233,3 +1233,40 @@ def test_rollback_alias_cleans_up_initial_alias_when_previous_target_is_none(
         assert store.collection_exists() is False
     finally:
         store.close()
+
+
+def test_bm25_query_stem_weight_does_not_invalidate_pipeline_sig(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    raw = tmp_path / "raw"
+    raw.mkdir()
+    (raw / "msft_q4.md").write_text(
+        "# Microsoft FY26 Q4\n\nMicrosoft Cloud operating revenues reached $59.3B.",
+        encoding="utf-8",
+    )
+    cfg = _mock_pipeline_config(tmp_path, raw)
+    pipe = EnterpriseRAGPipeline(cfg)
+    try:
+        s1 = pipe.ingest(raw_dir=raw, reset=True, skip_vision=True)
+        assert s1["indexed_documents"] == 1
+        assert pipe.bm25.query_stem_weight == pytest.approx(0.35)
+
+        parse_calls: list[str] = []
+        orig_parse = preprocessing_router.parse_single_file
+
+        def _counting_parse(path: Path, *args: Any, **kwargs: Any) -> list[RawDocument]:
+            parse_calls.append(path.name)
+            return orig_parse(path, *args, **kwargs)
+
+        monkeypatch.setattr(preprocessing_router, "parse_single_file", _counting_parse)
+
+        # Tuning query-time bm25_query_stem_weight must NOT force re-parsing or re-indexing
+        pipe.config.vector_store.bm25_query_stem_weight = 0.20
+        s2 = pipe.ingest(raw_dir=raw, reset=False, skip_vision=True)
+        assert s2["skipped_pre_parse_files"] == 1
+        assert s2["indexed_documents"] == 0
+        assert parse_calls == []
+        assert pipe.bm25.query_stem_weight == pytest.approx(0.20)
+    finally:
+        pipe.close()

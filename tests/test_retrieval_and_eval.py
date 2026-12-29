@@ -11,9 +11,10 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from langchain_core.runnables import RunnableLambda
 from src.agent.rag_agent import safe_calculate
 from src.cache import EmbeddingCache
-from src.config import RerankerConfig, VectorStoreConfig, load_config
+from src.config import QueryOptimizerConfig, RerankerConfig, VectorStoreConfig, load_config
 from src.embedding.embedder import CachedBatchEmbedder
 from src.evaluation.metrics import (
     compute_eval_report,
@@ -22,13 +23,25 @@ from src.evaluation.metrics import (
     recall_at_k,
     reciprocal_rank,
 )
-from src.indexing.bm25 import BM25SparseEncoder, hash_term, tokenize_for_bm25
+from src.indexing.bm25 import (
+    BM25SparseEncoder,
+    hash_term,
+    tokenize_for_bm25,
+    tokenize_for_bm25_typed,
+)
 from src.indexing.parent_store import ParentStore
 from src.indexing.protocol import HybridVectorStore
 from src.indexing.vector_store import QdrantHybridStore
 from src.llm_factory import DeterministicMockEmbeddings
 from src.pipeline import EnterpriseRAGPipeline
-from src.retrieval.hybrid_search import HybridSearcher, reciprocal_rank_fusion
+from src.retrieval.hybrid_search import (
+    HybridSearcher,
+    distribution_based_score_fusion,
+    fuse_hybrid_and_graph,
+    fuse_three_way,
+    reciprocal_rank_fusion,
+)
+from src.retrieval.query_optimizer import QueryOptimizer
 from src.retrieval.reranker import RerankerPipeline
 from src.schemas import (
     ChildChunk,
@@ -1343,3 +1356,462 @@ def test_failed_staged_alias_rebuild_preserves_live_bm25_and_index(
         assert [h.doc_id for h in hits] == ["msft_q4"]
     finally:
         pipe.close()
+
+
+def _make_hit(
+    cid: str,
+    pid: str,
+    did: str,
+    score: float,
+    *,
+    stage_scores: dict[str, float] | None = None,
+    fusion_source: str | None = None,
+) -> dict[str, Any]:
+    hit: dict[str, Any] = {
+        "child_id": cid,
+        "parent_id": pid,
+        "doc_id": did,
+        "child_text": f"text for {cid}",
+        "score": score,
+        "metadata": DocumentMetadata(doc_id=did, title=did, source_path=f"{did}.md"),
+    }
+    if stage_scores is not None:
+        hit["stage_scores"] = dict(stage_scores)
+    if fusion_source is not None:
+        hit["fusion_source"] = fusion_source
+    return hit
+
+
+def test_three_way_fusion_preserves_consensus_margin_and_single_best_child_boost() -> None:
+    # 1. Client-side 3-way fusion preserves strong dense+sparse consensus margin without double-RRF
+    dense_hits = [
+        _make_hit("c_a", "p_a", "doc_a", 0.95),
+        _make_hit("c_b", "p_b", "doc_b", 0.90),
+        _make_hit("c_c", "p_c", "doc_c", 0.85),
+    ]
+    # Sparse: doc_a #1, filler ranks #2..#94, doc_b #95
+    sparse_hits = (
+        [_make_hit("c_a", "p_a", "doc_a", 9.0)]
+        + [
+            _make_hit(f"c_fill_{i}", f"p_fill_{i}", f"doc_fill_{i}", 8.0 - i * 0.01)
+            for i in range(2, 95)
+        ]
+        + [_make_hit("c_b", "p_b", "doc_b", 1.0)]
+    )
+    graph_hits = [
+        _make_hit("graph::p_c", "p_c", "doc_c", 4.0),
+        _make_hit("graph::p_bridge", "p_bridge", "doc_bridge", 2.0),
+    ]
+
+    fused = fuse_three_way(
+        dense_hits,
+        sparse_hits,
+        graph_hits,
+        rrf_k=60,
+        dense_weight=1.0,
+        sparse_weight=1.0,
+        graph_weight=0.6,
+        fusion_mode="rrf",
+        top_n=10,
+    )
+    by_cid = {h["child_id"]: h for h in fused}
+    assert fused[0]["child_id"] == "c_a"
+    assert fused[1]["child_id"] == "c_c"
+    assert fused[2]["child_id"] == "c_b"
+    assert by_cid["c_a"]["score"] == pytest.approx(2.0 / 61.0, abs=1e-5)
+    assert by_cid["c_b"]["score"] == pytest.approx(1.0 / 62.0 + 1.0 / 155.0, abs=1e-5)
+    assert by_cid["c_c"]["score"] == pytest.approx(1.0 / 63.0 + 0.6 / 61.0, abs=1e-5)
+    # Consensus margin is ~0.0102 (>40%), not double-RRF compressed 1/61 - 1/62 (~0.00026)
+    assert (by_cid["c_a"]["score"] - by_cid["c_b"]["score"]) > 0.009
+    assert by_cid["c_c"]["stage_scores"]["graph_rank"] == 1.0
+    assert by_cid["c_c"]["stage_scores"]["graph_contrib"] == pytest.approx(0.6 / 61.0, abs=1e-5)
+    assert by_cid["c_c"]["stage_scores"]["fused_score"] == by_cid["c_c"]["score"]
+
+    # 2. Native Qdrant RRF preserves exact consensus margin via alpha ceiling alignment
+    native_hybrid = [
+        _make_hit(
+            "c_a",
+            "p_a",
+            "doc_a",
+            2.0 / 60.0,
+            stage_scores={"native_hybrid_score": 2.0 / 60.0},
+            fusion_source="native_rrf",
+        ),
+        _make_hit(
+            "c_b",
+            "p_b",
+            "doc_b",
+            1.0 / 61.0 + 1.0 / 154.0,
+            stage_scores={"native_hybrid_score": 1.0 / 61.0 + 1.0 / 154.0},
+            fusion_source="native_rrf",
+        ),
+    ]
+    native_fused = fuse_hybrid_and_graph(
+        native_hybrid,
+        [_make_hit("graph::p_bridge", "p_bridge", "doc_bridge", 3.0)],
+        rrf_k=60,
+        dense_weight=1.0,
+        sparse_weight=1.0,
+        graph_weight=0.6,
+        fusion_mode="rrf",
+    )
+    assert native_fused[0]["child_id"] == "c_a"
+    assert native_fused[0]["score"] == pytest.approx(2.0 / 61.0, abs=1e-5)
+    assert (native_fused[0]["score"] - native_fused[1]["score"]) > 0.009
+
+    # 3. Single-best-child parent boost prevents sibling crowding of other parents
+    sibling_hybrid = [
+        _make_hit("p1_c1", "p1", "d1", 0.025, stage_scores={"rrf_score": 0.025}),
+        _make_hit("p2_c1", "p2", "d2", 0.022, stage_scores={"rrf_score": 0.022}),
+        _make_hit("p1_c2", "p1", "d1", 0.020, stage_scores={"rrf_score": 0.020}),
+    ]
+    sib_fused = fuse_hybrid_and_graph(
+        sibling_hybrid,
+        [_make_hit("graph::p1", "p1", "d1", 5.0)],
+        rrf_k=60,
+        graph_weight=0.6,
+    )
+    assert [h["child_id"] for h in sib_fused] == ["p1_c1", "p2_c1", "p1_c2"]
+    assert "graph_rank" in sib_fused[0]["stage_scores"]
+    assert "graph_rank" not in sib_fused[2]["stage_scores"]
+    assert sib_fused[2]["score"] == pytest.approx(0.020, abs=1e-6)
+
+    # 4. Empty-sparse dense_fallback converts cosine scores to RRF scale so graph isn't drowned out
+    fallback_hybrid = [
+        _make_hit(
+            "c_fb1",
+            "p_fb1",
+            "d_fb1",
+            0.95,
+            stage_scores={"native_hybrid_score": 0.95},
+            fusion_source="dense_fallback",
+        ),
+        _make_hit(
+            "c_fb2",
+            "p_fb2",
+            "d_fb2",
+            0.85,
+            stage_scores={"native_hybrid_score": 0.85},
+            fusion_source="dense_fallback",
+        ),
+    ]
+    fb_fused = fuse_hybrid_and_graph(
+        fallback_hybrid,
+        [_make_hit("graph::p_fb2", "p_fb2", "d_fb2", 4.0)],
+        rrf_k=60,
+        dense_weight=1.0,
+        sparse_weight=1.0,
+        graph_weight=0.6,
+        fusion_mode="rrf",
+    )
+    # Graph #1 promotes c_fb2 ahead of c_fb1 instead of losing to raw cosine 0.95!
+    assert fb_fused[0]["child_id"] == "c_fb2"
+    assert fb_fused[0]["score"] == pytest.approx(1.0 / 62.0 + 0.6 / 61.0, abs=1e-5)
+    assert fb_fused[1]["score"] == pytest.approx(1.0 / 61.0, abs=1e-5)
+
+    # 5. DBSF 3-way fusion normalizes dense, sparse, and graph channels via 3-sigma DBSF
+    dbsf_hybrid = distribution_based_score_fusion(
+        [("dense", dense_hits), ("sparse", sparse_hits[:3])],
+        top_n=10,
+        weights=[1.0, 1.0],
+    )
+    assert dbsf_hybrid[0]["child_id"] == "c_a"
+    assert "dbsf_score" in dbsf_hybrid[0]["stage_scores"]
+    dbsf_fused = fuse_hybrid_and_graph(
+        dbsf_hybrid,
+        graph_hits,
+        dense_weight=1.0,
+        sparse_weight=1.0,
+        graph_weight=0.6,
+        fusion_mode="dbsf",
+    )
+    assert dbsf_fused[0]["child_id"] == "c_a"
+    assert "dbsf_score" in dbsf_fused[0]["stage_scores"]
+    assert "fused_score" in dbsf_fused[0]["stage_scores"]
+
+
+def test_bm25_asymmetric_query_stem_weighting_and_union_encoding(tmp_path: Path) -> None:
+    typed = tokenize_for_bm25_typed("CET1 operating revenues")
+    assert ("cet1", False) in typed
+    assert ("operating", False) in typed
+    assert ("operat", True) in typed
+    assert ("revenues", False) in typed
+    assert ("revenue", True) in typed
+
+    enc = BM25SparseEncoder(k1=1.5, b=0.75, query_stem_weight=0.35)
+    q_vec = enc.encode_query("CET1 operating revenues")
+    assert q_vec[hash_term("cet1")] == pytest.approx(1.0)
+    assert q_vec[hash_term("operating")] == pytest.approx(1.0)
+    assert q_vec[hash_term("operat")] == pytest.approx(0.35)
+    assert q_vec[hash_term("revenues")] == pytest.approx(1.0)
+    assert q_vec[hash_term("revenue")] == pytest.approx(0.35)
+
+    # Surface + stem collision ("revenue revenues") keeps full surface weight without double-counting
+    overlap_vec = enc.encode_query("revenue revenues")
+    assert overlap_vec[hash_term("revenue")] == pytest.approx(1.0)
+    assert overlap_vec[hash_term("revenues")] == pytest.approx(1.0)
+
+    # stem_weight=0.0 disables stem-only query expansions cleanly
+    no_stem_vec = enc.encode_query("CET1 operating", stem_weight=0.0)
+    assert hash_term("operating") in no_stem_vec
+    assert hash_term("operat") not in no_stem_vec
+
+    # encode_document is unaffected by query_stem_weight
+    enc_full = BM25SparseEncoder(k1=1.5, b=0.75, query_stem_weight=1.0)
+    assert enc.encode_document("CET1 operating revenues") == enc_full.encode_document(
+        "CET1 operating revenues"
+    )
+
+    # Persistence round-trips query_stem_weight; v2 dict without key defaults to 0.35
+    enc_custom = BM25SparseEncoder(k1=1.5, b=0.75, query_stem_weight=0.2)
+    save_path = tmp_path / "bm25_stem.json"
+    enc_custom.save(save_path)
+    loaded = BM25SparseEncoder.load(save_path)
+    assert loaded.query_stem_weight == pytest.approx(0.2)
+    legacy_v2 = enc_custom.to_dict()
+    legacy_v2.pop("query_stem_weight")
+    assert BM25SparseEncoder.from_dict(legacy_v2).query_stem_weight == pytest.approx(0.35)
+
+    # Elementwise-max union preserves raw codes and surface weights without double-counting
+    union_vec = enc.encode_query_texts(["Microsoft FY26 revenues", "MSFT FY26 revenue CA-G-5"])
+    assert union_vec[hash_term("fy26")] == pytest.approx(1.0)
+    assert union_vec[hash_term("revenue")] == pytest.approx(1.0)
+    assert union_vec[hash_term("ca-g-5")] == pytest.approx(1.0)
+
+    # End-to-end Qdrant Modifier.IDF check: inflected word no longer gets 2x weight over CET1
+    embedder = DeterministicMockEmbeddings(dimensions=16)
+    bm25_low = BM25SparseEncoder(k1=1.5, b=0.75, query_stem_weight=0.35)
+    bm25_eq = BM25SparseEncoder(k1=1.5, b=0.75, query_stem_weight=1.0)
+    texts = ["cet1 alpha beta theta", "operating gamma delta", "neutral epsilon zeta eta"]
+    bm25_low.fit(texts)
+    bm25_eq.fit(texts)
+    store = QdrantHybridStore(
+        VectorStoreConfig(collection_name="stem_ratio", storage_path=str(tmp_path / "q_stem")),
+        vector_dim=16,
+        bm25_encoder=bm25_low,
+        storage_path=tmp_path / "q_stem",
+    )
+    try:
+        chunks = [
+            ChildChunk(
+                child_id=f"c_{i}",
+                parent_id=f"p_{i}",
+                doc_id=f"d_{i}",
+                text=texts[i],
+                dense_vector=embedder.embed_query(texts[i]),
+                sparse_vector=bm25_low.encode_document(texts[i]),
+                metadata=DocumentMetadata(doc_id=f"d_{i}", title=f"D{i}", source_path=f"d{i}.md"),
+            )
+            for i in range(len(texts))
+        ]
+        store.upsert_chunks(chunks)
+
+        hits_low = {h["doc_id"]: h["score"] for h in store.search_sparse("CET1 operating", top_k=5)}
+        store.bm25 = bm25_eq
+        hits_eq = {h["doc_id"]: h["score"] for h in store.search_sparse("CET1 operating", top_k=5)}
+        ratio_low = hits_low["d_1"] / hits_low["d_0"]
+        ratio_eq = hits_eq["d_1"] / hits_eq["d_0"]
+        assert ratio_eq == pytest.approx(2.0, rel=0.05)
+        assert ratio_low == pytest.approx(1.35, rel=0.05)
+    finally:
+        store.close()
+
+
+def test_query_optimizer_single_call_combined_and_mock_behavior() -> None:
+    class _SpyStructuredLLM:
+        def __init__(
+            self,
+            *,
+            rewritten: str,
+            sub_queries: list[str],
+            hyde: str | None = None,
+            fail: bool = False,
+        ) -> None:
+            self.rewritten = rewritten
+            self.sub_queries = sub_queries
+            self.hyde = hyde
+            self.fail = fail
+            self.calls = 0
+
+        def with_structured_output(self, schema: type[Any]) -> RunnableLambda[Any, Any]:
+            def _invoke(_prompt_val: Any) -> Any:
+                self.calls += 1
+                if self.fail:
+                    raise RuntimeError("Simulated structured LLM timeout")
+                return schema(
+                    rewritten_query=self.rewritten,
+                    sub_queries=self.sub_queries,
+                    hyde_passage=self.hyde,
+                )
+
+            return RunnableLambda(_invoke)
+
+    # 1. enable_rewriting + enable_multi_query -> exactly 1 structured LLM call + dedup
+    spy = _SpyStructuredLLM(
+        rewritten="Microsoft FY26 Q4 Cloud revenue",
+        sub_queries=[
+            "microsoft fy26 q4 cloud revenue",  # duplicate of rewritten -> deduped
+            "Microsoft Intelligent Cloud segment revenue FY26 Q4",
+            "Microsoft Azure growth rate Q4 2026",
+            "Microsoft Intelligent Cloud segment revenue FY26 Q4",  # duplicate -> deduped
+            "Extra query beyond cap",
+        ],
+        hyde="Should be ignored when enable_hyde=False",
+    )
+    opt = QueryOptimizer(
+        QueryOptimizerConfig(
+            enable_rewriting=True,
+            enable_multi_query=True,
+            enable_hyde=False,
+            multi_query_count=2,
+        ),
+        llm=spy,  # type: ignore[arg-type]
+        is_mock=False,
+    )
+    rew, subs, hyde = opt.optimize("MSFT last quarter cloud revenue")
+    assert spy.calls == 1
+    assert rew == "Microsoft FY26 Q4 Cloud revenue"
+    assert subs == [
+        "Microsoft FY26 Q4 Cloud revenue",
+        "Microsoft Intelligent Cloud segment revenue FY26 Q4",
+        "Microsoft Azure growth rate Q4 2026",
+    ]
+    assert hyde is None
+
+    # 2. All 3 enabled (rewrite + multi_query + hyde) -> still exactly 1 call!
+    spy_all = _SpyStructuredLLM(
+        rewritten="HKMA CA-G-5 Pillar 2 capital buffer 2025",
+        sub_queries=["HKMA supervisory review process CET1 add-on"],
+        hyde="Under HKMA SPM CA-G-5, authorized institutions maintain Pillar 2 CET1 buffers.",
+    )
+    opt_all = QueryOptimizer(
+        QueryOptimizerConfig(enable_rewriting=True, enable_multi_query=True, enable_hyde=True),
+        llm=spy_all,  # type: ignore[arg-type]
+        is_mock=False,
+    )
+    rew2, subs2, hyde2 = opt_all.optimize("HKMA CA-G-5 last year")
+    assert spy_all.calls == 1
+    assert rew2 == "HKMA CA-G-5 Pillar 2 capital buffer 2025"
+    assert len(subs2) == 2
+    assert hyde2 is not None
+    assert "CA-G-5" in hyde2
+
+    # 3. Error fallback returns original query cleanly without raising
+    spy_err = _SpyStructuredLLM(rewritten="", sub_queries=[], fail=True)
+    opt_err = QueryOptimizer(
+        QueryOptimizerConfig(enable_rewriting=True, enable_multi_query=True),
+        llm=spy_err,  # type: ignore[arg-type]
+        is_mock=False,
+    )
+    assert opt_err.optimize("CET1 ratio") == ("CET1 ratio", ["CET1 ratio"], None)
+    assert spy_err.calls == 1
+
+    # 4. Mock mode makes 0 LLM calls
+    spy_mock = _SpyStructuredLLM(rewritten="ignored", sub_queries=["ignored"])
+    opt_mock = QueryOptimizer(
+        QueryOptimizerConfig(enable_rewriting=True, enable_multi_query=True, enable_hyde=True),
+        llm=spy_mock,  # type: ignore[arg-type]
+        is_mock=True,
+    )
+    assert opt_mock.optimize("CET1 ratio") == ("CET1 ratio", ["CET1 ratio"], None)
+    assert spy_mock.calls == 0
+
+
+@pytest.mark.asyncio
+async def test_raw_lexical_query_preservation_and_search_multi_dedup(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    raw = tmp_path / "raw"
+    raw.mkdir()
+    (raw / "hkma_cag5.md").write_text(
+        "# HKMA Module CA-G-5\n\nRegulatory code CA-G-5 governs supervisory add-ons.",
+        encoding="utf-8",
+    )
+    (raw / "generic_capital.md").write_text(
+        "# Capital Note\n\nHong Kong capital adequacy guidelines overview.",
+        encoding="utf-8",
+    )
+
+    cfg = load_config(
+        overrides={
+            "project": {
+                "raw_data_dir": str(raw),
+                "processed_dir": str(tmp_path / "processed"),
+                "images_dir": str(tmp_path / "processed" / "images"),
+                "parent_store_path": str(tmp_path / "parents.db"),
+                "bm25_stats_path": str(tmp_path / "processed" / "bm25.json"),
+                "parsed_docs_path": str(tmp_path / "processed" / "parsed.jsonl"),
+                "dedup_report_path": str(tmp_path / "processed" / "dedup.json"),
+                "ingest_lock_path": str(tmp_path / "processed" / ".ingest.lock"),
+            },
+            "preprocessing": {
+                "enable_vision_descriptions": False,
+                "qa_sample_path": str(tmp_path / "processed" / "qa.jsonl"),
+                "vision_cache_path": str(tmp_path / "vision.db"),
+            },
+            "embedding": {
+                "provider": "mock",
+                "mode": "sync",
+                "cache_path": str(tmp_path / "emb.db"),
+            },
+            "llm": {"provider": "mock"},
+            "reranker": {"provider": "lexical"},
+            "query_optimizer": {"enable_rewriting": True, "preserve_raw_query": True},
+            "vector_store": {
+                "storage_path": str(tmp_path / "qdrant"),
+                "collection_name": "raw_preserve_test",
+                "use_native_hybrid": True,
+            },
+        }
+    )
+
+    pipe = EnterpriseRAGPipeline(cfg)
+    try:
+        pipe.ingest(raw_dir=raw, reset=True, skip_vision=True)
+
+        # Wrap embedder with a spy to count dense query embedding calls
+        spy = _SpyEmbeddings(dimensions=cfg.embedding.active_dimensions)
+        pipe.embedder.embeddings = spy
+
+        # Simulate an LLM rewrite that dropped exact filing code "CA-G-5"
+        def _lossy_rewrite(_q: str, chat_history: str = "") -> tuple[str, list[str], str | None]:
+            rew = "Hong Kong capital adequacy guidelines"
+            return rew, [rew], None
+
+        monkeypatch.setattr(pipe.query_optimizer, "optimize", _lossy_rewrite)
+
+        # With preserve_raw_query=True: sparse & native/client hybrid rescue CA-G-5 with 1 dense embed
+        hits_sparse, _ = pipe.retrieve("CA-G-5", mode="sparse", top_k=2)
+        assert "hkma_cag5" in [h.doc_id for h in hits_sparse]
+
+        spy.query_calls.clear()
+        spy.doc_batch_calls.clear()
+        hits_native, _ = pipe.retrieve("CA-G-5", mode="hybrid", top_k=2, record_stage_traces=False)
+        assert "hkma_cag5" in [h.doc_id for h in hits_native]
+        assert len(spy.query_calls) == 1
+        assert len(spy.doc_batch_calls) == 0
+
+        hits_client, _ = await pipe.aretrieve(
+            "CA-G-5", mode="hybrid", top_k=2, record_stage_traces=True
+        )
+        assert "hkma_cag5" in [h.doc_id for h in hits_client]
+
+        # With preserve_raw_query=False: lossy rewrite completely misses CA-G-5 in sparse search
+        pipe.config.query_optimizer.preserve_raw_query = False
+        hits_no_preserve, _ = pipe.retrieve("CA-G-5", mode="sparse", top_k=2)
+        assert [h.doc_id for h in hits_no_preserve] == ["generic_capital"]
+
+        # search_multi deduplicates equivalent sub-queries -> embeds only unique dense texts
+        spy.doc_batch_calls.clear()
+        spy.async_doc_batch_calls.clear()
+        multi_hits, multi_trace = pipe.searcher.search_multi(
+            queries=["CA-G-5 review", "  ca-g-5   review ", "capital adequacy framework"],
+            mode="hybrid",
+        )
+        assert len(multi_hits) >= 1
+        assert len(multi_trace.sub_queries) == 2
+        assert len(spy.doc_batch_calls) == 1
+        assert len(spy.doc_batch_calls[0]) == 2
+    finally:
+        await pipe.aclose()

@@ -194,6 +194,7 @@ class VectorStoreConfig(BaseModel):
     bm25_k1: float = 1.5
     bm25_b: float = 0.75
     bm25_title_boost: float = 1.5
+    bm25_query_stem_weight: float = Field(default=0.35, ge=0.0, le=1.0)
     bm25_avg_doc_len_drift_threshold: float = 0.25
     store_bm25_in_parent_store: bool = True
     sqlite_vacuum_after_reset: bool = False
@@ -212,6 +213,7 @@ class RerankerConfig(BaseModel):
 
 class QueryOptimizerConfig(BaseModel):
     enable_rewriting: bool = True
+    preserve_raw_query: bool = True
     enable_hyde: bool = False
     enable_multi_query: bool = False
     multi_query_count: int = 3

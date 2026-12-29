@@ -159,6 +159,7 @@ vector_store:
   bm25_k1: 1.5
   bm25_b: 0.75
   bm25_title_boost: 1.5             # Saturated BM25F title/company/section field weight
+  bm25_query_stem_weight: 0.35      # Down-weight query-only stem expansions vs surface tokens/acronyms
   bm25_avg_doc_len_drift_threshold: 0.25  # Warn/flag when incremental avg_doc_len drifts > 25%
   store_bm25_in_parent_store: true  # Mirror BM25 stats in ParentStore KV for shared/replica access
   sqlite_vacuum_after_reset: false  # Run SQLite VACUUM after full reset (WAL truncate always runs)
@@ -175,6 +176,7 @@ reranker:
 
 query_optimizer:
   enable_rewriting: true
+  preserve_raw_query: true          # Keep raw lexical query tokens alongside rewritten query in BM25
   enable_hyde: false
   enable_multi_query: false
   multi_query_count: 3
