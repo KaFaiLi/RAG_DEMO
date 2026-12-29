@@ -207,6 +207,10 @@ class GoldenQuery(BaseModel):
     filters: RetrievalFilter | None = None
     tags: list[str] = Field(default_factory=list)
     notes: str | None = None
+    expected_answer_facts: list[str] = Field(default_factory=list)
+    expected_numbers: list[float] = Field(default_factory=list)
+    expected_tools: list[str] = Field(default_factory=list)
+    unanswerable: bool = False
 
 
 class BadCaseRecord(BaseModel):
@@ -347,3 +351,124 @@ class GraphContext(BaseModel):
     subgraph_entities: list[GraphEntity] = Field(default_factory=list)
     relations: list[GraphRelation] = Field(default_factory=list)
     communities: list[GraphCommunity] = Field(default_factory=list)
+
+
+GenerationRoute = Literal["fast_rag", "agentic", "global_map_reduce"]
+
+
+class RouteDecision(BaseModel):
+    """Adaptive routing decision selecting the optimal generation strategy."""
+
+    route: GenerationRoute
+    reason: str = ""
+    confidence: float = Field(default=1.0, ge=0.0, le=1.0)
+
+
+class EvidenceItem(BaseModel):
+    """Immutable evidence record stored in a session EvidenceLedger for grounded citations."""
+
+    eid: str
+    doc_id: str
+    parent_id: str = ""
+    parent_index: int | None = None
+    citation: str
+    excerpt: str
+    source_tool: str
+    score: float | None = None
+    metadata: dict[str, Any] = Field(default_factory=dict)
+
+
+class CalculationRecord(BaseModel):
+    """Deterministic AST calculation recorded during agent execution."""
+
+    calc_id: str
+    expression: str
+    result: str
+    label: str = ""
+
+
+class ToolCallTrace(BaseModel):
+    """Telemetry for a single tool invocation within an agentic RAG run."""
+
+    step: int
+    tool_name: str
+    args: dict[str, Any] = Field(default_factory=dict)
+    latency_ms: float = 0.0
+    result_chars: int = 0
+    evidence_ids: list[str] = Field(default_factory=list)
+
+
+class VerificationReport(BaseModel):
+    """Post-generation grounding, citation, and numerical consistency audit."""
+
+    passed: bool = True
+    cited_eids: list[str] = Field(default_factory=list)
+    invalid_eids: list[str] = Field(default_factory=list)
+    unverified_numbers: list[str] = Field(default_factory=list)
+    llm_faithfulness_passed: bool | None = None
+    issues: list[str] = Field(default_factory=list)
+
+
+class AgentTrace(BaseModel):
+    """Execution telemetry for a generation / agentic RAG run."""
+
+    route: GenerationRoute = "agentic"
+    route_reason: str = ""
+    iterations: int = 0
+    tool_calls: list[ToolCallTrace] = Field(default_factory=list)
+    doc_ids_consulted: list[str] = Field(default_factory=list)
+    evidence_count: int = 0
+    repair_attempts: int = 0
+    budget_exhausted: bool = False
+    timings_ms: dict[str, float] = Field(default_factory=dict)
+
+
+class AnalystResponse(BaseModel):
+    """Structured, citation-verified output contract for generation & agentic RAG."""
+
+    answer: str
+    citations: list[EvidenceItem] = Field(default_factory=list)
+    calculations: list[CalculationRecord] = Field(default_factory=list)
+    conflicts_or_gaps: list[str] = Field(default_factory=list)
+    confidence: Literal["high", "medium", "insufficient_evidence"] = "medium"
+    verification: VerificationReport = Field(default_factory=VerificationReport)
+    trace: AgentTrace = Field(default_factory=AgentTrace)
+
+
+class AgentEvalItemResult(BaseModel):
+    """Per-query generation & agentic evaluation score breakdown."""
+
+    query_id: str
+    query: str
+    route: GenerationRoute
+    citation_precision: float = 0.0
+    citation_recall: float = 0.0
+    invalid_citation_count: int = 0
+    numeric_accuracy: float | None = None
+    fact_coverage: float | None = None
+    tool_hit_rate: float | None = None
+    abstention_correct: bool | None = None
+    verification_passed: bool = True
+    confidence: Literal["high", "medium", "insufficient_evidence"] = "medium"
+    tool_call_count: int = 0
+    latency_ms: float = 0.0
+
+
+class AgentEvalReport(BaseModel):
+    """Aggregated generation & agentic evaluation report across golden queries."""
+
+    mode: str
+    timestamp: datetime = Field(default_factory=lambda: datetime.now(UTC))
+    total_queries: int
+    avg_citation_precision: float = 0.0
+    avg_citation_recall: float = 0.0
+    invalid_citation_rate: float = 0.0
+    avg_numeric_accuracy: float | None = None
+    avg_fact_coverage: float | None = None
+    avg_tool_hit_rate: float | None = None
+    abstention_accuracy: float | None = None
+    verification_pass_rate: float = 0.0
+    avg_tool_calls: float = 0.0
+    avg_latency_ms: float = 0.0
+    route_distribution: dict[str, int] = Field(default_factory=dict)
+    items: list[AgentEvalItemResult] = Field(default_factory=list)

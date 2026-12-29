@@ -5,7 +5,14 @@ from __future__ import annotations
 from typing import Any, Protocol, runtime_checkable
 
 from src.indexing.bm25 import BM25SparseEncoder
-from src.schemas import ChildChunk, ImageAsset, ParentChunk, RawDocument, RetrievalFilter
+from src.schemas import (
+    ChildChunk,
+    DocumentMetadata,
+    ImageAsset,
+    ParentChunk,
+    RawDocument,
+    RetrievalFilter,
+)
 
 
 @runtime_checkable
@@ -161,6 +168,13 @@ class ParentStoreProtocol(Protocol):
     ) -> list[dict[str, object]]: ...
 
     def get_document_images(self, doc_id_or_name: str) -> list[ImageAsset]: ...
+
+    def get_document_metadata(
+        self,
+        doc_ids: list[str] | None = None,
+    ) -> dict[str, DocumentMetadata]: ...
+
+    def get_image_by_id(self, image_id: str) -> ImageAsset | None: ...
 
     def get_source_file_records(self) -> dict[str, tuple[str, str, list[str]]]: ...
 

@@ -43,8 +43,9 @@ uv run python scripts/run_eval.py --provider mock
 # Production workflow (Azure OpenAI configured in .env)
 uv run python scripts/download_corpus.py
 uv run python scripts/run_ingest.py --reset [--embedding-mode azure_batch] [--graph-llm]
-uv run python scripts/run_query.py "Compare Microsoft FY24 10-K revenue vs FY26 Q4 run-rate" --mode agent
+uv run python scripts/run_query.py "Compare Microsoft FY24 10-K revenue vs FY26 Q4 run-rate" --mode auto --stream
 uv run python scripts/run_eval.py
+uv run python scripts/run_agent_eval.py --mode auto
 ```
 
 ---
@@ -88,9 +89,9 @@ src/
 ├── indexing/                     # bm25.py (stateless uint32 Modifier.IDF), entity_registry.py, ingest_lock.py, parent_store.py (SQLite v2 FTS5), protocol.py, vector_store.py (QdrantHybridStore)
 ├── graph/                        # GraphStore protocol, SQLite WAL+FTS5 store, canonicalizer, hybrid extractor & Louvain communities
 ├── retrieval/                    # query_optimizer.py, graph_search.py (Local PPR + Global Louvain), hybrid_search.py (3-way RRF), reranker.py
-├── agent/rag_agent.py            # LangChain v1 create_agent analyst + tools (search, catalog, Excel, images, AST calc, 4 GraphRAG tools)
-└── evaluation/metrics.py         # Doc-level Recall@K, Hit Rate@K, MRR, graded NDCG@10, failure-stage attribution -> bad_cases.jsonl
-scripts/                          # download_corpus.py, run_ingest.py, run_query.py, run_eval.py, ci_eval_gate.py, eval_diff.py, dev_worktree.py
+├── agent/                        # evidence.py (EvidenceLedger+ACL merge), tools.py, router.py, synthesizer.py, verifier.py, rag_agent.py (Orchestrator)
+└── evaluation/                   # metrics.py (Doc-level R@K/HR@K/MRR/NDCG@10) & agent_metrics.py (citation/numeric/abstention evals)
+scripts/                          # download_corpus.py, run_ingest.py, run_query.py, run_eval.py, run_agent_eval.py, ci_eval_gate.py, eval_diff.py, dev_worktree.py
 tests/                            # 100% offline pytest suite (including test_agent_infra.py)
 data/
 ├── raw/manifest.json             # Tracked corpus provenance & SHA-256 manifest (raw binaries are gitignored)
