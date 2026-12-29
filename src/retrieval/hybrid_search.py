@@ -144,6 +144,10 @@ def fuse_hybrid_and_graph(
 class HybridSearcher:
     """Coarse-stage searcher supporting native Qdrant fusion or parallel dense+sparse RRF."""
 
+    @staticmethod
+    def _dedupe_doc_ids(hits: list[dict[str, Any]]) -> list[str]:
+        return list(dict.fromkeys(str(h["doc_id"]) for h in hits))
+
     def __init__(
         self,
         vector_store: HybridVectorStore,
@@ -260,6 +264,7 @@ class HybridSearcher:
             )
             trace.timings_ms["dense_ms"] = round((time.perf_counter() - t_d) * 1000, 2)
             trace.dense_top10 = [str(h["doc_id"]) for h in dense_hits[:10]]
+            trace.dense_doc_ids = self._dedupe_doc_ids(dense_hits)
             candidates = self._merge_single_results("dense", dense_hits, [])
         elif effective_mode == "sparse":
             t_s = time.perf_counter()
@@ -268,6 +273,7 @@ class HybridSearcher:
             )
             trace.timings_ms["sparse_ms"] = round((time.perf_counter() - t_s) * 1000, 2)
             trace.sparse_top10 = [str(h["doc_id"]) for h in sparse_hits[:10]]
+            trace.sparse_doc_ids = self._dedupe_doc_ids(sparse_hits)
             candidates = self._merge_single_results("sparse", [], sparse_hits)
         elif self.use_native_hybrid and not record_stage_traces:
             t_h = time.perf_counter()
@@ -312,9 +318,12 @@ class HybridSearcher:
             trace.timings_ms["sparse_ms"] = sparse_ms
             trace.dense_top10 = [str(h["doc_id"]) for h in dense_hits[:10]]
             trace.sparse_top10 = [str(h["doc_id"]) for h in sparse_hits[:10]]
+            trace.dense_doc_ids = self._dedupe_doc_ids(dense_hits)
+            trace.sparse_doc_ids = self._dedupe_doc_ids(sparse_hits)
             candidates = self._merge_single_results("hybrid", dense_hits, sparse_hits)
 
         trace.rrf_top10 = [str(h["doc_id"]) for h in candidates[:10]]
+        trace.rrf_doc_ids = self._dedupe_doc_ids(candidates)
         trace.timings_ms["coarse_total_ms"] = round((time.perf_counter() - t0) * 1000, 2)
         return candidates, trace
 
@@ -387,11 +396,13 @@ class HybridSearcher:
             dense_hits, dense_ms = await _run_dense()
             trace.timings_ms["dense_ms"] = dense_ms
             trace.dense_top10 = [str(h["doc_id"]) for h in dense_hits[:10]]
+            trace.dense_doc_ids = self._dedupe_doc_ids(dense_hits)
             candidates = self._merge_single_results("dense", dense_hits, [])
         elif effective_mode == "sparse":
             sparse_hits, sparse_ms = await _run_sparse()
             trace.timings_ms["sparse_ms"] = sparse_ms
             trace.sparse_top10 = [str(h["doc_id"]) for h in sparse_hits[:10]]
+            trace.sparse_doc_ids = self._dedupe_doc_ids(sparse_hits)
             candidates = self._merge_single_results("sparse", [], sparse_hits)
         elif self.use_native_hybrid and not record_stage_traces:
             t_h = time.perf_counter()
@@ -415,11 +426,14 @@ class HybridSearcher:
             )
             trace.timings_ms["dense_ms"] = dense_ms
             trace.dense_top10 = [str(h["doc_id"]) for h in dense_hits[:10]]
+            trace.dense_doc_ids = self._dedupe_doc_ids(dense_hits)
             trace.timings_ms["sparse_ms"] = sparse_ms
             trace.sparse_top10 = [str(h["doc_id"]) for h in sparse_hits[:10]]
+            trace.sparse_doc_ids = self._dedupe_doc_ids(sparse_hits)
             candidates = self._merge_single_results("hybrid", dense_hits, sparse_hits)
 
         trace.rrf_top10 = [str(h["doc_id"]) for h in candidates[:10]]
+        trace.rrf_doc_ids = self._dedupe_doc_ids(candidates)
         trace.timings_ms["coarse_total_ms"] = round((time.perf_counter() - t0) * 1000, 2)
         return candidates, trace
 
@@ -453,6 +467,8 @@ class HybridSearcher:
 
         ranked_lists: list[tuple[str, list[dict[str, Any]]]] = []
         base_trace: SearchTrace | None = None
+        all_dense_docs: list[str] = []
+        all_sparse_docs: list[str] = []
 
         with ThreadPoolExecutor(max_workers=min(4, len(queries))) as pool:
             futures = [
@@ -470,6 +486,8 @@ class HybridSearcher:
             for idx, fut in enumerate(futures):
                 hits, tr = fut.result()
                 ranked_lists.append((f"q{idx}", hits))
+                all_dense_docs.extend(tr.dense_doc_ids)
+                all_sparse_docs.extend(tr.sparse_doc_ids)
                 if idx == 0:
                     base_trace = tr
 
@@ -477,7 +495,10 @@ class HybridSearcher:
         trace = base_trace or SearchTrace(raw_query=queries[0])
         trace.sub_queries = queries
         trace.hyde_document = hyde_document
+        trace.dense_doc_ids = list(dict.fromkeys(all_dense_docs))
+        trace.sparse_doc_ids = list(dict.fromkeys(all_sparse_docs))
         trace.rrf_top10 = [str(h["doc_id"]) for h in merged[:10]]
+        trace.rrf_doc_ids = self._dedupe_doc_ids(merged)
         trace.timings_ms["coarse_total_ms"] = round((time.perf_counter() - t0) * 1000, 2)
         return merged, trace
 
@@ -527,8 +548,12 @@ class HybridSearcher:
 
         ranked_lists: list[tuple[str, list[dict[str, Any]]]] = []
         base_trace: SearchTrace | None = None
+        all_dense_docs: list[str] = []
+        all_sparse_docs: list[str] = []
         for idx, (hits, tr) in enumerate(per_query):
             ranked_lists.append((f"q{idx}", hits))
+            all_dense_docs.extend(tr.dense_doc_ids)
+            all_sparse_docs.extend(tr.sparse_doc_ids)
             if idx == 0:
                 base_trace = tr
 
@@ -536,6 +561,9 @@ class HybridSearcher:
         trace = base_trace or SearchTrace(raw_query=queries[0])
         trace.sub_queries = queries
         trace.hyde_document = hyde_document
+        trace.dense_doc_ids = list(dict.fromkeys(all_dense_docs))
+        trace.sparse_doc_ids = list(dict.fromkeys(all_sparse_docs))
         trace.rrf_top10 = [str(h["doc_id"]) for h in merged[:10]]
+        trace.rrf_doc_ids = self._dedupe_doc_ids(merged)
         trace.timings_ms["coarse_total_ms"] = round((time.perf_counter() - t0) * 1000, 2)
         return merged, trace

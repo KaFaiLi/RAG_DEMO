@@ -268,6 +268,8 @@ class EvaluationConfig(BaseModel):
     recall_ks: list[int] = Field(default_factory=lambda: [5, 10, 50, 100])
     hit_rate_ks: list[int] = Field(default_factory=lambda: [1, 3, 5, 10])
     ndcg_k: int = 10
+    bootstrap_resamples: int = 1000
+    bootstrap_seed: int = 42
 
 
 class AppConfig(BaseModel):

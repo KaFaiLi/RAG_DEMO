@@ -302,6 +302,37 @@ def test_eval_diff_pass_and_regression_markdown() -> None:
             "recall_at_k": {"R@5": 1.0},
             "mrr": 1.0,
             "ndcg_at_10": 0.985,
+            "passage_hit_rate_at_k": {"PHR@5": 1.0},
+            "passage_recall_at_k": {"PR@5": 1.0},
+            "passage_mrr": 0.95,
+            "per_query_metrics": [
+                {
+                    "query_id": f"q{i}",
+                    "hr_at_1": 1.0,
+                    "hr_at_5": 1.0,
+                    "recall_at_5": 1.0,
+                    "mrr": 1.0,
+                    "ndcg_at_10": 0.985,
+                    "passage_hr_at_5": 1.0,
+                    "passage_recall_at_5": 1.0,
+                    "passage_mrr": 0.95,
+                    "tags": ["microsoft"],
+                }
+                for i in range(6)
+            ],
+            "slice_metrics": {
+                "microsoft": {
+                    "tag": "microsoft",
+                    "query_count": 6,
+                    "hit_rate_at_5": 1.0,
+                    "recall_at_5": 1.0,
+                    "mrr": 1.0,
+                    "ndcg_at_10": 0.985,
+                    "passage_hit_rate_at_5": 1.0,
+                    "passage_recall_at_5": 1.0,
+                    "passage_mrr": 0.95,
+                }
+            },
             "bad_case_count": 0,
             "avg_latency_ms": 0.0,
         }
@@ -312,13 +343,23 @@ def test_eval_diff_pass_and_regression_markdown() -> None:
             "recall_at_k": {"R@5": 1.0},
             "mrr": 0.99,
             "ndcg_at_10": 0.980,
+            "passage_hit_rate_at_k": {"PHR@5": 1.0},
+            "passage_recall_at_k": {"PR@5": 1.0},
+            "passage_mrr": 0.95,
+            "per_query_metrics": baseline["hybrid_rerank"]["per_query_metrics"],
+            "slice_metrics": baseline["hybrid_rerank"]["slice_metrics"],
             "bad_case_count": 0,
             "avg_latency_ms": 4.2,
         }
     }
-    res_ok = compare_eval_reports(good, baseline, tolerance=0.02)
+    res_ok = compare_eval_reports(good, baseline, tolerance=0.02, n_boot=200, seed=42)
     assert res_ok.passed is True
-    assert "PASS" in format_eval_diff_markdown(res_ok)
+    md_ok = format_eval_diff_markdown(res_ok)
+    assert "PASS" in md_ok
+    assert "PHR@5 (Δ)" in md_ok
+    assert "PR@5 (Δ)" in md_ok
+    assert "Paired Bootstrap 95% CIs" in md_ok
+    assert "Slice Breakdown" in md_ok
 
     bad = {
         "hybrid_rerank": {
@@ -326,6 +367,24 @@ def test_eval_diff_pass_and_regression_markdown() -> None:
             "recall_at_k": {"R@5": 0.9},
             "mrr": 0.85,
             "ndcg_at_10": 0.88,
+            "passage_hit_rate_at_k": {"PHR@5": 0.75},
+            "passage_recall_at_k": {"PR@5": 0.70},
+            "passage_mrr": 0.72,
+            "per_query_metrics": [
+                {
+                    "query_id": f"q{i}",
+                    "hr_at_1": 0.8,
+                    "hr_at_5": 0.9,
+                    "recall_at_5": 0.9,
+                    "mrr": 0.85,
+                    "ndcg_at_10": 0.88,
+                    "passage_hr_at_5": 0.75,
+                    "passage_recall_at_5": 0.70,
+                    "passage_mrr": 0.72,
+                    "tags": ["microsoft"],
+                }
+                for i in range(6)
+            ],
             "bad_case_count": 1,
             "avg_latency_ms": 5.1,
         }
@@ -334,20 +393,29 @@ def test_eval_diff_pass_and_regression_markdown() -> None:
         bad,
         baseline,
         tolerance=0.02,
+        n_boot=200,
+        seed=42,
         bad_case_details=[
             {
                 "query_id": "ci_q08",
-                "failure_stage": "coarse_retrieval_miss",
+                "failure_stage": "pre_rerank_cap_drop",
                 "expected_doc_ids": ["hk_bank_cjk_liquidity_brief"],
-                "retrieved_top5": ["hkma_exchange_fund_q3"],
+                "rerank_top10": ["hkma_exchange_fund_q3"],
+                "stage_ranks": {"dense": 4, "rrf": 22, "pre_rerank": None, "rerank": None},
             }
         ],
     )
     assert res_fail.passed is False
+    assert "HR@5" in res_fail.mode_diffs[0].bootstrap_cis
+    assert res_fail.mode_diffs[0].bootstrap_cis["HR@5"].significant is True
+    assert any("PHR@5" in reg for reg in res_fail.regressions)
+    assert any("PR@5" in reg for reg in res_fail.regressions)
     md = format_eval_diff_markdown(res_fail)
     assert "FAIL" in md
-    assert "coarse_retrieval_miss" in md
+    assert "pre_rerank_cap_drop" in md
     assert "ci_q08" in md
+    assert "hkma_exchange_fund_q3" in md
+    assert "95% CI:" in md
 
 
 def test_dev_worktree_porcelain_parser_and_managed_path(tmp_path: Path) -> None:

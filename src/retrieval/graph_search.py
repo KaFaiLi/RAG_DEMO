@@ -308,6 +308,7 @@ class GraphSearcher:
                 break
 
         trace.graph_top10 = [str(c["doc_id"]) for c in candidates[:10]]
+        trace.graph_doc_ids = list(dict.fromkeys(str(c["doc_id"]) for c in candidates))
         trace.timings_ms["graph_ms"] = round((time.perf_counter() - t0) * 1000, 2)
         return candidates, graph_ctx, trace
 
@@ -434,6 +435,7 @@ class GraphSearcher:
                 break
 
         trace.graph_top10 = [str(c["doc_id"]) for c in candidates[:10]]
+        trace.graph_doc_ids = list(dict.fromkeys(str(c["doc_id"]) for c in candidates))
         trace.timings_ms["graph_ms"] = round((time.perf_counter() - t0) * 1000, 2)
         return candidates, graph_ctx, trace
 

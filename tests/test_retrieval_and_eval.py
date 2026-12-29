@@ -16,9 +16,16 @@ from src.cache import EmbeddingCache
 from src.config import RerankerConfig, VectorStoreConfig, load_config
 from src.embedding.embedder import CachedBatchEmbedder
 from src.evaluation.metrics import (
+    attribute_failure_stage,
     compute_eval_report,
+    compute_stage_ranks,
     hit_rate_at_k,
     ndcg_at_k,
+    paired_bootstrap_ci,
+    passage_hit_rate_at_k,
+    passage_matches,
+    passage_recall_at_k,
+    passage_reciprocal_rank,
     recall_at_k,
     reciprocal_rank,
 )
@@ -33,10 +40,12 @@ from src.retrieval.reranker import RerankerPipeline
 from src.schemas import (
     ChildChunk,
     DocumentMetadata,
+    ExpectedPassage,
     GoldenQuery,
     ParentChunk,
     RawDocument,
     RetrievalFilter,
+    RetrievalResult,
     SearchTrace,
 )
 
@@ -821,6 +830,235 @@ def test_evaluation_metrics_and_bad_case_attribution() -> None:
     assert bad_cases[0].failure_stage == "rrf_fusion_drop"
 
 
+def test_passage_metrics_separate_chunk_hits_from_doc_only_hits() -> None:
+    wrong_sec = RetrievalResult(
+        child_id="c0",
+        parent_id="p0",
+        doc_id="msft_10k",
+        child_text="Overview of Microsoft business operations.",
+        parent_text="Overview of Microsoft business operations.",
+        score=0.95,
+        source="reranked",
+        metadata=DocumentMetadata(
+            doc_id="msft_10k",
+            title="MSFT 10-K",
+            source_path="msft_10k.xlsx",
+            section="Overview",
+            sheet_name="Cover Page",
+            page_num=1,
+        ),
+    )
+    right_sec = RetrievalResult(
+        child_id="c1",
+        parent_id="p1",
+        doc_id="msft_10k",
+        child_text="Intelligent Cloud revenue reached $112.4 billion in FY25.",
+        parent_text="Intelligent Cloud revenue reached $112.4 billion in FY25.",
+        score=0.88,
+        source="reranked",
+        metadata=DocumentMetadata(
+            doc_id="msft_10k",
+            title="MSFT 10-K",
+            source_path="msft_10k.xlsx",
+            section="Segment Performance",
+            sheet_name="Segments",
+            page_num=14,
+        ),
+    )
+    second_doc = RetrievalResult(
+        child_id="c2",
+        parent_id="p2",
+        doc_id="memo_alco",
+        child_text="ALCO flagged Microsoft Cloud capex at $21.8B.",
+        parent_text="ALCO flagged Microsoft Cloud capex at $21.8B.",
+        score=0.80,
+        source="reranked",
+        metadata=DocumentMetadata(
+            doc_id="memo_alco",
+            title="ALCO Memo",
+            source_path="memo.eml",
+            slide_num=3,
+        ),
+    )
+
+    t1 = ExpectedPassage(
+        doc_id="msft_10k",
+        section="Segment Performance",
+        sheet_name="Segments",
+        page_num=14,
+        must_contain=["112.4"],
+    )
+    t2 = ExpectedPassage(doc_id="memo_alco", slide_num=3, must_contain=["21.8B"])
+
+    assert passage_matches(wrong_sec, t1) is False
+    assert passage_matches(right_sec, t1) is True
+    assert passage_matches(second_doc, t2) is True
+
+    ranked_hits = [wrong_sec, right_sec, second_doc]
+    ranked_doc_ids = [h.doc_id for h in ranked_hits]
+
+    # Doc-level HR@1 is 1.0 (msft_10k is at rank 1), yet passage-level PHR@1 is 0.0!
+    assert hit_rate_at_k(ranked_doc_ids, {"msft_10k"}, 1) == 1.0
+    assert passage_hit_rate_at_k(ranked_hits, [t1], 1) == 0.0
+    assert passage_hit_rate_at_k(ranked_hits, [t1], 2) == 1.0
+    assert passage_reciprocal_rank(ranked_hits, [t1]) == pytest.approx(0.5)
+
+    # Multi-passage query: at k=2, PHR@2 == 1.0 while PR@2 == 0.5; at k=3, PR@3 == 1.0
+    assert passage_hit_rate_at_k(ranked_hits, [t1, t2], 2) == 1.0
+    assert passage_recall_at_k(ranked_hits, [t1, t2], 2) == pytest.approx(0.5)
+    assert passage_recall_at_k(ranked_hits, [t1, t2], 3) == pytest.approx(1.0)
+
+    gq = GoldenQuery(
+        query_id="q_p1",
+        query="Compare MSFT segments and ALCO capex",
+        expected_doc_ids=["msft_10k", "memo_alco"],
+        expected_passages=[t1, t2],
+        tags=["multi_hop", "microsoft"],
+    )
+    report, bad_cases = compute_eval_report(
+        mode="hybrid_rerank",
+        queries=[gq],
+        ranked_lists=[ranked_doc_ids],
+        traces=[SearchTrace(raw_query=gq.query)],
+        ranked_results=[ranked_hits],
+    )
+    assert not bad_cases
+    assert report.passage_query_count == 1
+    assert report.passage_hit_rate_at_k["PHR@1"] == 0.0
+    assert report.passage_hit_rate_at_k["PHR@5"] == 1.0
+    assert report.passage_recall_at_k["PR@5"] == 1.0
+    assert report.passage_mrr == pytest.approx(0.5)
+    assert "multi_hop" in report.slice_metrics
+    assert report.slice_metrics["multi_hop"].passage_recall_at_5 == 1.0
+    assert len(report.per_query_metrics) == 1
+    assert report.per_query_metrics[0].passage_mrr == pytest.approx(0.5)
+
+
+def test_full_window_failure_stage_attribution_and_stage_ranks() -> None:
+    expected = {"d_target"}
+
+    # 1. Absent from full 100-doc coarse windows -> coarse_retrieval_miss
+    t_coarse = SearchTrace(
+        raw_query="q",
+        dense_top10=[f"d{i}" for i in range(10)],
+        dense_doc_ids=[f"d{i}" for i in range(40)],
+        sparse_doc_ids=[f"s{i}" for i in range(40)],
+        rrf_doc_ids=[f"d{i}" for i in range(40)],
+        pre_rerank_doc_ids=[f"d{i}" for i in range(20)],
+        rerank_doc_ids=[f"d{i}" for i in range(5)],
+        rerank_applied=True,
+    )
+    assert attribute_failure_stage(t_coarse, expected) == "coarse_retrieval_miss"
+    assert compute_stage_ranks(t_coarse, expected)["dense"] is None
+
+    # 2. Found at rank #25 in dense_doc_ids (NOT in top10!), dropped by RRF -> rrf_fusion_drop
+    dense_40 = [f"d{i}" for i in range(24)] + ["d_target"] + [f"d{i}" for i in range(25, 40)]
+    t_rrf = SearchTrace(
+        raw_query="q",
+        dense_top10=dense_40[:10],
+        dense_doc_ids=dense_40,
+        sparse_doc_ids=[f"s{i}" for i in range(40)],
+        rrf_doc_ids=[f"d{i}" for i in range(20)],
+        pre_rerank_doc_ids=[f"d{i}" for i in range(10)],
+        rerank_doc_ids=[f"d{i}" for i in range(5)],
+        rerank_applied=True,
+    )
+    assert attribute_failure_stage(t_rrf, expected) == "rrf_fusion_drop"
+    ranks_rrf = compute_stage_ranks(t_rrf, expected)
+    assert ranks_rrf["dense"] == 25
+    assert ranks_rrf["rrf"] is None
+
+    # 3. Survived RRF at rank #22, cut off by candidate_limit/pre_rerank cap -> pre_rerank_cap_drop
+    rrf_30 = [f"d{i}" for i in range(21)] + ["d_target"] + [f"d{i}" for i in range(22, 30)]
+    t_cap = SearchTrace(
+        raw_query="q",
+        dense_top10=dense_40[:10],
+        dense_doc_ids=dense_40,
+        sparse_doc_ids=[f"s{i}" for i in range(40)],
+        rrf_top10=rrf_30[:10],
+        rrf_doc_ids=rrf_30,
+        pre_rerank_doc_ids=rrf_30[:20],
+        rerank_doc_ids=rrf_30[:10],
+        rerank_applied=True,
+    )
+    assert attribute_failure_stage(t_cap, expected) == "pre_rerank_cap_drop"
+    ranks_cap = compute_stage_ranks(t_cap, expected)
+    assert ranks_cap["rrf"] == 22
+    assert ranks_cap["pre_rerank"] is None
+
+    # 4. Entered pre_rerank shortlist at #12, demoted by reranker to #7 -> reranker_demotion
+    t_demote = SearchTrace(
+        raw_query="q",
+        dense_doc_ids=dense_40,
+        sparse_doc_ids=[f"s{i}" for i in range(40)],
+        rrf_doc_ids=rrf_30,
+        pre_rerank_doc_ids=[f"d{i}" for i in range(11)] + ["d_target"],
+        rerank_doc_ids=[f"d{i}" for i in range(6)] + ["d_target"],
+        rerank_applied=True,
+    )
+    assert attribute_failure_stage(t_demote, expected) == "reranker_demotion"
+    assert compute_stage_ranks(t_demote, expected)["pre_rerank"] == 12
+    assert compute_stage_ranks(t_demote, expected)["rerank"] == 7
+
+    # 5. Native hybrid (empty channel traces, present in rrf_doc_ids, cut by pre_rerank) -> pre_rerank_cap_drop
+    t_native = SearchTrace(
+        raw_query="q",
+        rrf_doc_ids=rrf_30,
+        pre_rerank_doc_ids=rrf_30[:15],
+        rerank_doc_ids=rrf_30[:5],
+        rerank_applied=True,
+    )
+    assert attribute_failure_stage(t_native, expected) == "pre_rerank_cap_drop"
+
+    # 6. Non-reranked single-channel dense (ranked #8, outside top-5) -> coarse_retrieval_miss
+    t_dense_only = SearchTrace(
+        raw_query="q",
+        dense_doc_ids=[f"d{i}" for i in range(7)] + ["d_target"],
+        rrf_doc_ids=[f"d{i}" for i in range(7)] + ["d_target"],
+        rerank_doc_ids=[f"d{i}" for i in range(7)] + ["d_target"],
+        rerank_applied=False,
+    )
+    assert attribute_failure_stage(t_dense_only, expected) == "coarse_retrieval_miss"
+
+
+def test_paired_bootstrap_ci_determinism_and_edge_cases() -> None:
+    cur = [1.0, 1.0, 0.8, 0.9, 1.0, 0.7, 1.0, 0.8, 1.0, 0.9]
+    base = [0.5, 0.4, 0.5, 0.6, 0.5, 0.5, 0.4, 0.5, 0.6, 0.5]
+    ci_a = paired_bootstrap_ci(cur, base, n_boot=1000, seed=42)
+    ci_b = paired_bootstrap_ci(cur, base, n_boot=1000, seed=42)
+    assert ci_a == ci_b
+    assert ci_a.mean_delta == pytest.approx(0.41, abs=1e-4)
+    assert ci_a.ci_low > 0.0
+    assert ci_a.ci_low <= ci_a.mean_delta <= ci_a.ci_high
+    assert ci_a.significant is True
+    assert ci_a.p_value < 0.05
+
+    # Zero delta -> non-significant
+    ci_zero = paired_bootstrap_ci(base, base, n_boot=500, seed=42)
+    assert ci_zero.mean_delta == 0.0
+    assert ci_zero.ci_low == 0.0
+    assert ci_zero.ci_high == 0.0
+    assert ci_zero.p_value == 1.0
+    assert ci_zero.significant is False
+
+    # Uniform non-zero improvement on N >= 2 -> significant
+    ci_const = paired_bootstrap_ci([1.0, 1.0, 1.0], [0.5, 0.5, 0.5], n_boot=200, seed=42)
+    assert ci_const.mean_delta == 0.5
+    assert ci_const.significant is True
+
+    # Empty & singleton edge cases
+    ci_empty = paired_bootstrap_ci([], [])
+    assert ci_empty.n_queries == 0
+    assert ci_empty.significant is False
+
+    ci_single = paired_bootstrap_ci([1.0], [0.0])
+    assert ci_single.n_queries == 1
+    assert ci_single.significant is False
+
+    with pytest.raises(ValueError, match="equal lengths"):
+        paired_bootstrap_ci([1.0, 0.5], [1.0])
+
+
 def test_end_to_end_mock_pipeline_delta_tombstone_and_traces(tmp_path: Path) -> None:
     raw = tmp_path / "raw"
     raw.mkdir()
@@ -900,6 +1138,12 @@ def test_end_to_end_mock_pipeline_delta_tombstone_and_traces(tmp_path: Path) -> 
         assert rr_trace.rerank_top10[0] == "msft_q4"
         assert len(rr_trace.dense_top10) >= 1
         assert len(rr_trace.sparse_top10) >= 1
+        assert "msft_q4" in rr_trace.dense_doc_ids
+        assert "msft_q4" in rr_trace.sparse_doc_ids
+        assert "msft_q4" in rr_trace.rrf_doc_ids
+        assert "msft_q4" in rr_trace.pre_rerank_doc_ids
+        assert "msft_q4" in rr_trace.rerank_doc_ids
+        assert rr_trace.rerank_applied is True
         assert s1["embedding_mode"] == "async"
 
         # 2. Second ingest with no changes -> 100% delta skip (works in async, sync & azure_batch)

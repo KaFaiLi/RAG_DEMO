@@ -1,29 +1,628 @@
 {
   "dense": {
     "mode": "dense",
-    "timestamp": "2026-12-28T23:30:27.685198Z",
-    "total_queries": 10,
+    "timestamp": "2026-12-29T06:21:21.908439Z",
+    "total_queries": 22,
     "recall_at_k": {
-      "R@5": 1.0,
+      "R@5": 0.9394,
       "R@10": 1.0,
       "R@50": 1.0,
       "R@100": 1.0
     },
     "hit_rate_at_k": {
-      "HR@1": 1.0,
-      "HR@3": 1.0,
-      "HR@5": 1.0,
+      "HR@1": 0.8636,
+      "HR@3": 0.9545,
+      "HR@5": 0.9545,
       "HR@10": 1.0
     },
-    "mrr": 1.0,
-    "ndcg_at_10": 0.9959,
-    "bad_case_count": 0,
+    "mrr": 0.9167,
+    "ndcg_at_10": 0.9302,
+    "passage_query_count": 21,
+    "passage_hit_rate_at_k": {
+      "PHR@1": 0.6667,
+      "PHR@3": 0.7619,
+      "PHR@5": 0.7619,
+      "PHR@10": 0.8095
+    },
+    "passage_recall_at_k": {
+      "PR@5": 0.7619,
+      "PR@10": 0.8095,
+      "PR@50": 0.8095,
+      "PR@100": 0.8095
+    },
+    "passage_mrr": 0.7222,
+    "slice_metrics": {
+      "blackrock": {
+        "tag": "blackrock",
+        "query_count": 2,
+        "hit_rate_at_5": 1.0,
+        "recall_at_5": 1.0,
+        "mrr": 1.0,
+        "ndcg_at_10": 1.0,
+        "passage_hit_rate_at_5": 1.0,
+        "passage_recall_at_5": 1.0,
+        "passage_mrr": 1.0
+      },
+      "cjk": {
+        "tag": "cjk",
+        "query_count": 1,
+        "hit_rate_at_5": 1.0,
+        "recall_at_5": 1.0,
+        "mrr": 1.0,
+        "ndcg_at_10": 1.0,
+        "passage_hit_rate_at_5": 1.0,
+        "passage_recall_at_5": 1.0,
+        "passage_mrr": 1.0
+      },
+      "cjk_simplified": {
+        "tag": "cjk_simplified",
+        "query_count": 1,
+        "hit_rate_at_5": 1.0,
+        "recall_at_5": 1.0,
+        "mrr": 1.0,
+        "ndcg_at_10": 1.0,
+        "passage_hit_rate_at_5": 1.0,
+        "passage_recall_at_5": 1.0,
+        "passage_mrr": 1.0
+      },
+      "cross_script": {
+        "tag": "cross_script",
+        "query_count": 1,
+        "hit_rate_at_5": 1.0,
+        "recall_at_5": 1.0,
+        "mrr": 1.0,
+        "ndcg_at_10": 1.0,
+        "passage_hit_rate_at_5": 1.0,
+        "passage_recall_at_5": 1.0,
+        "passage_mrr": 1.0
+      },
+      "csv": {
+        "tag": "csv",
+        "query_count": 3,
+        "hit_rate_at_5": 0.6667,
+        "recall_at_5": 0.6667,
+        "mrr": 0.5556,
+        "ndcg_at_10": 0.6624,
+        "passage_hit_rate_at_5": 0.6667,
+        "passage_recall_at_5": 0.6667,
+        "passage_mrr": 0.5556
+      },
+      "eml": {
+        "tag": "eml",
+        "query_count": 1,
+        "hit_rate_at_5": 1.0,
+        "recall_at_5": 1.0,
+        "mrr": 1.0,
+        "ndcg_at_10": 1.0,
+        "passage_hit_rate_at_5": 1.0,
+        "passage_recall_at_5": 1.0,
+        "passage_mrr": 1.0
+      },
+      "fed": {
+        "tag": "fed",
+        "query_count": 1,
+        "hit_rate_at_5": 1.0,
+        "recall_at_5": 1.0,
+        "mrr": 1.0,
+        "ndcg_at_10": 1.0,
+        "passage_hit_rate_at_5": 0.0,
+        "passage_recall_at_5": 0.0,
+        "passage_mrr": 0.0
+      },
+      "filtered": {
+        "tag": "filtered",
+        "query_count": 2,
+        "hit_rate_at_5": 1.0,
+        "recall_at_5": 1.0,
+        "mrr": 1.0,
+        "ndcg_at_10": 1.0,
+        "passage_hit_rate_at_5": 1.0,
+        "passage_recall_at_5": 1.0,
+        "passage_mrr": 1.0
+      },
+      "graph": {
+        "tag": "graph",
+        "query_count": 2,
+        "hit_rate_at_5": 1.0,
+        "recall_at_5": 1.0,
+        "mrr": 1.0,
+        "ndcg_at_10": 1.0,
+        "passage_hit_rate_at_5": 1.0,
+        "passage_recall_at_5": 1.0,
+        "passage_mrr": 1.0
+      },
+      "hkma": {
+        "tag": "hkma",
+        "query_count": 8,
+        "hit_rate_at_5": 0.875,
+        "recall_at_5": 0.8333,
+        "mrr": 0.8958,
+        "ndcg_at_10": 0.9134,
+        "passage_hit_rate_at_5": 0.75,
+        "passage_recall_at_5": 0.75,
+        "passage_mrr": 0.7708
+      },
+      "md": {
+        "tag": "md",
+        "query_count": 4,
+        "hit_rate_at_5": 1.0,
+        "recall_at_5": 1.0,
+        "mrr": 1.0,
+        "ndcg_at_10": 1.0,
+        "passage_hit_rate_at_5": 0.5,
+        "passage_recall_at_5": 0.5,
+        "passage_mrr": 0.5
+      },
+      "microsoft": {
+        "tag": "microsoft",
+        "query_count": 8,
+        "hit_rate_at_5": 1.0,
+        "recall_at_5": 1.0,
+        "mrr": 0.875,
+        "ndcg_at_10": 0.8945,
+        "passage_hit_rate_at_5": 0.75,
+        "passage_recall_at_5": 0.75,
+        "passage_mrr": 0.625
+      },
+      "morphological": {
+        "tag": "morphological",
+        "query_count": 2,
+        "hit_rate_at_5": 0.5,
+        "recall_at_5": 0.5,
+        "mrr": 0.5834,
+        "ndcg_at_10": 0.6781,
+        "passage_hit_rate_at_5": 0.5,
+        "passage_recall_at_5": 0.5,
+        "passage_mrr": 0.5834
+      },
+      "multi_doc": {
+        "tag": "multi_doc",
+        "query_count": 4,
+        "hit_rate_at_5": 1.0,
+        "recall_at_5": 0.9167,
+        "mrr": 0.875,
+        "ndcg_at_10": 0.9106,
+        "passage_hit_rate_at_5": 1.0,
+        "passage_recall_at_5": 1.0,
+        "passage_mrr": 0.8333
+      },
+      "multi_hop": {
+        "tag": "multi_hop",
+        "query_count": 3,
+        "hit_rate_at_5": 1.0,
+        "recall_at_5": 0.8889,
+        "mrr": 0.8333,
+        "ndcg_at_10": 0.8808,
+        "passage_hit_rate_at_5": 1.0,
+        "passage_recall_at_5": 1.0,
+        "passage_mrr": 0.8333
+      },
+      "passage": {
+        "tag": "passage",
+        "query_count": 21,
+        "hit_rate_at_5": 0.9524,
+        "recall_at_5": 0.9365,
+        "mrr": 0.9127,
+        "ndcg_at_10": 0.9268,
+        "passage_hit_rate_at_5": 0.7619,
+        "passage_recall_at_5": 0.7619,
+        "passage_mrr": 0.7222
+      },
+      "regulatory": {
+        "tag": "regulatory",
+        "query_count": 2,
+        "hit_rate_at_5": 1.0,
+        "recall_at_5": 1.0,
+        "mrr": 1.0,
+        "ndcg_at_10": 1.0,
+        "passage_hit_rate_at_5": 1.0,
+        "passage_recall_at_5": 1.0,
+        "passage_mrr": 1.0
+      },
+      "regulatory_code": {
+        "tag": "regulatory_code",
+        "query_count": 1,
+        "hit_rate_at_5": 1.0,
+        "recall_at_5": 1.0,
+        "mrr": 1.0,
+        "ndcg_at_10": 1.0,
+        "passage_hit_rate_at_5": 1.0,
+        "passage_recall_at_5": 1.0,
+        "passage_mrr": 1.0
+      },
+      "section_precision": {
+        "tag": "section_precision",
+        "query_count": 4,
+        "hit_rate_at_5": 1.0,
+        "recall_at_5": 1.0,
+        "mrr": 1.0,
+        "ndcg_at_10": 1.0,
+        "passage_hit_rate_at_5": 0.75,
+        "passage_recall_at_5": 0.75,
+        "passage_mrr": 0.75
+      },
+      "temporal": {
+        "tag": "temporal",
+        "query_count": 4,
+        "hit_rate_at_5": 1.0,
+        "recall_at_5": 1.0,
+        "mrr": 1.0,
+        "ndcg_at_10": 0.9585,
+        "passage_hit_rate_at_5": 0.5,
+        "passage_recall_at_5": 0.5,
+        "passage_mrr": 0.5
+      }
+    },
+    "per_query_metrics": [
+      {
+        "query_id": "ci_q01",
+        "hr_at_1": 1.0,
+        "hr_at_5": 1.0,
+        "recall_at_5": 1.0,
+        "mrr": 1.0,
+        "ndcg_at_10": 1.0,
+        "passage_hr_at_5": 1.0,
+        "passage_recall_at_5": 1.0,
+        "passage_mrr": 1.0,
+        "tags": [
+          "md",
+          "microsoft",
+          "passage"
+        ]
+      },
+      {
+        "query_id": "ci_q02",
+        "hr_at_1": 0.0,
+        "hr_at_5": 1.0,
+        "recall_at_5": 1.0,
+        "mrr": 0.5,
+        "ndcg_at_10": 0.6309,
+        "passage_hr_at_5": 1.0,
+        "passage_recall_at_5": 1.0,
+        "passage_mrr": 0.5,
+        "tags": [
+          "csv",
+          "microsoft",
+          "passage"
+        ]
+      },
+      {
+        "query_id": "ci_q03",
+        "hr_at_1": 1.0,
+        "hr_at_5": 1.0,
+        "recall_at_5": 1.0,
+        "mrr": 1.0,
+        "ndcg_at_10": 1.0,
+        "passage_hr_at_5": 1.0,
+        "passage_recall_at_5": 1.0,
+        "passage_mrr": 1.0,
+        "tags": [
+          "md",
+          "blackrock",
+          "passage"
+        ]
+      },
+      {
+        "query_id": "ci_q04",
+        "hr_at_1": 1.0,
+        "hr_at_5": 1.0,
+        "recall_at_5": 1.0,
+        "mrr": 1.0,
+        "ndcg_at_10": 1.0,
+        "passage_hr_at_5": 0.0,
+        "passage_recall_at_5": 0.0,
+        "passage_mrr": 0.0,
+        "tags": [
+          "md",
+          "hkma",
+          "passage"
+        ]
+      },
+      {
+        "query_id": "ci_q05",
+        "hr_at_1": 1.0,
+        "hr_at_5": 1.0,
+        "recall_at_5": 1.0,
+        "mrr": 1.0,
+        "ndcg_at_10": 1.0,
+        "passage_hr_at_5": 1.0,
+        "passage_recall_at_5": 1.0,
+        "passage_mrr": 1.0,
+        "tags": [
+          "csv",
+          "hkma",
+          "passage"
+        ]
+      },
+      {
+        "query_id": "ci_q06",
+        "hr_at_1": 1.0,
+        "hr_at_5": 1.0,
+        "recall_at_5": 1.0,
+        "mrr": 1.0,
+        "ndcg_at_10": 1.0,
+        "passage_hr_at_5": 0.0,
+        "passage_recall_at_5": 0.0,
+        "passage_mrr": 0.0,
+        "tags": [
+          "md",
+          "fed",
+          "passage"
+        ]
+      },
+      {
+        "query_id": "ci_q07",
+        "hr_at_1": 1.0,
+        "hr_at_5": 1.0,
+        "recall_at_5": 1.0,
+        "mrr": 1.0,
+        "ndcg_at_10": 1.0,
+        "passage_hr_at_5": 1.0,
+        "passage_recall_at_5": 1.0,
+        "passage_mrr": 1.0,
+        "tags": [
+          "eml",
+          "graph",
+          "passage"
+        ]
+      },
+      {
+        "query_id": "ci_q08",
+        "hr_at_1": 1.0,
+        "hr_at_5": 1.0,
+        "recall_at_5": 1.0,
+        "mrr": 1.0,
+        "ndcg_at_10": 1.0,
+        "passage_hr_at_5": 1.0,
+        "passage_recall_at_5": 1.0,
+        "passage_mrr": 1.0,
+        "tags": [
+          "cjk",
+          "hkma",
+          "passage"
+        ]
+      },
+      {
+        "query_id": "ci_q09",
+        "hr_at_1": 1.0,
+        "hr_at_5": 1.0,
+        "recall_at_5": 1.0,
+        "mrr": 1.0,
+        "ndcg_at_10": 1.0,
+        "passage_hr_at_5": null,
+        "passage_recall_at_5": null,
+        "passage_mrr": null,
+        "tags": [
+          "multi_doc",
+          "regulatory"
+        ]
+      },
+      {
+        "query_id": "ci_q10",
+        "hr_at_1": 1.0,
+        "hr_at_5": 1.0,
+        "recall_at_5": 1.0,
+        "mrr": 1.0,
+        "ndcg_at_10": 1.0,
+        "passage_hr_at_5": 1.0,
+        "passage_recall_at_5": 1.0,
+        "passage_mrr": 1.0,
+        "tags": [
+          "filtered",
+          "microsoft",
+          "passage"
+        ]
+      },
+      {
+        "query_id": "ci_q11",
+        "hr_at_1": 1.0,
+        "hr_at_5": 1.0,
+        "recall_at_5": 1.0,
+        "mrr": 1.0,
+        "ndcg_at_10": 1.0,
+        "passage_hr_at_5": 1.0,
+        "passage_recall_at_5": 1.0,
+        "passage_mrr": 1.0,
+        "tags": [
+          "cjk_simplified",
+          "cross_script",
+          "hkma",
+          "passage"
+        ]
+      },
+      {
+        "query_id": "ci_q12",
+        "hr_at_1": 1.0,
+        "hr_at_5": 1.0,
+        "recall_at_5": 1.0,
+        "mrr": 1.0,
+        "ndcg_at_10": 1.0,
+        "passage_hr_at_5": 1.0,
+        "passage_recall_at_5": 1.0,
+        "passage_mrr": 1.0,
+        "tags": [
+          "regulatory_code",
+          "section_precision",
+          "hkma",
+          "passage"
+        ]
+      },
+      {
+        "query_id": "ci_q13",
+        "hr_at_1": 1.0,
+        "hr_at_5": 1.0,
+        "recall_at_5": 1.0,
+        "mrr": 1.0,
+        "ndcg_at_10": 0.834,
+        "passage_hr_at_5": 0.0,
+        "passage_recall_at_5": 0.0,
+        "passage_mrr": 0.0,
+        "tags": [
+          "temporal",
+          "microsoft",
+          "passage"
+        ]
+      },
+      {
+        "query_id": "ci_q14",
+        "hr_at_1": 1.0,
+        "hr_at_5": 1.0,
+        "recall_at_5": 1.0,
+        "mrr": 1.0,
+        "ndcg_at_10": 1.0,
+        "passage_hr_at_5": 1.0,
+        "passage_recall_at_5": 1.0,
+        "passage_mrr": 1.0,
+        "tags": [
+          "temporal",
+          "section_precision",
+          "microsoft",
+          "passage"
+        ]
+      },
+      {
+        "query_id": "ci_q15",
+        "hr_at_1": 1.0,
+        "hr_at_5": 1.0,
+        "recall_at_5": 1.0,
+        "mrr": 1.0,
+        "ndcg_at_10": 1.0,
+        "passage_hr_at_5": 0.0,
+        "passage_recall_at_5": 0.0,
+        "passage_mrr": 0.0,
+        "tags": [
+          "temporal",
+          "section_precision",
+          "microsoft",
+          "passage"
+        ]
+      },
+      {
+        "query_id": "ci_q16",
+        "hr_at_1": 1.0,
+        "hr_at_5": 1.0,
+        "recall_at_5": 1.0,
+        "mrr": 1.0,
+        "ndcg_at_10": 1.0,
+        "passage_hr_at_5": 1.0,
+        "passage_recall_at_5": 1.0,
+        "passage_mrr": 1.0,
+        "tags": [
+          "section_precision",
+          "regulatory",
+          "hkma",
+          "passage"
+        ]
+      },
+      {
+        "query_id": "ci_q17",
+        "hr_at_1": 1.0,
+        "hr_at_5": 1.0,
+        "recall_at_5": 1.0,
+        "mrr": 1.0,
+        "ndcg_at_10": 1.0,
+        "passage_hr_at_5": 1.0,
+        "passage_recall_at_5": 1.0,
+        "passage_mrr": 1.0,
+        "tags": [
+          "multi_hop",
+          "multi_doc",
+          "graph",
+          "passage"
+        ]
+      },
+      {
+        "query_id": "ci_q18",
+        "hr_at_1": 1.0,
+        "hr_at_5": 1.0,
+        "recall_at_5": 0.6667,
+        "mrr": 1.0,
+        "ndcg_at_10": 0.951,
+        "passage_hr_at_5": 1.0,
+        "passage_recall_at_5": 1.0,
+        "passage_mrr": 1.0,
+        "tags": [
+          "multi_hop",
+          "multi_doc",
+          "hkma",
+          "passage"
+        ]
+      },
+      {
+        "query_id": "ci_q19",
+        "hr_at_1": 0.0,
+        "hr_at_5": 1.0,
+        "recall_at_5": 1.0,
+        "mrr": 0.5,
+        "ndcg_at_10": 0.6915,
+        "passage_hr_at_5": 1.0,
+        "passage_recall_at_5": 1.0,
+        "passage_mrr": 0.5,
+        "tags": [
+          "multi_hop",
+          "multi_doc",
+          "microsoft",
+          "passage"
+        ]
+      },
+      {
+        "query_id": "ci_q20",
+        "hr_at_1": 1.0,
+        "hr_at_5": 1.0,
+        "recall_at_5": 1.0,
+        "mrr": 1.0,
+        "ndcg_at_10": 1.0,
+        "passage_hr_at_5": 1.0,
+        "passage_recall_at_5": 1.0,
+        "passage_mrr": 1.0,
+        "tags": [
+          "morphological",
+          "blackrock",
+          "passage"
+        ]
+      },
+      {
+        "query_id": "ci_q21",
+        "hr_at_1": 1.0,
+        "hr_at_5": 1.0,
+        "recall_at_5": 1.0,
+        "mrr": 1.0,
+        "ndcg_at_10": 1.0,
+        "passage_hr_at_5": 1.0,
+        "passage_recall_at_5": 1.0,
+        "passage_mrr": 1.0,
+        "tags": [
+          "filtered",
+          "temporal",
+          "microsoft",
+          "passage"
+        ]
+      },
+      {
+        "query_id": "ci_q22",
+        "hr_at_1": 0.0,
+        "hr_at_5": 0.0,
+        "recall_at_5": 0.0,
+        "mrr": 0.1667,
+        "ndcg_at_10": 0.3562,
+        "passage_hr_at_5": 0.0,
+        "passage_recall_at_5": 0.0,
+        "passage_mrr": 0.1667,
+        "tags": [
+          "morphological",
+          "csv",
+          "hkma",
+          "passage"
+        ]
+      }
+    ],
+    "bad_case_count": 1,
     "avg_latency_ms": 0.0
   },
   "sparse": {
     "mode": "sparse",
-    "timestamp": "2026-12-28T23:30:27.692198Z",
-    "total_queries": 10,
+    "timestamp": "2026-12-29T06:21:21.947992Z",
+    "total_queries": 22,
     "recall_at_k": {
       "R@5": 1.0,
       "R@10": 1.0,
@@ -37,35 +636,1233 @@
       "HR@10": 1.0
     },
     "mrr": 1.0,
-    "ndcg_at_10": 0.9845,
+    "ndcg_at_10": 0.977,
+    "passage_query_count": 21,
+    "passage_hit_rate_at_k": {
+      "PHR@1": 0.9524,
+      "PHR@3": 1.0,
+      "PHR@5": 1.0,
+      "PHR@10": 1.0
+    },
+    "passage_recall_at_k": {
+      "PR@5": 1.0,
+      "PR@10": 1.0,
+      "PR@50": 1.0,
+      "PR@100": 1.0
+    },
+    "passage_mrr": 0.9762,
+    "slice_metrics": {
+      "blackrock": {
+        "tag": "blackrock",
+        "query_count": 2,
+        "hit_rate_at_5": 1.0,
+        "recall_at_5": 1.0,
+        "mrr": 1.0,
+        "ndcg_at_10": 1.0,
+        "passage_hit_rate_at_5": 1.0,
+        "passage_recall_at_5": 1.0,
+        "passage_mrr": 1.0
+      },
+      "cjk": {
+        "tag": "cjk",
+        "query_count": 1,
+        "hit_rate_at_5": 1.0,
+        "recall_at_5": 1.0,
+        "mrr": 1.0,
+        "ndcg_at_10": 1.0,
+        "passage_hit_rate_at_5": 1.0,
+        "passage_recall_at_5": 1.0,
+        "passage_mrr": 1.0
+      },
+      "cjk_simplified": {
+        "tag": "cjk_simplified",
+        "query_count": 1,
+        "hit_rate_at_5": 1.0,
+        "recall_at_5": 1.0,
+        "mrr": 1.0,
+        "ndcg_at_10": 1.0,
+        "passage_hit_rate_at_5": 1.0,
+        "passage_recall_at_5": 1.0,
+        "passage_mrr": 1.0
+      },
+      "cross_script": {
+        "tag": "cross_script",
+        "query_count": 1,
+        "hit_rate_at_5": 1.0,
+        "recall_at_5": 1.0,
+        "mrr": 1.0,
+        "ndcg_at_10": 1.0,
+        "passage_hit_rate_at_5": 1.0,
+        "passage_recall_at_5": 1.0,
+        "passage_mrr": 1.0
+      },
+      "csv": {
+        "tag": "csv",
+        "query_count": 3,
+        "hit_rate_at_5": 1.0,
+        "recall_at_5": 1.0,
+        "mrr": 1.0,
+        "ndcg_at_10": 1.0,
+        "passage_hit_rate_at_5": 1.0,
+        "passage_recall_at_5": 1.0,
+        "passage_mrr": 1.0
+      },
+      "eml": {
+        "tag": "eml",
+        "query_count": 1,
+        "hit_rate_at_5": 1.0,
+        "recall_at_5": 1.0,
+        "mrr": 1.0,
+        "ndcg_at_10": 1.0,
+        "passage_hit_rate_at_5": 1.0,
+        "passage_recall_at_5": 1.0,
+        "passage_mrr": 1.0
+      },
+      "fed": {
+        "tag": "fed",
+        "query_count": 1,
+        "hit_rate_at_5": 1.0,
+        "recall_at_5": 1.0,
+        "mrr": 1.0,
+        "ndcg_at_10": 1.0,
+        "passage_hit_rate_at_5": 1.0,
+        "passage_recall_at_5": 1.0,
+        "passage_mrr": 1.0
+      },
+      "filtered": {
+        "tag": "filtered",
+        "query_count": 2,
+        "hit_rate_at_5": 1.0,
+        "recall_at_5": 1.0,
+        "mrr": 1.0,
+        "ndcg_at_10": 1.0,
+        "passage_hit_rate_at_5": 1.0,
+        "passage_recall_at_5": 1.0,
+        "passage_mrr": 1.0
+      },
+      "graph": {
+        "tag": "graph",
+        "query_count": 2,
+        "hit_rate_at_5": 1.0,
+        "recall_at_5": 1.0,
+        "mrr": 1.0,
+        "ndcg_at_10": 1.0,
+        "passage_hit_rate_at_5": 1.0,
+        "passage_recall_at_5": 1.0,
+        "passage_mrr": 1.0
+      },
+      "hkma": {
+        "tag": "hkma",
+        "query_count": 8,
+        "hit_rate_at_5": 1.0,
+        "recall_at_5": 1.0,
+        "mrr": 1.0,
+        "ndcg_at_10": 0.998,
+        "passage_hit_rate_at_5": 1.0,
+        "passage_recall_at_5": 1.0,
+        "passage_mrr": 1.0
+      },
+      "md": {
+        "tag": "md",
+        "query_count": 4,
+        "hit_rate_at_5": 1.0,
+        "recall_at_5": 1.0,
+        "mrr": 1.0,
+        "ndcg_at_10": 1.0,
+        "passage_hit_rate_at_5": 1.0,
+        "passage_recall_at_5": 1.0,
+        "passage_mrr": 1.0
+      },
+      "microsoft": {
+        "tag": "microsoft",
+        "query_count": 8,
+        "hit_rate_at_5": 1.0,
+        "recall_at_5": 1.0,
+        "mrr": 1.0,
+        "ndcg_at_10": 0.9434,
+        "passage_hit_rate_at_5": 1.0,
+        "passage_recall_at_5": 1.0,
+        "passage_mrr": 0.9375
+      },
+      "morphological": {
+        "tag": "morphological",
+        "query_count": 2,
+        "hit_rate_at_5": 1.0,
+        "recall_at_5": 1.0,
+        "mrr": 1.0,
+        "ndcg_at_10": 1.0,
+        "passage_hit_rate_at_5": 1.0,
+        "passage_recall_at_5": 1.0,
+        "passage_mrr": 1.0
+      },
+      "multi_doc": {
+        "tag": "multi_doc",
+        "query_count": 4,
+        "hit_rate_at_5": 1.0,
+        "recall_at_5": 1.0,
+        "mrr": 1.0,
+        "ndcg_at_10": 0.915,
+        "passage_hit_rate_at_5": 1.0,
+        "passage_recall_at_5": 1.0,
+        "passage_mrr": 1.0
+      },
+      "multi_hop": {
+        "tag": "multi_hop",
+        "query_count": 3,
+        "hit_rate_at_5": 1.0,
+        "recall_at_5": 1.0,
+        "mrr": 1.0,
+        "ndcg_at_10": 0.8989,
+        "passage_hit_rate_at_5": 1.0,
+        "passage_recall_at_5": 1.0,
+        "passage_mrr": 1.0
+      },
+      "passage": {
+        "tag": "passage",
+        "query_count": 21,
+        "hit_rate_at_5": 1.0,
+        "recall_at_5": 1.0,
+        "mrr": 1.0,
+        "ndcg_at_10": 0.9777,
+        "passage_hit_rate_at_5": 1.0,
+        "passage_recall_at_5": 1.0,
+        "passage_mrr": 0.9762
+      },
+      "regulatory": {
+        "tag": "regulatory",
+        "query_count": 2,
+        "hit_rate_at_5": 1.0,
+        "recall_at_5": 1.0,
+        "mrr": 1.0,
+        "ndcg_at_10": 0.9815,
+        "passage_hit_rate_at_5": 1.0,
+        "passage_recall_at_5": 1.0,
+        "passage_mrr": 1.0
+      },
+      "regulatory_code": {
+        "tag": "regulatory_code",
+        "query_count": 1,
+        "hit_rate_at_5": 1.0,
+        "recall_at_5": 1.0,
+        "mrr": 1.0,
+        "ndcg_at_10": 1.0,
+        "passage_hit_rate_at_5": 1.0,
+        "passage_recall_at_5": 1.0,
+        "passage_mrr": 1.0
+      },
+      "section_precision": {
+        "tag": "section_precision",
+        "query_count": 4,
+        "hit_rate_at_5": 1.0,
+        "recall_at_5": 1.0,
+        "mrr": 1.0,
+        "ndcg_at_10": 1.0,
+        "passage_hit_rate_at_5": 1.0,
+        "passage_recall_at_5": 1.0,
+        "passage_mrr": 1.0
+      },
+      "temporal": {
+        "tag": "temporal",
+        "query_count": 4,
+        "hit_rate_at_5": 1.0,
+        "recall_at_5": 1.0,
+        "mrr": 1.0,
+        "ndcg_at_10": 0.9585,
+        "passage_hit_rate_at_5": 1.0,
+        "passage_recall_at_5": 1.0,
+        "passage_mrr": 0.875
+      }
+    },
+    "per_query_metrics": [
+      {
+        "query_id": "ci_q01",
+        "hr_at_1": 1.0,
+        "hr_at_5": 1.0,
+        "recall_at_5": 1.0,
+        "mrr": 1.0,
+        "ndcg_at_10": 1.0,
+        "passage_hr_at_5": 1.0,
+        "passage_recall_at_5": 1.0,
+        "passage_mrr": 1.0,
+        "tags": [
+          "md",
+          "microsoft",
+          "passage"
+        ]
+      },
+      {
+        "query_id": "ci_q02",
+        "hr_at_1": 1.0,
+        "hr_at_5": 1.0,
+        "recall_at_5": 1.0,
+        "mrr": 1.0,
+        "ndcg_at_10": 1.0,
+        "passage_hr_at_5": 1.0,
+        "passage_recall_at_5": 1.0,
+        "passage_mrr": 1.0,
+        "tags": [
+          "csv",
+          "microsoft",
+          "passage"
+        ]
+      },
+      {
+        "query_id": "ci_q03",
+        "hr_at_1": 1.0,
+        "hr_at_5": 1.0,
+        "recall_at_5": 1.0,
+        "mrr": 1.0,
+        "ndcg_at_10": 1.0,
+        "passage_hr_at_5": 1.0,
+        "passage_recall_at_5": 1.0,
+        "passage_mrr": 1.0,
+        "tags": [
+          "md",
+          "blackrock",
+          "passage"
+        ]
+      },
+      {
+        "query_id": "ci_q04",
+        "hr_at_1": 1.0,
+        "hr_at_5": 1.0,
+        "recall_at_5": 1.0,
+        "mrr": 1.0,
+        "ndcg_at_10": 1.0,
+        "passage_hr_at_5": 1.0,
+        "passage_recall_at_5": 1.0,
+        "passage_mrr": 1.0,
+        "tags": [
+          "md",
+          "hkma",
+          "passage"
+        ]
+      },
+      {
+        "query_id": "ci_q05",
+        "hr_at_1": 1.0,
+        "hr_at_5": 1.0,
+        "recall_at_5": 1.0,
+        "mrr": 1.0,
+        "ndcg_at_10": 1.0,
+        "passage_hr_at_5": 1.0,
+        "passage_recall_at_5": 1.0,
+        "passage_mrr": 1.0,
+        "tags": [
+          "csv",
+          "hkma",
+          "passage"
+        ]
+      },
+      {
+        "query_id": "ci_q06",
+        "hr_at_1": 1.0,
+        "hr_at_5": 1.0,
+        "recall_at_5": 1.0,
+        "mrr": 1.0,
+        "ndcg_at_10": 1.0,
+        "passage_hr_at_5": 1.0,
+        "passage_recall_at_5": 1.0,
+        "passage_mrr": 1.0,
+        "tags": [
+          "md",
+          "fed",
+          "passage"
+        ]
+      },
+      {
+        "query_id": "ci_q07",
+        "hr_at_1": 1.0,
+        "hr_at_5": 1.0,
+        "recall_at_5": 1.0,
+        "mrr": 1.0,
+        "ndcg_at_10": 1.0,
+        "passage_hr_at_5": 1.0,
+        "passage_recall_at_5": 1.0,
+        "passage_mrr": 1.0,
+        "tags": [
+          "eml",
+          "graph",
+          "passage"
+        ]
+      },
+      {
+        "query_id": "ci_q08",
+        "hr_at_1": 1.0,
+        "hr_at_5": 1.0,
+        "recall_at_5": 1.0,
+        "mrr": 1.0,
+        "ndcg_at_10": 1.0,
+        "passage_hr_at_5": 1.0,
+        "passage_recall_at_5": 1.0,
+        "passage_mrr": 1.0,
+        "tags": [
+          "cjk",
+          "hkma",
+          "passage"
+        ]
+      },
+      {
+        "query_id": "ci_q09",
+        "hr_at_1": 1.0,
+        "hr_at_5": 1.0,
+        "recall_at_5": 1.0,
+        "mrr": 1.0,
+        "ndcg_at_10": 0.9631,
+        "passage_hr_at_5": null,
+        "passage_recall_at_5": null,
+        "passage_mrr": null,
+        "tags": [
+          "multi_doc",
+          "regulatory"
+        ]
+      },
+      {
+        "query_id": "ci_q10",
+        "hr_at_1": 1.0,
+        "hr_at_5": 1.0,
+        "recall_at_5": 1.0,
+        "mrr": 1.0,
+        "ndcg_at_10": 1.0,
+        "passage_hr_at_5": 1.0,
+        "passage_recall_at_5": 1.0,
+        "passage_mrr": 1.0,
+        "tags": [
+          "filtered",
+          "microsoft",
+          "passage"
+        ]
+      },
+      {
+        "query_id": "ci_q11",
+        "hr_at_1": 1.0,
+        "hr_at_5": 1.0,
+        "recall_at_5": 1.0,
+        "mrr": 1.0,
+        "ndcg_at_10": 1.0,
+        "passage_hr_at_5": 1.0,
+        "passage_recall_at_5": 1.0,
+        "passage_mrr": 1.0,
+        "tags": [
+          "cjk_simplified",
+          "cross_script",
+          "hkma",
+          "passage"
+        ]
+      },
+      {
+        "query_id": "ci_q12",
+        "hr_at_1": 1.0,
+        "hr_at_5": 1.0,
+        "recall_at_5": 1.0,
+        "mrr": 1.0,
+        "ndcg_at_10": 1.0,
+        "passage_hr_at_5": 1.0,
+        "passage_recall_at_5": 1.0,
+        "passage_mrr": 1.0,
+        "tags": [
+          "regulatory_code",
+          "section_precision",
+          "hkma",
+          "passage"
+        ]
+      },
+      {
+        "query_id": "ci_q13",
+        "hr_at_1": 1.0,
+        "hr_at_5": 1.0,
+        "recall_at_5": 1.0,
+        "mrr": 1.0,
+        "ndcg_at_10": 0.834,
+        "passage_hr_at_5": 1.0,
+        "passage_recall_at_5": 1.0,
+        "passage_mrr": 0.5,
+        "tags": [
+          "temporal",
+          "microsoft",
+          "passage"
+        ]
+      },
+      {
+        "query_id": "ci_q14",
+        "hr_at_1": 1.0,
+        "hr_at_5": 1.0,
+        "recall_at_5": 1.0,
+        "mrr": 1.0,
+        "ndcg_at_10": 1.0,
+        "passage_hr_at_5": 1.0,
+        "passage_recall_at_5": 1.0,
+        "passage_mrr": 1.0,
+        "tags": [
+          "temporal",
+          "section_precision",
+          "microsoft",
+          "passage"
+        ]
+      },
+      {
+        "query_id": "ci_q15",
+        "hr_at_1": 1.0,
+        "hr_at_5": 1.0,
+        "recall_at_5": 1.0,
+        "mrr": 1.0,
+        "ndcg_at_10": 1.0,
+        "passage_hr_at_5": 1.0,
+        "passage_recall_at_5": 1.0,
+        "passage_mrr": 1.0,
+        "tags": [
+          "temporal",
+          "section_precision",
+          "microsoft",
+          "passage"
+        ]
+      },
+      {
+        "query_id": "ci_q16",
+        "hr_at_1": 1.0,
+        "hr_at_5": 1.0,
+        "recall_at_5": 1.0,
+        "mrr": 1.0,
+        "ndcg_at_10": 1.0,
+        "passage_hr_at_5": 1.0,
+        "passage_recall_at_5": 1.0,
+        "passage_mrr": 1.0,
+        "tags": [
+          "section_precision",
+          "regulatory",
+          "hkma",
+          "passage"
+        ]
+      },
+      {
+        "query_id": "ci_q17",
+        "hr_at_1": 1.0,
+        "hr_at_5": 1.0,
+        "recall_at_5": 1.0,
+        "mrr": 1.0,
+        "ndcg_at_10": 1.0,
+        "passage_hr_at_5": 1.0,
+        "passage_recall_at_5": 1.0,
+        "passage_mrr": 1.0,
+        "tags": [
+          "multi_hop",
+          "multi_doc",
+          "graph",
+          "passage"
+        ]
+      },
+      {
+        "query_id": "ci_q18",
+        "hr_at_1": 1.0,
+        "hr_at_5": 1.0,
+        "recall_at_5": 1.0,
+        "mrr": 1.0,
+        "ndcg_at_10": 0.9839,
+        "passage_hr_at_5": 1.0,
+        "passage_recall_at_5": 1.0,
+        "passage_mrr": 1.0,
+        "tags": [
+          "multi_hop",
+          "multi_doc",
+          "hkma",
+          "passage"
+        ]
+      },
+      {
+        "query_id": "ci_q19",
+        "hr_at_1": 1.0,
+        "hr_at_5": 1.0,
+        "recall_at_5": 1.0,
+        "mrr": 1.0,
+        "ndcg_at_10": 0.7129,
+        "passage_hr_at_5": 1.0,
+        "passage_recall_at_5": 1.0,
+        "passage_mrr": 1.0,
+        "tags": [
+          "multi_hop",
+          "multi_doc",
+          "microsoft",
+          "passage"
+        ]
+      },
+      {
+        "query_id": "ci_q20",
+        "hr_at_1": 1.0,
+        "hr_at_5": 1.0,
+        "recall_at_5": 1.0,
+        "mrr": 1.0,
+        "ndcg_at_10": 1.0,
+        "passage_hr_at_5": 1.0,
+        "passage_recall_at_5": 1.0,
+        "passage_mrr": 1.0,
+        "tags": [
+          "morphological",
+          "blackrock",
+          "passage"
+        ]
+      },
+      {
+        "query_id": "ci_q21",
+        "hr_at_1": 1.0,
+        "hr_at_5": 1.0,
+        "recall_at_5": 1.0,
+        "mrr": 1.0,
+        "ndcg_at_10": 1.0,
+        "passage_hr_at_5": 1.0,
+        "passage_recall_at_5": 1.0,
+        "passage_mrr": 1.0,
+        "tags": [
+          "filtered",
+          "temporal",
+          "microsoft",
+          "passage"
+        ]
+      },
+      {
+        "query_id": "ci_q22",
+        "hr_at_1": 1.0,
+        "hr_at_5": 1.0,
+        "recall_at_5": 1.0,
+        "mrr": 1.0,
+        "ndcg_at_10": 1.0,
+        "passage_hr_at_5": 1.0,
+        "passage_recall_at_5": 1.0,
+        "passage_mrr": 1.0,
+        "tags": [
+          "morphological",
+          "csv",
+          "hkma",
+          "passage"
+        ]
+      }
+    ],
     "bad_case_count": 0,
     "avg_latency_ms": 0.0
   },
   "hybrid": {
     "mode": "hybrid",
-    "timestamp": "2026-12-28T23:30:27.716778Z",
-    "total_queries": 10,
+    "timestamp": "2026-12-29T06:21:22.048090Z",
+    "total_queries": 22,
     "recall_at_k": {
-      "R@5": 1.0,
+      "R@5": 0.9848,
       "R@10": 1.0,
       "R@50": 1.0,
       "R@100": 1.0
     },
     "hit_rate_at_k": {
-      "HR@1": 1.0,
+      "HR@1": 0.8636,
       "HR@3": 1.0,
       "HR@5": 1.0,
       "HR@10": 1.0
     },
-    "mrr": 1.0,
-    "ndcg_at_10": 0.9959,
+    "mrr": 0.9318,
+    "ndcg_at_10": 0.9431,
+    "passage_query_count": 21,
+    "passage_hit_rate_at_k": {
+      "PHR@1": 0.6667,
+      "PHR@3": 0.8571,
+      "PHR@5": 0.8571,
+      "PHR@10": 0.8571
+    },
+    "passage_recall_at_k": {
+      "PR@5": 0.8571,
+      "PR@10": 0.8571,
+      "PR@50": 0.8571,
+      "PR@100": 0.8571
+    },
+    "passage_mrr": 0.7619,
+    "slice_metrics": {
+      "blackrock": {
+        "tag": "blackrock",
+        "query_count": 2,
+        "hit_rate_at_5": 1.0,
+        "recall_at_5": 1.0,
+        "mrr": 1.0,
+        "ndcg_at_10": 1.0,
+        "passage_hit_rate_at_5": 1.0,
+        "passage_recall_at_5": 1.0,
+        "passage_mrr": 1.0
+      },
+      "cjk": {
+        "tag": "cjk",
+        "query_count": 1,
+        "hit_rate_at_5": 1.0,
+        "recall_at_5": 1.0,
+        "mrr": 1.0,
+        "ndcg_at_10": 1.0,
+        "passage_hit_rate_at_5": 1.0,
+        "passage_recall_at_5": 1.0,
+        "passage_mrr": 1.0
+      },
+      "cjk_simplified": {
+        "tag": "cjk_simplified",
+        "query_count": 1,
+        "hit_rate_at_5": 1.0,
+        "recall_at_5": 1.0,
+        "mrr": 1.0,
+        "ndcg_at_10": 1.0,
+        "passage_hit_rate_at_5": 1.0,
+        "passage_recall_at_5": 1.0,
+        "passage_mrr": 1.0
+      },
+      "cross_script": {
+        "tag": "cross_script",
+        "query_count": 1,
+        "hit_rate_at_5": 1.0,
+        "recall_at_5": 1.0,
+        "mrr": 1.0,
+        "ndcg_at_10": 1.0,
+        "passage_hit_rate_at_5": 1.0,
+        "passage_recall_at_5": 1.0,
+        "passage_mrr": 1.0
+      },
+      "csv": {
+        "tag": "csv",
+        "query_count": 3,
+        "hit_rate_at_5": 1.0,
+        "recall_at_5": 1.0,
+        "mrr": 0.6667,
+        "ndcg_at_10": 0.7539,
+        "passage_hit_rate_at_5": 1.0,
+        "passage_recall_at_5": 1.0,
+        "passage_mrr": 0.6667
+      },
+      "eml": {
+        "tag": "eml",
+        "query_count": 1,
+        "hit_rate_at_5": 1.0,
+        "recall_at_5": 1.0,
+        "mrr": 1.0,
+        "ndcg_at_10": 1.0,
+        "passage_hit_rate_at_5": 1.0,
+        "passage_recall_at_5": 1.0,
+        "passage_mrr": 1.0
+      },
+      "fed": {
+        "tag": "fed",
+        "query_count": 1,
+        "hit_rate_at_5": 1.0,
+        "recall_at_5": 1.0,
+        "mrr": 1.0,
+        "ndcg_at_10": 1.0,
+        "passage_hit_rate_at_5": 0.0,
+        "passage_recall_at_5": 0.0,
+        "passage_mrr": 0.0
+      },
+      "filtered": {
+        "tag": "filtered",
+        "query_count": 2,
+        "hit_rate_at_5": 1.0,
+        "recall_at_5": 1.0,
+        "mrr": 1.0,
+        "ndcg_at_10": 1.0,
+        "passage_hit_rate_at_5": 1.0,
+        "passage_recall_at_5": 1.0,
+        "passage_mrr": 1.0
+      },
+      "graph": {
+        "tag": "graph",
+        "query_count": 2,
+        "hit_rate_at_5": 1.0,
+        "recall_at_5": 1.0,
+        "mrr": 1.0,
+        "ndcg_at_10": 1.0,
+        "passage_hit_rate_at_5": 1.0,
+        "passage_recall_at_5": 1.0,
+        "passage_mrr": 1.0
+      },
+      "hkma": {
+        "tag": "hkma",
+        "query_count": 8,
+        "hit_rate_at_5": 1.0,
+        "recall_at_5": 0.9583,
+        "mrr": 0.9375,
+        "ndcg_at_10": 0.949,
+        "passage_hit_rate_at_5": 0.875,
+        "passage_recall_at_5": 0.875,
+        "passage_mrr": 0.8125
+      },
+      "md": {
+        "tag": "md",
+        "query_count": 4,
+        "hit_rate_at_5": 1.0,
+        "recall_at_5": 1.0,
+        "mrr": 1.0,
+        "ndcg_at_10": 1.0,
+        "passage_hit_rate_at_5": 0.5,
+        "passage_recall_at_5": 0.5,
+        "passage_mrr": 0.5
+      },
+      "microsoft": {
+        "tag": "microsoft",
+        "query_count": 8,
+        "hit_rate_at_5": 1.0,
+        "recall_at_5": 1.0,
+        "mrr": 0.875,
+        "ndcg_at_10": 0.8945,
+        "passage_hit_rate_at_5": 0.875,
+        "passage_recall_at_5": 0.875,
+        "passage_mrr": 0.6875
+      },
+      "morphological": {
+        "tag": "morphological",
+        "query_count": 2,
+        "hit_rate_at_5": 1.0,
+        "recall_at_5": 1.0,
+        "mrr": 0.75,
+        "ndcg_at_10": 0.8155,
+        "passage_hit_rate_at_5": 1.0,
+        "passage_recall_at_5": 1.0,
+        "passage_mrr": 0.75
+      },
+      "multi_doc": {
+        "tag": "multi_doc",
+        "query_count": 4,
+        "hit_rate_at_5": 1.0,
+        "recall_at_5": 0.9167,
+        "mrr": 0.875,
+        "ndcg_at_10": 0.9132,
+        "passage_hit_rate_at_5": 1.0,
+        "passage_recall_at_5": 1.0,
+        "passage_mrr": 0.8333
+      },
+      "multi_hop": {
+        "tag": "multi_hop",
+        "query_count": 3,
+        "hit_rate_at_5": 1.0,
+        "recall_at_5": 0.8889,
+        "mrr": 0.8333,
+        "ndcg_at_10": 0.8843,
+        "passage_hit_rate_at_5": 1.0,
+        "passage_recall_at_5": 1.0,
+        "passage_mrr": 0.8333
+      },
+      "passage": {
+        "tag": "passage",
+        "query_count": 21,
+        "hit_rate_at_5": 1.0,
+        "recall_at_5": 0.9841,
+        "mrr": 0.9286,
+        "ndcg_at_10": 0.9404,
+        "passage_hit_rate_at_5": 0.8571,
+        "passage_recall_at_5": 0.8571,
+        "passage_mrr": 0.7619
+      },
+      "regulatory": {
+        "tag": "regulatory",
+        "query_count": 2,
+        "hit_rate_at_5": 1.0,
+        "recall_at_5": 1.0,
+        "mrr": 1.0,
+        "ndcg_at_10": 1.0,
+        "passage_hit_rate_at_5": 1.0,
+        "passage_recall_at_5": 1.0,
+        "passage_mrr": 1.0
+      },
+      "regulatory_code": {
+        "tag": "regulatory_code",
+        "query_count": 1,
+        "hit_rate_at_5": 1.0,
+        "recall_at_5": 1.0,
+        "mrr": 1.0,
+        "ndcg_at_10": 1.0,
+        "passage_hit_rate_at_5": 1.0,
+        "passage_recall_at_5": 1.0,
+        "passage_mrr": 1.0
+      },
+      "section_precision": {
+        "tag": "section_precision",
+        "query_count": 4,
+        "hit_rate_at_5": 1.0,
+        "recall_at_5": 1.0,
+        "mrr": 1.0,
+        "ndcg_at_10": 1.0,
+        "passage_hit_rate_at_5": 0.75,
+        "passage_recall_at_5": 0.75,
+        "passage_mrr": 0.75
+      },
+      "temporal": {
+        "tag": "temporal",
+        "query_count": 4,
+        "hit_rate_at_5": 1.0,
+        "recall_at_5": 1.0,
+        "mrr": 1.0,
+        "ndcg_at_10": 0.9585,
+        "passage_hit_rate_at_5": 0.75,
+        "passage_recall_at_5": 0.75,
+        "passage_mrr": 0.625
+      }
+    },
+    "per_query_metrics": [
+      {
+        "query_id": "ci_q01",
+        "hr_at_1": 1.0,
+        "hr_at_5": 1.0,
+        "recall_at_5": 1.0,
+        "mrr": 1.0,
+        "ndcg_at_10": 1.0,
+        "passage_hr_at_5": 1.0,
+        "passage_recall_at_5": 1.0,
+        "passage_mrr": 1.0,
+        "tags": [
+          "md",
+          "microsoft",
+          "passage"
+        ]
+      },
+      {
+        "query_id": "ci_q02",
+        "hr_at_1": 0.0,
+        "hr_at_5": 1.0,
+        "recall_at_5": 1.0,
+        "mrr": 0.5,
+        "ndcg_at_10": 0.6309,
+        "passage_hr_at_5": 1.0,
+        "passage_recall_at_5": 1.0,
+        "passage_mrr": 0.5,
+        "tags": [
+          "csv",
+          "microsoft",
+          "passage"
+        ]
+      },
+      {
+        "query_id": "ci_q03",
+        "hr_at_1": 1.0,
+        "hr_at_5": 1.0,
+        "recall_at_5": 1.0,
+        "mrr": 1.0,
+        "ndcg_at_10": 1.0,
+        "passage_hr_at_5": 1.0,
+        "passage_recall_at_5": 1.0,
+        "passage_mrr": 1.0,
+        "tags": [
+          "md",
+          "blackrock",
+          "passage"
+        ]
+      },
+      {
+        "query_id": "ci_q04",
+        "hr_at_1": 1.0,
+        "hr_at_5": 1.0,
+        "recall_at_5": 1.0,
+        "mrr": 1.0,
+        "ndcg_at_10": 1.0,
+        "passage_hr_at_5": 0.0,
+        "passage_recall_at_5": 0.0,
+        "passage_mrr": 0.0,
+        "tags": [
+          "md",
+          "hkma",
+          "passage"
+        ]
+      },
+      {
+        "query_id": "ci_q05",
+        "hr_at_1": 1.0,
+        "hr_at_5": 1.0,
+        "recall_at_5": 1.0,
+        "mrr": 1.0,
+        "ndcg_at_10": 1.0,
+        "passage_hr_at_5": 1.0,
+        "passage_recall_at_5": 1.0,
+        "passage_mrr": 1.0,
+        "tags": [
+          "csv",
+          "hkma",
+          "passage"
+        ]
+      },
+      {
+        "query_id": "ci_q06",
+        "hr_at_1": 1.0,
+        "hr_at_5": 1.0,
+        "recall_at_5": 1.0,
+        "mrr": 1.0,
+        "ndcg_at_10": 1.0,
+        "passage_hr_at_5": 0.0,
+        "passage_recall_at_5": 0.0,
+        "passage_mrr": 0.0,
+        "tags": [
+          "md",
+          "fed",
+          "passage"
+        ]
+      },
+      {
+        "query_id": "ci_q07",
+        "hr_at_1": 1.0,
+        "hr_at_5": 1.0,
+        "recall_at_5": 1.0,
+        "mrr": 1.0,
+        "ndcg_at_10": 1.0,
+        "passage_hr_at_5": 1.0,
+        "passage_recall_at_5": 1.0,
+        "passage_mrr": 1.0,
+        "tags": [
+          "eml",
+          "graph",
+          "passage"
+        ]
+      },
+      {
+        "query_id": "ci_q08",
+        "hr_at_1": 1.0,
+        "hr_at_5": 1.0,
+        "recall_at_5": 1.0,
+        "mrr": 1.0,
+        "ndcg_at_10": 1.0,
+        "passage_hr_at_5": 1.0,
+        "passage_recall_at_5": 1.0,
+        "passage_mrr": 1.0,
+        "tags": [
+          "cjk",
+          "hkma",
+          "passage"
+        ]
+      },
+      {
+        "query_id": "ci_q09",
+        "hr_at_1": 1.0,
+        "hr_at_5": 1.0,
+        "recall_at_5": 1.0,
+        "mrr": 1.0,
+        "ndcg_at_10": 1.0,
+        "passage_hr_at_5": null,
+        "passage_recall_at_5": null,
+        "passage_mrr": null,
+        "tags": [
+          "multi_doc",
+          "regulatory"
+        ]
+      },
+      {
+        "query_id": "ci_q10",
+        "hr_at_1": 1.0,
+        "hr_at_5": 1.0,
+        "recall_at_5": 1.0,
+        "mrr": 1.0,
+        "ndcg_at_10": 1.0,
+        "passage_hr_at_5": 1.0,
+        "passage_recall_at_5": 1.0,
+        "passage_mrr": 1.0,
+        "tags": [
+          "filtered",
+          "microsoft",
+          "passage"
+        ]
+      },
+      {
+        "query_id": "ci_q11",
+        "hr_at_1": 1.0,
+        "hr_at_5": 1.0,
+        "recall_at_5": 1.0,
+        "mrr": 1.0,
+        "ndcg_at_10": 1.0,
+        "passage_hr_at_5": 1.0,
+        "passage_recall_at_5": 1.0,
+        "passage_mrr": 1.0,
+        "tags": [
+          "cjk_simplified",
+          "cross_script",
+          "hkma",
+          "passage"
+        ]
+      },
+      {
+        "query_id": "ci_q12",
+        "hr_at_1": 1.0,
+        "hr_at_5": 1.0,
+        "recall_at_5": 1.0,
+        "mrr": 1.0,
+        "ndcg_at_10": 1.0,
+        "passage_hr_at_5": 1.0,
+        "passage_recall_at_5": 1.0,
+        "passage_mrr": 1.0,
+        "tags": [
+          "regulatory_code",
+          "section_precision",
+          "hkma",
+          "passage"
+        ]
+      },
+      {
+        "query_id": "ci_q13",
+        "hr_at_1": 1.0,
+        "hr_at_5": 1.0,
+        "recall_at_5": 1.0,
+        "mrr": 1.0,
+        "ndcg_at_10": 0.834,
+        "passage_hr_at_5": 1.0,
+        "passage_recall_at_5": 1.0,
+        "passage_mrr": 0.5,
+        "tags": [
+          "temporal",
+          "microsoft",
+          "passage"
+        ]
+      },
+      {
+        "query_id": "ci_q14",
+        "hr_at_1": 1.0,
+        "hr_at_5": 1.0,
+        "recall_at_5": 1.0,
+        "mrr": 1.0,
+        "ndcg_at_10": 1.0,
+        "passage_hr_at_5": 1.0,
+        "passage_recall_at_5": 1.0,
+        "passage_mrr": 1.0,
+        "tags": [
+          "temporal",
+          "section_precision",
+          "microsoft",
+          "passage"
+        ]
+      },
+      {
+        "query_id": "ci_q15",
+        "hr_at_1": 1.0,
+        "hr_at_5": 1.0,
+        "recall_at_5": 1.0,
+        "mrr": 1.0,
+        "ndcg_at_10": 1.0,
+        "passage_hr_at_5": 0.0,
+        "passage_recall_at_5": 0.0,
+        "passage_mrr": 0.0,
+        "tags": [
+          "temporal",
+          "section_precision",
+          "microsoft",
+          "passage"
+        ]
+      },
+      {
+        "query_id": "ci_q16",
+        "hr_at_1": 1.0,
+        "hr_at_5": 1.0,
+        "recall_at_5": 1.0,
+        "mrr": 1.0,
+        "ndcg_at_10": 1.0,
+        "passage_hr_at_5": 1.0,
+        "passage_recall_at_5": 1.0,
+        "passage_mrr": 1.0,
+        "tags": [
+          "section_precision",
+          "regulatory",
+          "hkma",
+          "passage"
+        ]
+      },
+      {
+        "query_id": "ci_q17",
+        "hr_at_1": 1.0,
+        "hr_at_5": 1.0,
+        "recall_at_5": 1.0,
+        "mrr": 1.0,
+        "ndcg_at_10": 1.0,
+        "passage_hr_at_5": 1.0,
+        "passage_recall_at_5": 1.0,
+        "passage_mrr": 1.0,
+        "tags": [
+          "multi_hop",
+          "multi_doc",
+          "graph",
+          "passage"
+        ]
+      },
+      {
+        "query_id": "ci_q18",
+        "hr_at_1": 1.0,
+        "hr_at_5": 1.0,
+        "recall_at_5": 0.6667,
+        "mrr": 1.0,
+        "ndcg_at_10": 0.9613,
+        "passage_hr_at_5": 1.0,
+        "passage_recall_at_5": 1.0,
+        "passage_mrr": 1.0,
+        "tags": [
+          "multi_hop",
+          "multi_doc",
+          "hkma",
+          "passage"
+        ]
+      },
+      {
+        "query_id": "ci_q19",
+        "hr_at_1": 0.0,
+        "hr_at_5": 1.0,
+        "recall_at_5": 1.0,
+        "mrr": 0.5,
+        "ndcg_at_10": 0.6915,
+        "passage_hr_at_5": 1.0,
+        "passage_recall_at_5": 1.0,
+        "passage_mrr": 0.5,
+        "tags": [
+          "multi_hop",
+          "multi_doc",
+          "microsoft",
+          "passage"
+        ]
+      },
+      {
+        "query_id": "ci_q20",
+        "hr_at_1": 1.0,
+        "hr_at_5": 1.0,
+        "recall_at_5": 1.0,
+        "mrr": 1.0,
+        "ndcg_at_10": 1.0,
+        "passage_hr_at_5": 1.0,
+        "passage_recall_at_5": 1.0,
+        "passage_mrr": 1.0,
+        "tags": [
+          "morphological",
+          "blackrock",
+          "passage"
+        ]
+      },
+      {
+        "query_id": "ci_q21",
+        "hr_at_1": 1.0,
+        "hr_at_5": 1.0,
+        "recall_at_5": 1.0,
+        "mrr": 1.0,
+        "ndcg_at_10": 1.0,
+        "passage_hr_at_5": 1.0,
+        "passage_recall_at_5": 1.0,
+        "passage_mrr": 1.0,
+        "tags": [
+          "filtered",
+          "temporal",
+          "microsoft",
+          "passage"
+        ]
+      },
+      {
+        "query_id": "ci_q22",
+        "hr_at_1": 0.0,
+        "hr_at_5": 1.0,
+        "recall_at_5": 1.0,
+        "mrr": 0.5,
+        "ndcg_at_10": 0.6309,
+        "passage_hr_at_5": 1.0,
+        "passage_recall_at_5": 1.0,
+        "passage_mrr": 0.5,
+        "tags": [
+          "morphological",
+          "csv",
+          "hkma",
+          "passage"
+        ]
+      }
+    ],
     "bad_case_count": 0,
     "avg_latency_ms": 0.0
   },
   "hybrid_rerank": {
     "mode": "hybrid_rerank",
-    "timestamp": "2026-12-28T23:30:27.763304Z",
-    "total_queries": 10,
+    "timestamp": "2026-12-29T06:21:22.248868Z",
+    "total_queries": 22,
     "recall_at_k": {
       "R@5": 1.0,
       "R@10": 1.0,
@@ -73,20 +1870,619 @@
       "R@100": 1.0
     },
     "hit_rate_at_k": {
-      "HR@1": 1.0,
+      "HR@1": 0.8636,
       "HR@3": 1.0,
       "HR@5": 1.0,
       "HR@10": 1.0
     },
-    "mrr": 1.0,
-    "ndcg_at_10": 0.9845,
+    "mrr": 0.9242,
+    "ndcg_at_10": 0.9128,
+    "passage_query_count": 21,
+    "passage_hit_rate_at_k": {
+      "PHR@1": 0.8095,
+      "PHR@3": 1.0,
+      "PHR@5": 1.0,
+      "PHR@10": 1.0
+    },
+    "passage_recall_at_k": {
+      "PR@5": 1.0,
+      "PR@10": 1.0,
+      "PR@50": 1.0,
+      "PR@100": 1.0
+    },
+    "passage_mrr": 0.8968,
+    "slice_metrics": {
+      "blackrock": {
+        "tag": "blackrock",
+        "query_count": 2,
+        "hit_rate_at_5": 1.0,
+        "recall_at_5": 1.0,
+        "mrr": 1.0,
+        "ndcg_at_10": 1.0,
+        "passage_hit_rate_at_5": 1.0,
+        "passage_recall_at_5": 1.0,
+        "passage_mrr": 1.0
+      },
+      "cjk": {
+        "tag": "cjk",
+        "query_count": 1,
+        "hit_rate_at_5": 1.0,
+        "recall_at_5": 1.0,
+        "mrr": 1.0,
+        "ndcg_at_10": 1.0,
+        "passage_hit_rate_at_5": 1.0,
+        "passage_recall_at_5": 1.0,
+        "passage_mrr": 1.0
+      },
+      "cjk_simplified": {
+        "tag": "cjk_simplified",
+        "query_count": 1,
+        "hit_rate_at_5": 1.0,
+        "recall_at_5": 1.0,
+        "mrr": 1.0,
+        "ndcg_at_10": 1.0,
+        "passage_hit_rate_at_5": 1.0,
+        "passage_recall_at_5": 1.0,
+        "passage_mrr": 1.0
+      },
+      "cross_script": {
+        "tag": "cross_script",
+        "query_count": 1,
+        "hit_rate_at_5": 1.0,
+        "recall_at_5": 1.0,
+        "mrr": 1.0,
+        "ndcg_at_10": 1.0,
+        "passage_hit_rate_at_5": 1.0,
+        "passage_recall_at_5": 1.0,
+        "passage_mrr": 1.0
+      },
+      "csv": {
+        "tag": "csv",
+        "query_count": 3,
+        "hit_rate_at_5": 1.0,
+        "recall_at_5": 1.0,
+        "mrr": 0.6111,
+        "ndcg_at_10": 0.7103,
+        "passage_hit_rate_at_5": 1.0,
+        "passage_recall_at_5": 1.0,
+        "passage_mrr": 0.6111
+      },
+      "eml": {
+        "tag": "eml",
+        "query_count": 1,
+        "hit_rate_at_5": 1.0,
+        "recall_at_5": 1.0,
+        "mrr": 1.0,
+        "ndcg_at_10": 1.0,
+        "passage_hit_rate_at_5": 1.0,
+        "passage_recall_at_5": 1.0,
+        "passage_mrr": 1.0
+      },
+      "fed": {
+        "tag": "fed",
+        "query_count": 1,
+        "hit_rate_at_5": 1.0,
+        "recall_at_5": 1.0,
+        "mrr": 1.0,
+        "ndcg_at_10": 1.0,
+        "passage_hit_rate_at_5": 1.0,
+        "passage_recall_at_5": 1.0,
+        "passage_mrr": 1.0
+      },
+      "filtered": {
+        "tag": "filtered",
+        "query_count": 2,
+        "hit_rate_at_5": 1.0,
+        "recall_at_5": 1.0,
+        "mrr": 0.75,
+        "ndcg_at_10": 0.8155,
+        "passage_hit_rate_at_5": 1.0,
+        "passage_recall_at_5": 1.0,
+        "passage_mrr": 0.75
+      },
+      "graph": {
+        "tag": "graph",
+        "query_count": 2,
+        "hit_rate_at_5": 1.0,
+        "recall_at_5": 1.0,
+        "mrr": 1.0,
+        "ndcg_at_10": 1.0,
+        "passage_hit_rate_at_5": 1.0,
+        "passage_recall_at_5": 1.0,
+        "passage_mrr": 1.0
+      },
+      "hkma": {
+        "tag": "hkma",
+        "query_count": 8,
+        "hit_rate_at_5": 1.0,
+        "recall_at_5": 1.0,
+        "mrr": 0.9167,
+        "ndcg_at_10": 0.9266,
+        "passage_hit_rate_at_5": 1.0,
+        "passage_recall_at_5": 1.0,
+        "passage_mrr": 0.9167
+      },
+      "md": {
+        "tag": "md",
+        "query_count": 4,
+        "hit_rate_at_5": 1.0,
+        "recall_at_5": 1.0,
+        "mrr": 1.0,
+        "ndcg_at_10": 1.0,
+        "passage_hit_rate_at_5": 1.0,
+        "passage_recall_at_5": 1.0,
+        "passage_mrr": 1.0
+      },
+      "microsoft": {
+        "tag": "microsoft",
+        "query_count": 8,
+        "hit_rate_at_5": 1.0,
+        "recall_at_5": 1.0,
+        "mrr": 0.875,
+        "ndcg_at_10": 0.8511,
+        "passage_hit_rate_at_5": 1.0,
+        "passage_recall_at_5": 1.0,
+        "passage_mrr": 0.8125
+      },
+      "morphological": {
+        "tag": "morphological",
+        "query_count": 2,
+        "hit_rate_at_5": 1.0,
+        "recall_at_5": 1.0,
+        "mrr": 0.6666,
+        "ndcg_at_10": 0.75,
+        "passage_hit_rate_at_5": 1.0,
+        "passage_recall_at_5": 1.0,
+        "passage_mrr": 0.6666
+      },
+      "multi_doc": {
+        "tag": "multi_doc",
+        "query_count": 4,
+        "hit_rate_at_5": 1.0,
+        "recall_at_5": 1.0,
+        "mrr": 1.0,
+        "ndcg_at_10": 0.8712,
+        "passage_hit_rate_at_5": 1.0,
+        "passage_recall_at_5": 1.0,
+        "passage_mrr": 1.0
+      },
+      "multi_hop": {
+        "tag": "multi_hop",
+        "query_count": 3,
+        "hit_rate_at_5": 1.0,
+        "recall_at_5": 1.0,
+        "mrr": 1.0,
+        "ndcg_at_10": 0.8753,
+        "passage_hit_rate_at_5": 1.0,
+        "passage_recall_at_5": 1.0,
+        "passage_mrr": 1.0
+      },
+      "passage": {
+        "tag": "passage",
+        "query_count": 21,
+        "hit_rate_at_5": 1.0,
+        "recall_at_5": 1.0,
+        "mrr": 0.9206,
+        "ndcg_at_10": 0.9153,
+        "passage_hit_rate_at_5": 1.0,
+        "passage_recall_at_5": 1.0,
+        "passage_mrr": 0.8968
+      },
+      "regulatory": {
+        "tag": "regulatory",
+        "query_count": 2,
+        "hit_rate_at_5": 1.0,
+        "recall_at_5": 1.0,
+        "mrr": 1.0,
+        "ndcg_at_10": 0.9296,
+        "passage_hit_rate_at_5": 1.0,
+        "passage_recall_at_5": 1.0,
+        "passage_mrr": 1.0
+      },
+      "regulatory_code": {
+        "tag": "regulatory_code",
+        "query_count": 1,
+        "hit_rate_at_5": 1.0,
+        "recall_at_5": 1.0,
+        "mrr": 1.0,
+        "ndcg_at_10": 1.0,
+        "passage_hit_rate_at_5": 1.0,
+        "passage_recall_at_5": 1.0,
+        "passage_mrr": 1.0
+      },
+      "section_precision": {
+        "tag": "section_precision",
+        "query_count": 4,
+        "hit_rate_at_5": 1.0,
+        "recall_at_5": 1.0,
+        "mrr": 1.0,
+        "ndcg_at_10": 1.0,
+        "passage_hit_rate_at_5": 1.0,
+        "passage_recall_at_5": 1.0,
+        "passage_mrr": 1.0
+      },
+      "temporal": {
+        "tag": "temporal",
+        "query_count": 4,
+        "hit_rate_at_5": 1.0,
+        "recall_at_5": 1.0,
+        "mrr": 1.0,
+        "ndcg_at_10": 0.9585,
+        "passage_hit_rate_at_5": 1.0,
+        "passage_recall_at_5": 1.0,
+        "passage_mrr": 0.875
+      }
+    },
+    "per_query_metrics": [
+      {
+        "query_id": "ci_q01",
+        "hr_at_1": 1.0,
+        "hr_at_5": 1.0,
+        "recall_at_5": 1.0,
+        "mrr": 1.0,
+        "ndcg_at_10": 1.0,
+        "passage_hr_at_5": 1.0,
+        "passage_recall_at_5": 1.0,
+        "passage_mrr": 1.0,
+        "tags": [
+          "md",
+          "microsoft",
+          "passage"
+        ]
+      },
+      {
+        "query_id": "ci_q02",
+        "hr_at_1": 0.0,
+        "hr_at_5": 1.0,
+        "recall_at_5": 1.0,
+        "mrr": 0.5,
+        "ndcg_at_10": 0.6309,
+        "passage_hr_at_5": 1.0,
+        "passage_recall_at_5": 1.0,
+        "passage_mrr": 0.5,
+        "tags": [
+          "csv",
+          "microsoft",
+          "passage"
+        ]
+      },
+      {
+        "query_id": "ci_q03",
+        "hr_at_1": 1.0,
+        "hr_at_5": 1.0,
+        "recall_at_5": 1.0,
+        "mrr": 1.0,
+        "ndcg_at_10": 1.0,
+        "passage_hr_at_5": 1.0,
+        "passage_recall_at_5": 1.0,
+        "passage_mrr": 1.0,
+        "tags": [
+          "md",
+          "blackrock",
+          "passage"
+        ]
+      },
+      {
+        "query_id": "ci_q04",
+        "hr_at_1": 1.0,
+        "hr_at_5": 1.0,
+        "recall_at_5": 1.0,
+        "mrr": 1.0,
+        "ndcg_at_10": 1.0,
+        "passage_hr_at_5": 1.0,
+        "passage_recall_at_5": 1.0,
+        "passage_mrr": 1.0,
+        "tags": [
+          "md",
+          "hkma",
+          "passage"
+        ]
+      },
+      {
+        "query_id": "ci_q05",
+        "hr_at_1": 1.0,
+        "hr_at_5": 1.0,
+        "recall_at_5": 1.0,
+        "mrr": 1.0,
+        "ndcg_at_10": 1.0,
+        "passage_hr_at_5": 1.0,
+        "passage_recall_at_5": 1.0,
+        "passage_mrr": 1.0,
+        "tags": [
+          "csv",
+          "hkma",
+          "passage"
+        ]
+      },
+      {
+        "query_id": "ci_q06",
+        "hr_at_1": 1.0,
+        "hr_at_5": 1.0,
+        "recall_at_5": 1.0,
+        "mrr": 1.0,
+        "ndcg_at_10": 1.0,
+        "passage_hr_at_5": 1.0,
+        "passage_recall_at_5": 1.0,
+        "passage_mrr": 1.0,
+        "tags": [
+          "md",
+          "fed",
+          "passage"
+        ]
+      },
+      {
+        "query_id": "ci_q07",
+        "hr_at_1": 1.0,
+        "hr_at_5": 1.0,
+        "recall_at_5": 1.0,
+        "mrr": 1.0,
+        "ndcg_at_10": 1.0,
+        "passage_hr_at_5": 1.0,
+        "passage_recall_at_5": 1.0,
+        "passage_mrr": 1.0,
+        "tags": [
+          "eml",
+          "graph",
+          "passage"
+        ]
+      },
+      {
+        "query_id": "ci_q08",
+        "hr_at_1": 1.0,
+        "hr_at_5": 1.0,
+        "recall_at_5": 1.0,
+        "mrr": 1.0,
+        "ndcg_at_10": 1.0,
+        "passage_hr_at_5": 1.0,
+        "passage_recall_at_5": 1.0,
+        "passage_mrr": 1.0,
+        "tags": [
+          "cjk",
+          "hkma",
+          "passage"
+        ]
+      },
+      {
+        "query_id": "ci_q09",
+        "hr_at_1": 1.0,
+        "hr_at_5": 1.0,
+        "recall_at_5": 1.0,
+        "mrr": 1.0,
+        "ndcg_at_10": 0.8592,
+        "passage_hr_at_5": null,
+        "passage_recall_at_5": null,
+        "passage_mrr": null,
+        "tags": [
+          "multi_doc",
+          "regulatory"
+        ]
+      },
+      {
+        "query_id": "ci_q10",
+        "hr_at_1": 0.0,
+        "hr_at_5": 1.0,
+        "recall_at_5": 1.0,
+        "mrr": 0.5,
+        "ndcg_at_10": 0.6309,
+        "passage_hr_at_5": 1.0,
+        "passage_recall_at_5": 1.0,
+        "passage_mrr": 0.5,
+        "tags": [
+          "filtered",
+          "microsoft",
+          "passage"
+        ]
+      },
+      {
+        "query_id": "ci_q11",
+        "hr_at_1": 1.0,
+        "hr_at_5": 1.0,
+        "recall_at_5": 1.0,
+        "mrr": 1.0,
+        "ndcg_at_10": 1.0,
+        "passage_hr_at_5": 1.0,
+        "passage_recall_at_5": 1.0,
+        "passage_mrr": 1.0,
+        "tags": [
+          "cjk_simplified",
+          "cross_script",
+          "hkma",
+          "passage"
+        ]
+      },
+      {
+        "query_id": "ci_q12",
+        "hr_at_1": 1.0,
+        "hr_at_5": 1.0,
+        "recall_at_5": 1.0,
+        "mrr": 1.0,
+        "ndcg_at_10": 1.0,
+        "passage_hr_at_5": 1.0,
+        "passage_recall_at_5": 1.0,
+        "passage_mrr": 1.0,
+        "tags": [
+          "regulatory_code",
+          "section_precision",
+          "hkma",
+          "passage"
+        ]
+      },
+      {
+        "query_id": "ci_q13",
+        "hr_at_1": 1.0,
+        "hr_at_5": 1.0,
+        "recall_at_5": 1.0,
+        "mrr": 1.0,
+        "ndcg_at_10": 0.834,
+        "passage_hr_at_5": 1.0,
+        "passage_recall_at_5": 1.0,
+        "passage_mrr": 0.5,
+        "tags": [
+          "temporal",
+          "microsoft",
+          "passage"
+        ]
+      },
+      {
+        "query_id": "ci_q14",
+        "hr_at_1": 1.0,
+        "hr_at_5": 1.0,
+        "recall_at_5": 1.0,
+        "mrr": 1.0,
+        "ndcg_at_10": 1.0,
+        "passage_hr_at_5": 1.0,
+        "passage_recall_at_5": 1.0,
+        "passage_mrr": 1.0,
+        "tags": [
+          "temporal",
+          "section_precision",
+          "microsoft",
+          "passage"
+        ]
+      },
+      {
+        "query_id": "ci_q15",
+        "hr_at_1": 1.0,
+        "hr_at_5": 1.0,
+        "recall_at_5": 1.0,
+        "mrr": 1.0,
+        "ndcg_at_10": 1.0,
+        "passage_hr_at_5": 1.0,
+        "passage_recall_at_5": 1.0,
+        "passage_mrr": 1.0,
+        "tags": [
+          "temporal",
+          "section_precision",
+          "microsoft",
+          "passage"
+        ]
+      },
+      {
+        "query_id": "ci_q16",
+        "hr_at_1": 1.0,
+        "hr_at_5": 1.0,
+        "recall_at_5": 1.0,
+        "mrr": 1.0,
+        "ndcg_at_10": 1.0,
+        "passage_hr_at_5": 1.0,
+        "passage_recall_at_5": 1.0,
+        "passage_mrr": 1.0,
+        "tags": [
+          "section_precision",
+          "regulatory",
+          "hkma",
+          "passage"
+        ]
+      },
+      {
+        "query_id": "ci_q17",
+        "hr_at_1": 1.0,
+        "hr_at_5": 1.0,
+        "recall_at_5": 1.0,
+        "mrr": 1.0,
+        "ndcg_at_10": 1.0,
+        "passage_hr_at_5": 1.0,
+        "passage_recall_at_5": 1.0,
+        "passage_mrr": 1.0,
+        "tags": [
+          "multi_hop",
+          "multi_doc",
+          "graph",
+          "passage"
+        ]
+      },
+      {
+        "query_id": "ci_q18",
+        "hr_at_1": 1.0,
+        "hr_at_5": 1.0,
+        "recall_at_5": 1.0,
+        "mrr": 1.0,
+        "ndcg_at_10": 0.9129,
+        "passage_hr_at_5": 1.0,
+        "passage_recall_at_5": 1.0,
+        "passage_mrr": 1.0,
+        "tags": [
+          "multi_hop",
+          "multi_doc",
+          "hkma",
+          "passage"
+        ]
+      },
+      {
+        "query_id": "ci_q19",
+        "hr_at_1": 1.0,
+        "hr_at_5": 1.0,
+        "recall_at_5": 1.0,
+        "mrr": 1.0,
+        "ndcg_at_10": 0.7129,
+        "passage_hr_at_5": 1.0,
+        "passage_recall_at_5": 1.0,
+        "passage_mrr": 1.0,
+        "tags": [
+          "multi_hop",
+          "multi_doc",
+          "microsoft",
+          "passage"
+        ]
+      },
+      {
+        "query_id": "ci_q20",
+        "hr_at_1": 1.0,
+        "hr_at_5": 1.0,
+        "recall_at_5": 1.0,
+        "mrr": 1.0,
+        "ndcg_at_10": 1.0,
+        "passage_hr_at_5": 1.0,
+        "passage_recall_at_5": 1.0,
+        "passage_mrr": 1.0,
+        "tags": [
+          "morphological",
+          "blackrock",
+          "passage"
+        ]
+      },
+      {
+        "query_id": "ci_q21",
+        "hr_at_1": 1.0,
+        "hr_at_5": 1.0,
+        "recall_at_5": 1.0,
+        "mrr": 1.0,
+        "ndcg_at_10": 1.0,
+        "passage_hr_at_5": 1.0,
+        "passage_recall_at_5": 1.0,
+        "passage_mrr": 1.0,
+        "tags": [
+          "filtered",
+          "temporal",
+          "microsoft",
+          "passage"
+        ]
+      },
+      {
+        "query_id": "ci_q22",
+        "hr_at_1": 0.0,
+        "hr_at_5": 1.0,
+        "recall_at_5": 1.0,
+        "mrr": 0.3333,
+        "ndcg_at_10": 0.5,
+        "passage_hr_at_5": 1.0,
+        "passage_recall_at_5": 1.0,
+        "passage_mrr": 0.3333,
+        "tags": [
+          "morphological",
+          "csv",
+          "hkma",
+          "passage"
+        ]
+      }
+    ],
     "bad_case_count": 0,
     "avg_latency_ms": 0.0
   },
   "hybrid_graph_rerank": {
     "mode": "hybrid_graph_rerank",
-    "timestamp": "2026-12-28T23:30:27.894623Z",
-    "total_queries": 10,
+    "timestamp": "2026-12-29T06:21:22.666922Z",
+    "total_queries": 22,
     "recall_at_k": {
       "R@5": 1.0,
       "R@10": 1.0,
@@ -94,13 +2490,612 @@
       "R@100": 1.0
     },
     "hit_rate_at_k": {
-      "HR@1": 1.0,
-      "HR@3": 1.0,
+      "HR@1": 0.8636,
+      "HR@3": 0.9545,
       "HR@5": 1.0,
       "HR@10": 1.0
     },
-    "mrr": 1.0,
-    "ndcg_at_10": 0.9845,
+    "mrr": 0.9205,
+    "ndcg_at_10": 0.9096,
+    "passage_query_count": 21,
+    "passage_hit_rate_at_k": {
+      "PHR@1": 0.8095,
+      "PHR@3": 0.9524,
+      "PHR@5": 1.0,
+      "PHR@10": 1.0
+    },
+    "passage_recall_at_k": {
+      "PR@5": 1.0,
+      "PR@10": 1.0,
+      "PR@50": 1.0,
+      "PR@100": 1.0
+    },
+    "passage_mrr": 0.8929,
+    "slice_metrics": {
+      "blackrock": {
+        "tag": "blackrock",
+        "query_count": 2,
+        "hit_rate_at_5": 1.0,
+        "recall_at_5": 1.0,
+        "mrr": 1.0,
+        "ndcg_at_10": 1.0,
+        "passage_hit_rate_at_5": 1.0,
+        "passage_recall_at_5": 1.0,
+        "passage_mrr": 1.0
+      },
+      "cjk": {
+        "tag": "cjk",
+        "query_count": 1,
+        "hit_rate_at_5": 1.0,
+        "recall_at_5": 1.0,
+        "mrr": 1.0,
+        "ndcg_at_10": 1.0,
+        "passage_hit_rate_at_5": 1.0,
+        "passage_recall_at_5": 1.0,
+        "passage_mrr": 1.0
+      },
+      "cjk_simplified": {
+        "tag": "cjk_simplified",
+        "query_count": 1,
+        "hit_rate_at_5": 1.0,
+        "recall_at_5": 1.0,
+        "mrr": 1.0,
+        "ndcg_at_10": 1.0,
+        "passage_hit_rate_at_5": 1.0,
+        "passage_recall_at_5": 1.0,
+        "passage_mrr": 1.0
+      },
+      "cross_script": {
+        "tag": "cross_script",
+        "query_count": 1,
+        "hit_rate_at_5": 1.0,
+        "recall_at_5": 1.0,
+        "mrr": 1.0,
+        "ndcg_at_10": 1.0,
+        "passage_hit_rate_at_5": 1.0,
+        "passage_recall_at_5": 1.0,
+        "passage_mrr": 1.0
+      },
+      "csv": {
+        "tag": "csv",
+        "query_count": 3,
+        "hit_rate_at_5": 1.0,
+        "recall_at_5": 1.0,
+        "mrr": 0.5833,
+        "ndcg_at_10": 0.6872,
+        "passage_hit_rate_at_5": 1.0,
+        "passage_recall_at_5": 1.0,
+        "passage_mrr": 0.5833
+      },
+      "eml": {
+        "tag": "eml",
+        "query_count": 1,
+        "hit_rate_at_5": 1.0,
+        "recall_at_5": 1.0,
+        "mrr": 1.0,
+        "ndcg_at_10": 1.0,
+        "passage_hit_rate_at_5": 1.0,
+        "passage_recall_at_5": 1.0,
+        "passage_mrr": 1.0
+      },
+      "fed": {
+        "tag": "fed",
+        "query_count": 1,
+        "hit_rate_at_5": 1.0,
+        "recall_at_5": 1.0,
+        "mrr": 1.0,
+        "ndcg_at_10": 1.0,
+        "passage_hit_rate_at_5": 1.0,
+        "passage_recall_at_5": 1.0,
+        "passage_mrr": 1.0
+      },
+      "filtered": {
+        "tag": "filtered",
+        "query_count": 2,
+        "hit_rate_at_5": 1.0,
+        "recall_at_5": 1.0,
+        "mrr": 0.75,
+        "ndcg_at_10": 0.8155,
+        "passage_hit_rate_at_5": 1.0,
+        "passage_recall_at_5": 1.0,
+        "passage_mrr": 0.75
+      },
+      "graph": {
+        "tag": "graph",
+        "query_count": 2,
+        "hit_rate_at_5": 1.0,
+        "recall_at_5": 1.0,
+        "mrr": 1.0,
+        "ndcg_at_10": 1.0,
+        "passage_hit_rate_at_5": 1.0,
+        "passage_recall_at_5": 1.0,
+        "passage_mrr": 1.0
+      },
+      "hkma": {
+        "tag": "hkma",
+        "query_count": 8,
+        "hit_rate_at_5": 1.0,
+        "recall_at_5": 1.0,
+        "mrr": 0.9062,
+        "ndcg_at_10": 0.918,
+        "passage_hit_rate_at_5": 1.0,
+        "passage_recall_at_5": 1.0,
+        "passage_mrr": 0.9062
+      },
+      "md": {
+        "tag": "md",
+        "query_count": 4,
+        "hit_rate_at_5": 1.0,
+        "recall_at_5": 1.0,
+        "mrr": 1.0,
+        "ndcg_at_10": 1.0,
+        "passage_hit_rate_at_5": 1.0,
+        "passage_recall_at_5": 1.0,
+        "passage_mrr": 1.0
+      },
+      "microsoft": {
+        "tag": "microsoft",
+        "query_count": 8,
+        "hit_rate_at_5": 1.0,
+        "recall_at_5": 1.0,
+        "mrr": 0.875,
+        "ndcg_at_10": 0.8511,
+        "passage_hit_rate_at_5": 1.0,
+        "passage_recall_at_5": 1.0,
+        "passage_mrr": 0.8125
+      },
+      "morphological": {
+        "tag": "morphological",
+        "query_count": 2,
+        "hit_rate_at_5": 1.0,
+        "recall_at_5": 1.0,
+        "mrr": 0.625,
+        "ndcg_at_10": 0.7154,
+        "passage_hit_rate_at_5": 1.0,
+        "passage_recall_at_5": 1.0,
+        "passage_mrr": 0.625
+      },
+      "multi_doc": {
+        "tag": "multi_doc",
+        "query_count": 4,
+        "hit_rate_at_5": 1.0,
+        "recall_at_5": 1.0,
+        "mrr": 1.0,
+        "ndcg_at_10": 0.8712,
+        "passage_hit_rate_at_5": 1.0,
+        "passage_recall_at_5": 1.0,
+        "passage_mrr": 1.0
+      },
+      "multi_hop": {
+        "tag": "multi_hop",
+        "query_count": 3,
+        "hit_rate_at_5": 1.0,
+        "recall_at_5": 1.0,
+        "mrr": 1.0,
+        "ndcg_at_10": 0.8753,
+        "passage_hit_rate_at_5": 1.0,
+        "passage_recall_at_5": 1.0,
+        "passage_mrr": 1.0
+      },
+      "passage": {
+        "tag": "passage",
+        "query_count": 21,
+        "hit_rate_at_5": 1.0,
+        "recall_at_5": 1.0,
+        "mrr": 0.9167,
+        "ndcg_at_10": 0.912,
+        "passage_hit_rate_at_5": 1.0,
+        "passage_recall_at_5": 1.0,
+        "passage_mrr": 0.8929
+      },
+      "regulatory": {
+        "tag": "regulatory",
+        "query_count": 2,
+        "hit_rate_at_5": 1.0,
+        "recall_at_5": 1.0,
+        "mrr": 1.0,
+        "ndcg_at_10": 0.9296,
+        "passage_hit_rate_at_5": 1.0,
+        "passage_recall_at_5": 1.0,
+        "passage_mrr": 1.0
+      },
+      "regulatory_code": {
+        "tag": "regulatory_code",
+        "query_count": 1,
+        "hit_rate_at_5": 1.0,
+        "recall_at_5": 1.0,
+        "mrr": 1.0,
+        "ndcg_at_10": 1.0,
+        "passage_hit_rate_at_5": 1.0,
+        "passage_recall_at_5": 1.0,
+        "passage_mrr": 1.0
+      },
+      "section_precision": {
+        "tag": "section_precision",
+        "query_count": 4,
+        "hit_rate_at_5": 1.0,
+        "recall_at_5": 1.0,
+        "mrr": 1.0,
+        "ndcg_at_10": 1.0,
+        "passage_hit_rate_at_5": 1.0,
+        "passage_recall_at_5": 1.0,
+        "passage_mrr": 1.0
+      },
+      "temporal": {
+        "tag": "temporal",
+        "query_count": 4,
+        "hit_rate_at_5": 1.0,
+        "recall_at_5": 1.0,
+        "mrr": 1.0,
+        "ndcg_at_10": 0.9585,
+        "passage_hit_rate_at_5": 1.0,
+        "passage_recall_at_5": 1.0,
+        "passage_mrr": 0.875
+      }
+    },
+    "per_query_metrics": [
+      {
+        "query_id": "ci_q01",
+        "hr_at_1": 1.0,
+        "hr_at_5": 1.0,
+        "recall_at_5": 1.0,
+        "mrr": 1.0,
+        "ndcg_at_10": 1.0,
+        "passage_hr_at_5": 1.0,
+        "passage_recall_at_5": 1.0,
+        "passage_mrr": 1.0,
+        "tags": [
+          "md",
+          "microsoft",
+          "passage"
+        ]
+      },
+      {
+        "query_id": "ci_q02",
+        "hr_at_1": 0.0,
+        "hr_at_5": 1.0,
+        "recall_at_5": 1.0,
+        "mrr": 0.5,
+        "ndcg_at_10": 0.6309,
+        "passage_hr_at_5": 1.0,
+        "passage_recall_at_5": 1.0,
+        "passage_mrr": 0.5,
+        "tags": [
+          "csv",
+          "microsoft",
+          "passage"
+        ]
+      },
+      {
+        "query_id": "ci_q03",
+        "hr_at_1": 1.0,
+        "hr_at_5": 1.0,
+        "recall_at_5": 1.0,
+        "mrr": 1.0,
+        "ndcg_at_10": 1.0,
+        "passage_hr_at_5": 1.0,
+        "passage_recall_at_5": 1.0,
+        "passage_mrr": 1.0,
+        "tags": [
+          "md",
+          "blackrock",
+          "passage"
+        ]
+      },
+      {
+        "query_id": "ci_q04",
+        "hr_at_1": 1.0,
+        "hr_at_5": 1.0,
+        "recall_at_5": 1.0,
+        "mrr": 1.0,
+        "ndcg_at_10": 1.0,
+        "passage_hr_at_5": 1.0,
+        "passage_recall_at_5": 1.0,
+        "passage_mrr": 1.0,
+        "tags": [
+          "md",
+          "hkma",
+          "passage"
+        ]
+      },
+      {
+        "query_id": "ci_q05",
+        "hr_at_1": 1.0,
+        "hr_at_5": 1.0,
+        "recall_at_5": 1.0,
+        "mrr": 1.0,
+        "ndcg_at_10": 1.0,
+        "passage_hr_at_5": 1.0,
+        "passage_recall_at_5": 1.0,
+        "passage_mrr": 1.0,
+        "tags": [
+          "csv",
+          "hkma",
+          "passage"
+        ]
+      },
+      {
+        "query_id": "ci_q06",
+        "hr_at_1": 1.0,
+        "hr_at_5": 1.0,
+        "recall_at_5": 1.0,
+        "mrr": 1.0,
+        "ndcg_at_10": 1.0,
+        "passage_hr_at_5": 1.0,
+        "passage_recall_at_5": 1.0,
+        "passage_mrr": 1.0,
+        "tags": [
+          "md",
+          "fed",
+          "passage"
+        ]
+      },
+      {
+        "query_id": "ci_q07",
+        "hr_at_1": 1.0,
+        "hr_at_5": 1.0,
+        "recall_at_5": 1.0,
+        "mrr": 1.0,
+        "ndcg_at_10": 1.0,
+        "passage_hr_at_5": 1.0,
+        "passage_recall_at_5": 1.0,
+        "passage_mrr": 1.0,
+        "tags": [
+          "eml",
+          "graph",
+          "passage"
+        ]
+      },
+      {
+        "query_id": "ci_q08",
+        "hr_at_1": 1.0,
+        "hr_at_5": 1.0,
+        "recall_at_5": 1.0,
+        "mrr": 1.0,
+        "ndcg_at_10": 1.0,
+        "passage_hr_at_5": 1.0,
+        "passage_recall_at_5": 1.0,
+        "passage_mrr": 1.0,
+        "tags": [
+          "cjk",
+          "hkma",
+          "passage"
+        ]
+      },
+      {
+        "query_id": "ci_q09",
+        "hr_at_1": 1.0,
+        "hr_at_5": 1.0,
+        "recall_at_5": 1.0,
+        "mrr": 1.0,
+        "ndcg_at_10": 0.8592,
+        "passage_hr_at_5": null,
+        "passage_recall_at_5": null,
+        "passage_mrr": null,
+        "tags": [
+          "multi_doc",
+          "regulatory"
+        ]
+      },
+      {
+        "query_id": "ci_q10",
+        "hr_at_1": 0.0,
+        "hr_at_5": 1.0,
+        "recall_at_5": 1.0,
+        "mrr": 0.5,
+        "ndcg_at_10": 0.6309,
+        "passage_hr_at_5": 1.0,
+        "passage_recall_at_5": 1.0,
+        "passage_mrr": 0.5,
+        "tags": [
+          "filtered",
+          "microsoft",
+          "passage"
+        ]
+      },
+      {
+        "query_id": "ci_q11",
+        "hr_at_1": 1.0,
+        "hr_at_5": 1.0,
+        "recall_at_5": 1.0,
+        "mrr": 1.0,
+        "ndcg_at_10": 1.0,
+        "passage_hr_at_5": 1.0,
+        "passage_recall_at_5": 1.0,
+        "passage_mrr": 1.0,
+        "tags": [
+          "cjk_simplified",
+          "cross_script",
+          "hkma",
+          "passage"
+        ]
+      },
+      {
+        "query_id": "ci_q12",
+        "hr_at_1": 1.0,
+        "hr_at_5": 1.0,
+        "recall_at_5": 1.0,
+        "mrr": 1.0,
+        "ndcg_at_10": 1.0,
+        "passage_hr_at_5": 1.0,
+        "passage_recall_at_5": 1.0,
+        "passage_mrr": 1.0,
+        "tags": [
+          "regulatory_code",
+          "section_precision",
+          "hkma",
+          "passage"
+        ]
+      },
+      {
+        "query_id": "ci_q13",
+        "hr_at_1": 1.0,
+        "hr_at_5": 1.0,
+        "recall_at_5": 1.0,
+        "mrr": 1.0,
+        "ndcg_at_10": 0.834,
+        "passage_hr_at_5": 1.0,
+        "passage_recall_at_5": 1.0,
+        "passage_mrr": 0.5,
+        "tags": [
+          "temporal",
+          "microsoft",
+          "passage"
+        ]
+      },
+      {
+        "query_id": "ci_q14",
+        "hr_at_1": 1.0,
+        "hr_at_5": 1.0,
+        "recall_at_5": 1.0,
+        "mrr": 1.0,
+        "ndcg_at_10": 1.0,
+        "passage_hr_at_5": 1.0,
+        "passage_recall_at_5": 1.0,
+        "passage_mrr": 1.0,
+        "tags": [
+          "temporal",
+          "section_precision",
+          "microsoft",
+          "passage"
+        ]
+      },
+      {
+        "query_id": "ci_q15",
+        "hr_at_1": 1.0,
+        "hr_at_5": 1.0,
+        "recall_at_5": 1.0,
+        "mrr": 1.0,
+        "ndcg_at_10": 1.0,
+        "passage_hr_at_5": 1.0,
+        "passage_recall_at_5": 1.0,
+        "passage_mrr": 1.0,
+        "tags": [
+          "temporal",
+          "section_precision",
+          "microsoft",
+          "passage"
+        ]
+      },
+      {
+        "query_id": "ci_q16",
+        "hr_at_1": 1.0,
+        "hr_at_5": 1.0,
+        "recall_at_5": 1.0,
+        "mrr": 1.0,
+        "ndcg_at_10": 1.0,
+        "passage_hr_at_5": 1.0,
+        "passage_recall_at_5": 1.0,
+        "passage_mrr": 1.0,
+        "tags": [
+          "section_precision",
+          "regulatory",
+          "hkma",
+          "passage"
+        ]
+      },
+      {
+        "query_id": "ci_q17",
+        "hr_at_1": 1.0,
+        "hr_at_5": 1.0,
+        "recall_at_5": 1.0,
+        "mrr": 1.0,
+        "ndcg_at_10": 1.0,
+        "passage_hr_at_5": 1.0,
+        "passage_recall_at_5": 1.0,
+        "passage_mrr": 1.0,
+        "tags": [
+          "multi_hop",
+          "multi_doc",
+          "graph",
+          "passage"
+        ]
+      },
+      {
+        "query_id": "ci_q18",
+        "hr_at_1": 1.0,
+        "hr_at_5": 1.0,
+        "recall_at_5": 1.0,
+        "mrr": 1.0,
+        "ndcg_at_10": 0.9129,
+        "passage_hr_at_5": 1.0,
+        "passage_recall_at_5": 1.0,
+        "passage_mrr": 1.0,
+        "tags": [
+          "multi_hop",
+          "multi_doc",
+          "hkma",
+          "passage"
+        ]
+      },
+      {
+        "query_id": "ci_q19",
+        "hr_at_1": 1.0,
+        "hr_at_5": 1.0,
+        "recall_at_5": 1.0,
+        "mrr": 1.0,
+        "ndcg_at_10": 0.7129,
+        "passage_hr_at_5": 1.0,
+        "passage_recall_at_5": 1.0,
+        "passage_mrr": 1.0,
+        "tags": [
+          "multi_hop",
+          "multi_doc",
+          "microsoft",
+          "passage"
+        ]
+      },
+      {
+        "query_id": "ci_q20",
+        "hr_at_1": 1.0,
+        "hr_at_5": 1.0,
+        "recall_at_5": 1.0,
+        "mrr": 1.0,
+        "ndcg_at_10": 1.0,
+        "passage_hr_at_5": 1.0,
+        "passage_recall_at_5": 1.0,
+        "passage_mrr": 1.0,
+        "tags": [
+          "morphological",
+          "blackrock",
+          "passage"
+        ]
+      },
+      {
+        "query_id": "ci_q21",
+        "hr_at_1": 1.0,
+        "hr_at_5": 1.0,
+        "recall_at_5": 1.0,
+        "mrr": 1.0,
+        "ndcg_at_10": 1.0,
+        "passage_hr_at_5": 1.0,
+        "passage_recall_at_5": 1.0,
+        "passage_mrr": 1.0,
+        "tags": [
+          "filtered",
+          "temporal",
+          "microsoft",
+          "passage"
+        ]
+      },
+      {
+        "query_id": "ci_q22",
+        "hr_at_1": 0.0,
+        "hr_at_5": 1.0,
+        "recall_at_5": 1.0,
+        "mrr": 0.25,
+        "ndcg_at_10": 0.4307,
+        "passage_hr_at_5": 1.0,
+        "passage_recall_at_5": 1.0,
+        "passage_mrr": 0.25,
+        "tags": [
+          "morphological",
+          "csv",
+          "hkma",
+          "passage"
+        ]
+      }
+    ],
     "bad_case_count": 0,
     "avg_latency_ms": 0.0
   }

@@ -17,6 +17,7 @@ from src.evaluation.metrics import (
     write_bad_cases,
 )
 from src.pipeline import EnterpriseRAGPipeline
+from src.schemas import EvalReport, RetrievalResult
 
 
 def main() -> int:
@@ -60,6 +61,7 @@ def main() -> int:
     reports_dir = config.resolve_path(config.evaluation.reports_dir)
     bad_cases_path = config.resolve_path(config.evaluation.bad_cases_path)
 
+    has_passages = any(bool(q.expected_passages) for q in queries)
     table = Table(title=f"RAG Retrieval Benchmark (provider={config.embedding.provider})")
     table.add_column("Mode", style="bold")
     for k in config.evaluation.hit_rate_ks:
@@ -68,12 +70,18 @@ def main() -> int:
         table.add_column(f"R@{k}")
     table.add_column("MRR")
     table.add_column(f"NDCG@{config.evaluation.ndcg_k}")
+    if has_passages:
+        table.add_column("PHR@5")
+        table.add_column("PR@5")
+        table.add_column("P-MRR")
     table.add_column("Bad@5")
     table.add_column("Latency(ms)")
 
+    final_report: EvalReport | None = None
     try:
         for mode in args.modes:
             ranked_lists: list[list[str]] = []
+            results_lists: list[list[RetrievalResult]] = []
             traces = []
             latencies: list[float] = []
             for gq in queries:
@@ -89,6 +97,7 @@ def main() -> int:
                 )
                 latencies.append((time.perf_counter() - t0) * 1000)
                 ranked_lists.append([h.doc_id for h in hits])
+                results_lists.append(hits)
                 traces.append(trace)
 
             report, bad_cases = compute_eval_report(
@@ -100,29 +109,70 @@ def main() -> int:
                 hit_rate_ks=config.evaluation.hit_rate_ks,
                 ndcg_k=config.evaluation.ndcg_k,
                 latencies_ms=latencies,
+                ranked_results=results_lists,
             )
             save_eval_report(report, reports_dir / f"eval_{mode}_{config.embedding.provider}.json")
             if mode == args.modes[-1]:
                 write_bad_cases(bad_cases, bad_cases_path)
+                final_report = report
 
             row = [mode]
             row.extend(
                 f"{report.hit_rate_at_k[f'HR@{k}']:.3f}" for k in config.evaluation.hit_rate_ks
             )
             row.extend(f"{report.recall_at_k[f'R@{k}']:.3f}" for k in config.evaluation.recall_ks)
-            row.extend(
-                [
-                    f"{report.mrr:.3f}",
-                    f"{report.ndcg_at_10:.3f}",
-                    str(report.bad_case_count),
-                    f"{report.avg_latency_ms:.1f}",
-                ]
-            )
+            row.extend([f"{report.mrr:.3f}", f"{report.ndcg_at_10:.3f}"])
+            if has_passages:
+                phr5 = report.passage_hit_rate_at_k.get("PHR@5")
+                pr5 = report.passage_recall_at_k.get("PR@5")
+                row.extend(
+                    [
+                        f"{phr5:.3f}" if phr5 is not None else "—",
+                        f"{pr5:.3f}" if pr5 is not None else "—",
+                        f"{report.passage_mrr:.3f}" if report.passage_mrr is not None else "—",
+                    ]
+                )
+            row.extend([str(report.bad_case_count), f"{report.avg_latency_ms:.1f}"])
             table.add_row(*row)
     finally:
         pipeline.close()
 
     console.print(table)
+    if final_report is not None and final_report.slice_metrics:
+        slice_table = Table(title=f"Slice Breakdown ({final_report.mode})")
+        slice_table.add_column("Slice", style="bold")
+        slice_table.add_column("N")
+        slice_table.add_column("HR@5")
+        slice_table.add_column("R@5")
+        slice_table.add_column("MRR")
+        slice_table.add_column("NDCG@10")
+        if has_passages:
+            slice_table.add_column("PHR@5")
+            slice_table.add_column("PR@5")
+            slice_table.add_column("P-MRR")
+        for tag, sl in final_report.slice_metrics.items():
+            srow = [
+                tag,
+                str(sl.query_count),
+                f"{sl.hit_rate_at_5:.3f}",
+                f"{sl.recall_at_5:.3f}",
+                f"{sl.mrr:.3f}",
+                f"{sl.ndcg_at_10:.3f}",
+            ]
+            if has_passages:
+                srow.extend(
+                    [
+                        f"{sl.passage_hit_rate_at_5:.3f}"
+                        if sl.passage_hit_rate_at_5 is not None
+                        else "—",
+                        f"{sl.passage_recall_at_5:.3f}"
+                        if sl.passage_recall_at_5 is not None
+                        else "—",
+                        f"{sl.passage_mrr:.3f}" if sl.passage_mrr is not None else "—",
+                    ]
+                )
+            slice_table.add_row(*srow)
+        console.print(slice_table)
     console.print(f"Reports saved to {reports_dir}; bad cases written to {bad_cases_path}")
     return 0
 
