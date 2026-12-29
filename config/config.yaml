@@ -168,10 +168,14 @@ reranker:
   provider: "azure_llm"             # "azure_llm" | "cross_encoder" | "lexical" | "none"
   model_name: "gpt-4o-mini"         # For cross_encoder: "BAAI/bge-reranker-v2-m3"
   candidate_limit: 20               # Top candidates scored by LLM/cross-encoder reranker (cost/latency)
+  max_passage_chars: 2400           # Passage char cap for LLM reranker (keeps full 256-tok tables)
   pre_rerank_max_chunks_per_doc: 4  # Diversity cap before slicing candidate_limit
   final_top_k: 5
   max_chunks_per_doc: 2
   neighbor_window: 0                # When >= 1, expand hydrated ParentChunk with +/-N adjacent parents
+  min_relevance_score: 0.18         # Calibrated [0-1] relevance floor (0.0 disables; 0.18 ~= 1.8/10 LLM)
+  score_drop_ratio: 0.65            # Max fractional drop from top-1 calibrated score (0.0 disables)
+  min_keep_top_k: 1                 # Minimum hits preserved before floor/elbow cutoff (0 = hard floor)
 
 query_optimizer:
   enable_rewriting: true
@@ -215,6 +219,7 @@ graph:
   max_subgraph_edges: 40
   graph_coarse_top_k: 50
   graph_rrf_weight: 0.6               # 3rd channel weight alongside dense/sparse in hybrid_graph
+  local_window_chars: 1000            # Query/anchor-focused graph excerpt cap (~256 tokens, matches child chunks)
   community_resolutions: [1.0, 2.0]
   community_min_size: 3
   global_top_communities: 6

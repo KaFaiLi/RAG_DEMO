@@ -204,10 +204,14 @@ class RerankerConfig(BaseModel):
     provider: Literal["azure_llm", "cross_encoder", "lexical", "none"] = "azure_llm"
     model_name: str = "gpt-4o-mini"
     candidate_limit: int = 20
+    max_passage_chars: int = Field(default=2400, ge=100)
     pre_rerank_max_chunks_per_doc: int = 4
     final_top_k: int = 5
     max_chunks_per_doc: int = 2
     neighbor_window: int = 0
+    min_relevance_score: float = Field(default=0.0, ge=0.0, le=1.0)
+    score_drop_ratio: float = Field(default=0.0, ge=0.0, lt=1.0)
+    min_keep_top_k: int = Field(default=1, ge=0)
 
 
 class QueryOptimizerConfig(BaseModel):
@@ -256,6 +260,7 @@ class GraphConfig(BaseModel):
     max_subgraph_edges: int = 40
     graph_coarse_top_k: int = 50
     graph_rrf_weight: float = 0.6
+    local_window_chars: int = Field(default=1000, ge=200)
     community_resolutions: list[float] = Field(default_factory=lambda: [1.0, 2.0])
     community_min_size: int = 3
     global_top_communities: int = 6
