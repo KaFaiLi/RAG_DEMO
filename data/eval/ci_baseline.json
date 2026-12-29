@@ -1,7 +1,7 @@
 {
   "dense": {
     "mode": "dense",
-    "timestamp": "2026-12-29T06:21:21.908439Z",
+    "timestamp": "2026-12-29T06:34:48.051229Z",
     "total_queries": 22,
     "recall_at_k": {
       "R@5": 0.9394,
@@ -621,7 +621,7 @@
   },
   "sparse": {
     "mode": "sparse",
-    "timestamp": "2026-12-29T06:21:21.947992Z",
+    "timestamp": "2026-12-29T06:34:48.081754Z",
     "total_queries": 22,
     "recall_at_k": {
       "R@5": 1.0,
@@ -1241,7 +1241,7 @@
   },
   "hybrid": {
     "mode": "hybrid",
-    "timestamp": "2026-12-29T06:21:22.048090Z",
+    "timestamp": "2026-12-29T06:34:48.168998Z",
     "total_queries": 22,
     "recall_at_k": {
       "R@5": 0.9848,
@@ -1861,7 +1861,7 @@
   },
   "hybrid_rerank": {
     "mode": "hybrid_rerank",
-    "timestamp": "2026-12-29T06:21:22.248868Z",
+    "timestamp": "2026-12-29T06:34:48.364360Z",
     "total_queries": 22,
     "recall_at_k": {
       "R@5": 1.0,
@@ -2481,7 +2481,7 @@
   },
   "hybrid_graph_rerank": {
     "mode": "hybrid_graph_rerank",
-    "timestamp": "2026-12-29T06:21:22.666922Z",
+    "timestamp": "2026-12-29T06:34:48.825753Z",
     "total_queries": 22,
     "recall_at_k": {
       "R@5": 1.0,
@@ -2490,17 +2490,17 @@
       "R@100": 1.0
     },
     "hit_rate_at_k": {
-      "HR@1": 0.8636,
-      "HR@3": 0.9545,
+      "HR@1": 0.9091,
+      "HR@3": 1.0,
       "HR@5": 1.0,
       "HR@10": 1.0
     },
-    "mrr": 0.9205,
-    "ndcg_at_10": 0.9096,
+    "mrr": 0.9545,
+    "ndcg_at_10": 0.9346,
     "passage_query_count": 21,
     "passage_hit_rate_at_k": {
-      "PHR@1": 0.8095,
-      "PHR@3": 0.9524,
+      "PHR@1": 0.8571,
+      "PHR@3": 1.0,
       "PHR@5": 1.0,
       "PHR@10": 1.0
     },
@@ -2510,7 +2510,7 @@
       "PR@50": 1.0,
       "PR@100": 1.0
     },
-    "passage_mrr": 0.8929,
+    "passage_mrr": 0.9286,
     "slice_metrics": {
       "blackrock": {
         "tag": "blackrock",
@@ -2561,11 +2561,11 @@
         "query_count": 3,
         "hit_rate_at_5": 1.0,
         "recall_at_5": 1.0,
-        "mrr": 0.5833,
-        "ndcg_at_10": 0.6872,
+        "mrr": 0.6667,
+        "ndcg_at_10": 0.7539,
         "passage_hit_rate_at_5": 1.0,
         "passage_recall_at_5": 1.0,
-        "passage_mrr": 0.5833
+        "passage_mrr": 0.6667
       },
       "eml": {
         "tag": "eml",
@@ -2594,11 +2594,11 @@
         "query_count": 2,
         "hit_rate_at_5": 1.0,
         "recall_at_5": 1.0,
-        "mrr": 0.75,
-        "ndcg_at_10": 0.8155,
+        "mrr": 1.0,
+        "ndcg_at_10": 1.0,
         "passage_hit_rate_at_5": 1.0,
         "passage_recall_at_5": 1.0,
-        "passage_mrr": 0.75
+        "passage_mrr": 1.0
       },
       "graph": {
         "tag": "graph",
@@ -2616,11 +2616,11 @@
         "query_count": 8,
         "hit_rate_at_5": 1.0,
         "recall_at_5": 1.0,
-        "mrr": 0.9062,
-        "ndcg_at_10": 0.918,
+        "mrr": 0.9375,
+        "ndcg_at_10": 0.943,
         "passage_hit_rate_at_5": 1.0,
         "passage_recall_at_5": 1.0,
-        "passage_mrr": 0.9062
+        "passage_mrr": 0.9375
       },
       "md": {
         "tag": "md",
@@ -2638,22 +2638,22 @@
         "query_count": 8,
         "hit_rate_at_5": 1.0,
         "recall_at_5": 1.0,
-        "mrr": 0.875,
-        "ndcg_at_10": 0.8511,
+        "mrr": 0.9375,
+        "ndcg_at_10": 0.8972,
         "passage_hit_rate_at_5": 1.0,
         "passage_recall_at_5": 1.0,
-        "passage_mrr": 0.8125
+        "passage_mrr": 0.875
       },
       "morphological": {
         "tag": "morphological",
         "query_count": 2,
         "hit_rate_at_5": 1.0,
         "recall_at_5": 1.0,
-        "mrr": 0.625,
-        "ndcg_at_10": 0.7154,
+        "mrr": 0.75,
+        "ndcg_at_10": 0.8155,
         "passage_hit_rate_at_5": 1.0,
         "passage_recall_at_5": 1.0,
-        "passage_mrr": 0.625
+        "passage_mrr": 0.75
       },
       "multi_doc": {
         "tag": "multi_doc",
@@ -2661,7 +2661,7 @@
         "hit_rate_at_5": 1.0,
         "recall_at_5": 1.0,
         "mrr": 1.0,
-        "ndcg_at_10": 0.8712,
+        "ndcg_at_10": 0.8664,
         "passage_hit_rate_at_5": 1.0,
         "passage_recall_at_5": 1.0,
         "passage_mrr": 1.0
@@ -2682,11 +2682,11 @@
         "query_count": 21,
         "hit_rate_at_5": 1.0,
         "recall_at_5": 1.0,
-        "mrr": 0.9167,
-        "ndcg_at_10": 0.912,
+        "mrr": 0.9524,
+        "ndcg_at_10": 0.9391,
         "passage_hit_rate_at_5": 1.0,
         "passage_recall_at_5": 1.0,
-        "passage_mrr": 0.8929
+        "passage_mrr": 0.9286
       },
       "regulatory": {
         "tag": "regulatory",
@@ -2694,7 +2694,7 @@
         "hit_rate_at_5": 1.0,
         "recall_at_5": 1.0,
         "mrr": 1.0,
-        "ndcg_at_10": 0.9296,
+        "ndcg_at_10": 0.9199,
         "passage_hit_rate_at_5": 1.0,
         "passage_recall_at_5": 1.0,
         "passage_mrr": 1.0
@@ -2868,7 +2868,7 @@
         "hr_at_5": 1.0,
         "recall_at_5": 1.0,
         "mrr": 1.0,
-        "ndcg_at_10": 0.8592,
+        "ndcg_at_10": 0.8397,
         "passage_hr_at_5": null,
         "passage_recall_at_5": null,
         "passage_mrr": null,
@@ -2879,14 +2879,14 @@
       },
       {
         "query_id": "ci_q10",
-        "hr_at_1": 0.0,
+        "hr_at_1": 1.0,
         "hr_at_5": 1.0,
         "recall_at_5": 1.0,
-        "mrr": 0.5,
-        "ndcg_at_10": 0.6309,
+        "mrr": 1.0,
+        "ndcg_at_10": 1.0,
         "passage_hr_at_5": 1.0,
         "passage_recall_at_5": 1.0,
-        "passage_mrr": 0.5,
+        "passage_mrr": 1.0,
         "tags": [
           "filtered",
           "microsoft",
@@ -3083,11 +3083,11 @@
         "hr_at_1": 0.0,
         "hr_at_5": 1.0,
         "recall_at_5": 1.0,
-        "mrr": 0.25,
-        "ndcg_at_10": 0.4307,
+        "mrr": 0.5,
+        "ndcg_at_10": 0.6309,
         "passage_hr_at_5": 1.0,
         "passage_recall_at_5": 1.0,
-        "passage_mrr": 0.25,
+        "passage_mrr": 0.5,
         "tags": [
           "morphological",
           "csv",
