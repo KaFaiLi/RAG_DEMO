@@ -641,6 +641,8 @@ def build_rag_tools(
                 return out
 
             wb_path = Path(str(match["source_path"]))
+            if not wb_path.is_absolute():
+                wb_path = pipeline.config.resolve_path(wb_path)
             doc_id = str(match["doc_id"])
             if not wb_path.exists():
                 out = f"Workbook file missing on disk: {wb_path}"
@@ -1129,7 +1131,9 @@ def build_rag_tools(
             eids: list[str] = []
             for comm, sc in hits:
                 allowed_comm_docs = _filter_doc_ids(comm.doc_ids)
-                if allowed_docs is not None and not allowed_comm_docs:
+                if allowed_docs is not None and (
+                    not allowed_comm_docs or len(allowed_comm_docs) < len(comm.doc_ids)
+                ):
                     continue
                 primary_doc = allowed_comm_docs[0] if allowed_comm_docs else comm.community_id
                 cite = f"[Graph Community: {comm.title} | L{comm.level}]"

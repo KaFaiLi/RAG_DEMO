@@ -691,6 +691,23 @@ def test_verifier_citations_numbers_and_repair_loop(tmp_path: Path) -> None:
     assert "E99" in bad.invalid_eids
     assert "$142.5" in bad.unverified_numbers
 
+    # Regression: unanchored substring match must not pass ($125.4 in evidence vs $25.4 in answer)
+    sub_ledger = EvidenceLedger()
+    sub_ledger.register_custom(
+        doc_id="msft_fy26_q4_press",
+        citation="[msft_fy26_q4_press.docx | FY26 Q4]",
+        excerpt="Total operating income reached $125.4 billion in FY26.",
+        source_tool="search_financial_documents",
+    )
+    exact_ok = verify_response("Operating income was $125.4 billion [E1].", sub_ledger)
+    assert exact_ok.passed is True
+    assert not exact_ok.unverified_numbers
+
+    sub_bad = verify_response("Operating income was $25.4 billion (25.4%) [E1].", sub_ledger)
+    assert sub_bad.passed is False
+    assert "$25.4" in sub_bad.unverified_numbers
+    assert "25.4%" in sub_bad.unverified_numbers
+
     # End-to-end repair loop via orchestrator with scripted non-mock chat LLM
     pipeline = _seed_multitenant_pipeline(tmp_path, max_repair_attempts=1)
     try:
@@ -788,13 +805,111 @@ def test_orchestrator_routes_async_stream_and_memory(tmp_path: Path) -> None:
         assert etypes[-1] == "final"
 
         # Turn 2 on same thread_id receives accumulated message history from InMemorySaver
+        # and verifies [E1] from Turn 1 without re-searching!
         prior_msg_count = scripted_llm._seen_message_counts[-1]
-        orchestrator2.run(
+        turn2 = orchestrator2.run(
             "And what about its growth?",
             mode_override="agentic",
             thread_id="session-42",
         )
         assert scripted_llm._seen_message_counts[-1] > prior_msg_count
+        assert turn2.verification.passed is True
+        assert turn2.confidence == "high"
+        assert [c.eid for c in turn2.citations] == ["E1"]
+        assert turn2.citations[0].doc_id == "msft_fy26_q4_press"
+    finally:
+        pipeline.close()
+
+
+def test_multiturn_thread_ledger_persistence_no_id_collision_and_scope_isolation(
+    tmp_path: Path,
+) -> None:
+    """Verify multi-turn thread_id retains [E1], avoids ID reuse on Turn 3, and isolates scopes."""
+    pipeline = _seed_multitenant_pipeline(tmp_path)
+    try:
+        alpha_scope = RetrievalFilter(tenant_id="tenant_alpha", acl_groups=["public"])
+        narrow_scope = RetrievalFilter(
+            tenant_id="tenant_alpha", acl_groups=["public"], companies=["HKMA"]
+        )
+        script = [
+            # Turn 1: searches Microsoft press release -> registers [E1]
+            AIMessage(
+                content="",
+                tool_calls=[
+                    {
+                        "name": "search_financial_documents",
+                        "args": {"query": "Microsoft FY26 Q4 revenue", "top_k": 1},
+                        "id": "call_t1",
+                    }
+                ],
+            ),
+            AIMessage(content="Microsoft FY26 Q4 revenue was $90.0 billion [E1]."),
+            # Turn 2: follow-up citing [E1] without re-searching
+            AIMessage(content="As noted in [E1], Microsoft FY26 Q4 revenue was $90.0 billion."),
+            # Turn 3: retrieves HKMA LCR attachment -> must get [E2] (never collide with [E1])
+            AIMessage(
+                content="",
+                tool_calls=[
+                    {
+                        "name": "search_financial_documents",
+                        "args": {"query": "HKMA Liquidity Coverage Ratio HQLA", "top_k": 1},
+                        "id": "call_t3",
+                    }
+                ],
+            ),
+            AIMessage(
+                content=(
+                    "Microsoft revenue was $90.0 billion [E1] while HKMA requires HQLA "
+                    "above 100% [E2]."
+                )
+            ),
+            # Turn 4 (different security_filter on same thread_id): isolated empty ledger
+            AIMessage(content="Reusing prior scope citation [E1] without retrieval."),
+        ]
+        pipeline.chat_llm = _ScriptedToolChatModel(script=script)
+        orchestrator = AgenticRAGOrchestrator(pipeline)
+
+        r1 = orchestrator.run(
+            "What was Microsoft FY26 Q4 revenue?",
+            security_filter=alpha_scope,
+            mode_override="agentic",
+            thread_id="multi-turn-1",
+        )
+        assert r1.verification.passed is True
+        assert [c.eid for c in r1.citations] == ["E1"]
+        assert r1.citations[0].doc_id == "msft_fy26_q4_press"
+
+        r2 = orchestrator.run(
+            "Confirm that revenue number.",
+            security_filter=alpha_scope,
+            mode_override="agentic",
+            thread_id="multi-turn-1",
+        )
+        assert r2.verification.passed is True
+        assert r2.confidence == "high"
+        assert [c.eid for c in r2.citations] == ["E1"]
+        assert r2.citations[0].doc_id == "msft_fy26_q4_press"
+
+        r3 = orchestrator.run(
+            "Now check HKMA LCR requirements too.",
+            security_filter=alpha_scope,
+            mode_override="agentic",
+            thread_id="multi-turn-1",
+        )
+        assert r3.verification.passed is True
+        assert [c.eid for c in r3.citations] == ["E1", "E2"]
+        assert r3.citations[0].doc_id == "msft_fy26_q4_press"
+        assert r3.citations[1].doc_id == "hkma_lcr_attachment"
+
+        # Different security_filter on same thread_id must NOT inherit alpha_scope's ledger
+        r4 = orchestrator.run(
+            "Repeat Microsoft citation under narrow HKMA scope.",
+            security_filter=narrow_scope,
+            mode_override="agentic",
+            thread_id="multi-turn-1",
+        )
+        assert r4.verification.passed is False
+        assert "E1" in r4.verification.invalid_eids
     finally:
         pipeline.close()
 

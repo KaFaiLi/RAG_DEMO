@@ -108,12 +108,7 @@ def _extract_grounding_numbers(corpus_text: str) -> set[float]:
     return values
 
 
-def _is_number_grounded(tok: str, corpus_text: str, grounded_values: set[float]) -> bool:
-    if tok in corpus_text:
-        return True
-    stripped = tok.replace(",", "").replace("$", "").replace("%", "").strip()
-    if stripped and stripped in corpus_text:
-        return True
+def _is_number_grounded(tok: str, grounded_values: set[float]) -> bool:
     val = _parse_numeric_value(tok)
     if val is None:
         return True
@@ -166,7 +161,7 @@ def verify_response(
     unverified_numbers: list[str] = []
     if not abstaining and (evidence_items or calc_records):
         for tok in extract_key_numbers(answer):
-            if not _is_number_grounded(tok, corpus_text, grounded_values):
+            if not _is_number_grounded(tok, grounded_values):
                 unverified_numbers.append(tok)
     elif not abstaining and not evidence_items and not calc_records:
         # No evidence was retrieved at all yet numeric claims appear

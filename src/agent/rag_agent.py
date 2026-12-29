@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import hashlib
 import logging
+import threading
 import time
 from collections.abc import Awaitable, Callable, Iterator
 from typing import Any, Literal
@@ -240,6 +242,13 @@ def _infer_confidence(
     return "medium"
 
 
+def _security_filter_key(security_filter: RetrievalFilter | None) -> str:
+    """Stable hash key isolating thread ledgers and checkpoints per security scope."""
+    if security_filter is None or security_filter.is_empty():
+        return ""
+    return hashlib.sha256(security_filter.model_dump_json().encode("utf-8")).hexdigest()[:16]
+
+
 class AgenticRAGOrchestrator:
     """Unified generation orchestrator: adaptive routing, ReAct agent, verification & memory."""
 
@@ -267,6 +276,26 @@ class AgenticRAGOrchestrator:
             if checkpointer is not None
             else (InMemorySaver() if pipeline.config.agent.enable_memory else None)
         )
+        self._thread_ledgers_lock = threading.Lock()
+        self._thread_ledgers: dict[tuple[str, str], EvidenceLedger] = {}
+
+    def _resolve_session_state(
+        self,
+        thread_id: str | None,
+        security_filter: RetrievalFilter | None,
+    ) -> tuple[EvidenceLedger, str | None]:
+        """Return a thread-scoped ``EvidenceLedger`` + scoped checkpointer thread ID when stateful."""
+        if not thread_id or self.checkpointer is None:
+            return EvidenceLedger(), None
+        flt_sig = _security_filter_key(security_filter)
+        key = (thread_id, flt_sig)
+        with self._thread_ledgers_lock:
+            ledger = self._thread_ledgers.get(key)
+            if ledger is None:
+                ledger = EvidenceLedger()
+                self._thread_ledgers[key] = ledger
+        scoped_tid = f"{thread_id}::{flt_sig}" if flt_sig else thread_id
+        return ledger, scoped_tid
 
     @staticmethod
     def _build_repair_prompt() -> ChatPromptTemplate:
@@ -472,7 +501,7 @@ class AgenticRAGOrchestrator:
         decision = self.router.route(query, mode_override=mode_override)
         route_ms = round((time.perf_counter() - t_route) * 1000, 2)
 
-        ledger = EvidenceLedger()
+        ledger, scoped_tid = self._resolve_session_state(thread_id, security_filter)
         tool_traces: list[ToolCallTrace] = []
         iterations = 1
         budget_exhausted = False
@@ -488,7 +517,7 @@ class AgenticRAGOrchestrator:
             )
         else:
             budget_mw = IterationBudgetMiddleware(max_iterations=self.config.agent.max_iterations)
-            active_cp = self.checkpointer if thread_id else None
+            active_cp = self.checkpointer if scoped_tid else None
             agent = build_rag_agent(
                 self.pipeline,
                 security_filter=security_filter,
@@ -500,8 +529,8 @@ class AgenticRAGOrchestrator:
             invoke_cfg: dict[str, Any] = {
                 "recursion_limit": max(8, self.config.agent.max_iterations * 3 + 4)
             }
-            if thread_id:
-                invoke_cfg["configurable"] = {"thread_id": thread_id}
+            if scoped_tid:
+                invoke_cfg["configurable"] = {"thread_id": scoped_tid}
             result = agent.invoke(
                 {"messages": [{"role": "user", "content": query}]},
                 config=invoke_cfg,
@@ -549,7 +578,7 @@ class AgenticRAGOrchestrator:
         decision = self.router.route(query, mode_override=mode_override)
         route_ms = round((time.perf_counter() - t_route) * 1000, 2)
 
-        ledger = EvidenceLedger()
+        ledger, scoped_tid = self._resolve_session_state(thread_id, security_filter)
         tool_traces: list[ToolCallTrace] = []
         iterations = 1
         budget_exhausted = False
@@ -565,7 +594,7 @@ class AgenticRAGOrchestrator:
             )
         else:
             budget_mw = IterationBudgetMiddleware(max_iterations=self.config.agent.max_iterations)
-            active_cp = self.checkpointer if thread_id else None
+            active_cp = self.checkpointer if scoped_tid else None
             agent = build_rag_agent(
                 self.pipeline,
                 security_filter=security_filter,
@@ -577,8 +606,8 @@ class AgenticRAGOrchestrator:
             invoke_cfg: dict[str, Any] = {
                 "recursion_limit": max(8, self.config.agent.max_iterations * 3 + 4)
             }
-            if thread_id:
-                invoke_cfg["configurable"] = {"thread_id": thread_id}
+            if scoped_tid:
+                invoke_cfg["configurable"] = {"thread_id": scoped_tid}
             result = await agent.ainvoke(
                 {"messages": [{"role": "user", "content": query}]},
                 config=invoke_cfg,
@@ -634,7 +663,7 @@ class AgenticRAGOrchestrator:
             "confidence": decision.confidence,
         }
 
-        ledger = EvidenceLedger()
+        ledger, scoped_tid = self._resolve_session_state(thread_id, security_filter)
         tool_traces: list[ToolCallTrace] = []
         iterations = 1
         budget_exhausted = False
@@ -650,7 +679,7 @@ class AgenticRAGOrchestrator:
             )
         else:
             budget_mw = IterationBudgetMiddleware(max_iterations=self.config.agent.max_iterations)
-            active_cp = self.checkpointer if thread_id else None
+            active_cp = self.checkpointer if scoped_tid else None
             agent = build_rag_agent(
                 self.pipeline,
                 security_filter=security_filter,
@@ -662,8 +691,8 @@ class AgenticRAGOrchestrator:
             invoke_cfg: dict[str, Any] = {
                 "recursion_limit": max(8, self.config.agent.max_iterations * 3 + 4)
             }
-            if thread_id:
-                invoke_cfg["configurable"] = {"thread_id": thread_id}
+            if scoped_tid:
+                invoke_cfg["configurable"] = {"thread_id": scoped_tid}
 
             emitted_traces = 0
             last_messages: list[Any] = []
