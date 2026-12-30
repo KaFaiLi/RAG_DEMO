@@ -1281,12 +1281,18 @@ class SQLiteGraphStore:
                 all_doc_ids.add(did_s)
 
             rel_doc_weights: dict[str, dict[str, float]] = {}
-            for rid, did, w_sum in self._conn.execute(
-                "SELECT relation_id, doc_id, SUM(confidence) FROM relation_evidence "
-                "GROUP BY relation_id, doc_id"
+            rel_doc_periods: dict[str, dict[str, set[str]]] = {}
+            for rid, did, fp, conf in self._conn.execute(
+                "SELECT relation_id, doc_id, fiscal_period, confidence FROM relation_evidence"
             ).fetchall():
+                rid_s = str(rid)
                 did_s = str(did)
-                rel_doc_weights.setdefault(str(rid), {})[did_s] = float(w_sum)
+                doc_map = rel_doc_weights.setdefault(rid_s, {})
+                doc_map[did_s] = doc_map.get(did_s, 0.0) + float(conf)
+                if fp and str(fp).strip():
+                    rel_doc_periods.setdefault(rid_s, {}).setdefault(did_s, set()).add(
+                        str(fp).strip()
+                    )
                 all_doc_ids.add(did_s)
 
             rel_rows = self._conn.execute(
@@ -1323,12 +1329,18 @@ class SQLiteGraphStore:
                     rid_s = str(rid)
                     rtype_s = str(rtype)
                     r_doc_w = dict(rel_doc_weights.get(rid_s, {}))
+                    r_doc_p = {
+                        d: frozenset(ps) for d, ps in rel_doc_periods.get(rid_s, {}).items() if ps
+                    }
                     r_doc_set = frozenset(r_doc_w.keys())
-                    rel_entry: tuple[str, str, dict[str, float], float] = (
+                    rel_entry: tuple[
+                        str, str, dict[str, float], float, dict[str, frozenset[str]]
+                    ] = (
                         rid_s,
                         rtype_s,
                         r_doc_w,
                         w,
+                        r_doc_p,
                     )
                     if g.has_edge(sid_s, tid_s):
                         edge = g[sid_s][tid_s]

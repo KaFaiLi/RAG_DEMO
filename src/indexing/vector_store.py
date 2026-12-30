@@ -313,13 +313,20 @@ class QdrantHybridStore:
         )
         return models.SearchParams(hnsw_ef=self.config.hnsw_ef, quantization=quant_params)
 
-    def _build_fusion_query(self) -> models.RrfQuery | models.FusionQuery:
+    def _build_fusion_query(
+        self,
+        *,
+        dense_weight: float | None = None,
+        sparse_weight: float | None = None,
+    ) -> models.RrfQuery | models.FusionQuery:
         if self.config.fusion_mode == "dbsf":
             return models.FusionQuery(fusion=models.Fusion.DBSF)
+        dw = self.config.dense_weight if dense_weight is None else float(dense_weight)
+        sw = self.config.sparse_weight if sparse_weight is None else float(sparse_weight)
         return models.RrfQuery(
             rrf=models.Rrf(
                 k=self.config.rrf_k,
-                weights=[self.config.dense_weight, self.config.sparse_weight],
+                weights=[dw, sw],
             )
         )
 
@@ -946,6 +953,8 @@ class QdrantHybridStore:
         top_k: int = 100,
         filters: RetrievalFilter | None = None,
         extra_sparse_query: str | None = None,
+        dense_weight: float | None = None,
+        sparse_weight: float | None = None,
     ) -> list[dict[str, Any]]:
         """Single-request Qdrant Query API hybrid search (prefetch dense + sparse -> RRF/DBSF)."""
         sparse_map = self._encode_sparse_query(query_text, extra_sparse_query=extra_sparse_query)
@@ -973,12 +982,16 @@ class QdrantHybridStore:
                 limit=prefetch_limit,
             ),
         ]
+        fusion_query = self._build_fusion_query(
+            dense_weight=dense_weight,
+            sparse_weight=sparse_weight,
+        )
         resp = self._run_with_retry(
             "search_hybrid",
             lambda: self.client.query_points(
                 collection_name=self.collection_name,
                 prefetch=prefetches,
-                query=self._build_fusion_query(),
+                query=fusion_query,
                 limit=top_k,
                 with_payload=True,
             ),

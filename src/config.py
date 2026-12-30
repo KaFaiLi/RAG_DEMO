@@ -28,6 +28,7 @@ class ProjectConfig(BaseModel):
     dedup_report_path: str = "data/processed/dedup_report.json"
     embedding_batch_state_path: str = "data/processed/embedding_batch_state.json"
     company_aliases_path: str = "config/company_aliases.yaml"
+    financial_synonyms_path: str = "config/financial_synonyms.yaml"
     ingest_doc_batch_size: int = 32
     ingest_lock_path: str = "data/processed/.ingest.lock"
     ingest_lock_timeout_seconds: float = 0.0
@@ -190,6 +191,7 @@ class VectorStoreConfig(BaseModel):
     rrf_k: int = 60
     dense_weight: float = 1.0
     sparse_weight: float = 1.0
+    enable_adaptive_fusion_weights: bool = True
     use_native_hybrid: bool = True
     use_grouped_search: bool = False
     grouped_search_group_size: int = 2
@@ -201,6 +203,7 @@ class VectorStoreConfig(BaseModel):
     bm25_context_boost: float = Field(default=0.7, ge=0.0)
     bm25_query_stem_weight: float = Field(default=0.55, ge=0.0, le=1.0)
     bm25_query_bigram_weight: float = Field(default=0.65, ge=0.0, le=1.0)
+    bm25_query_synonym_weight: float = Field(default=0.45, ge=0.0, le=1.0)
     bm25_avg_doc_len_drift_threshold: float = 0.25
     store_bm25_in_parent_store: bool = True
     sqlite_vacuum_after_reset: bool = False
@@ -225,8 +228,12 @@ class QueryOptimizerConfig(BaseModel):
     enable_rewriting: bool = True
     preserve_raw_query: bool = True
     enable_hyde: bool = False
-    enable_multi_query: bool = False
+    multi_query_mode: Literal["off", "always", "selective"] = "off"
     multi_query_count: int = 3
+    auto_filter_mode: Literal["off", "soft_boost", "hard_with_fallback"] = "soft_boost"
+    soft_boost_company_weight: float = Field(default=0.12, ge=0.0, le=1.0)
+    soft_boost_period_weight: float = Field(default=0.15, ge=0.0, le=1.0)
+    soft_boost_period_mismatch_penalty: float = Field(default=0.90, gt=0.0, le=1.0)
     reference_date: str = "2026-12-27"
 
 
@@ -274,6 +281,9 @@ class GraphConfig(BaseModel):
     max_subgraph_edges: int = 40
     graph_coarse_top_k: int = 50
     graph_rrf_weight: float = 0.6
+    min_anchor_confidence: float = Field(default=0.35, ge=0.0, le=5.0)
+    temporal_edge_boost: float = Field(default=1.35, ge=1.0, le=3.0)
+    temporal_edge_decay: float = Field(default=0.75, gt=0.0, le=1.0)
     local_window_chars: int = Field(default=1000, ge=200)
     community_resolutions: list[float] = Field(default_factory=lambda: [1.0, 2.0])
     community_min_size: int = 3

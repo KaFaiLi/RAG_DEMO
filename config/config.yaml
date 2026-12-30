@@ -15,6 +15,7 @@ project:
   dedup_report_path: "data/processed/dedup_report.json"
   embedding_batch_state_path: "data/processed/embedding_batch_state.json"
   company_aliases_path: "config/company_aliases.yaml"
+  financial_synonyms_path: "config/financial_synonyms.yaml"
   ingest_doc_batch_size: 32         # Stream docs in bounded-memory batches (0 disables batching)
   ingest_lock_path: "data/processed/.ingest.lock"
   ingest_lock_timeout_seconds: 0.0  # Fail fast if another ingestion run holds the lock (>0 waits)
@@ -155,6 +156,7 @@ vector_store:
   rrf_k: 60
   dense_weight: 1.0
   sparse_weight: 1.0
+  enable_adaptive_fusion_weights: true  # Shift dense/sparse/graph weights by query intent & anchor confidence
   use_native_hybrid: true           # Single-request Qdrant Query API prefetch + fusion
   use_grouped_search: false         # Cap coarse hits per doc_id natively via query_points_groups
   grouped_search_group_size: 2
@@ -166,6 +168,7 @@ vector_store:
   bm25_context_boost: 0.7           # Saturated BM25F contextual header field weight
   bm25_query_stem_weight: 0.55      # Down-weight query-only stem expansions vs surface tokens/acronyms
   bm25_query_bigram_weight: 0.65    # Down-weight query-only financial phrase bigrams
+  bm25_query_synonym_weight: 0.45   # Down-weight query-only financial acronym/synonym expansions
   bm25_avg_doc_len_drift_threshold: 0.25  # Warn/flag when incremental avg_doc_len drifts > 25%
   store_bm25_in_parent_store: true  # Mirror BM25 stats in ParentStore KV for shared/replica access
   sqlite_vacuum_after_reset: false  # Run SQLite VACUUM after full reset (WAL truncate always runs)
@@ -188,8 +191,12 @@ query_optimizer:
   enable_rewriting: true
   preserve_raw_query: true          # Keep raw lexical query tokens alongside rewritten query in BM25
   enable_hyde: false
-  enable_multi_query: false
+  multi_query_mode: "off"           # "off" | "always" | "selective" (only decompose multi-hop/comparative queries)
   multi_query_count: 3
+  auto_filter_mode: "soft_boost"    # "off" | "soft_boost" | "hard_with_fallback"
+  soft_boost_company_weight: 0.12   # Soft score lift when chunk company matches extracted query company
+  soft_boost_period_weight: 0.15    # Soft score lift when chunk fiscal period matches query period
+  soft_boost_period_mismatch_penalty: 0.90  # Mild dampening on explicit single-period conflicts
   reference_date: "2026-12-27"
 
 agent:
@@ -233,6 +240,9 @@ graph:
   max_subgraph_edges: 40
   graph_coarse_top_k: 50
   graph_rrf_weight: 0.6               # 3rd channel weight alongside dense/sparse in hybrid_graph
+  min_anchor_confidence: 0.35         # Gate graph fusion weight when top anchor confidence is low
+  temporal_edge_boost: 1.35           # Boost PPR edges matching query fiscal period(s)
+  temporal_edge_decay: 0.75           # Dampen PPR edges tagged exclusively with conflicting period(s)
   local_window_chars: 1000            # Query/anchor-focused graph excerpt cap (~256 tokens, matches child chunks)
   community_resolutions: [1.0, 2.0]
   community_min_size: 3

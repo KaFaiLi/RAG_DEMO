@@ -495,6 +495,9 @@ class HybridSearcher:
         effective_mode: str,
         dense_hits: list[dict[str, Any]],
         sparse_hits: list[dict[str, Any]],
+        *,
+        dense_weight: float | None = None,
+        sparse_weight: float | None = None,
     ) -> list[dict[str, Any]]:
         if effective_mode == "dense":
             return [
@@ -506,9 +509,11 @@ class HybridSearcher:
                 {**h, "source": "sparse", "stage_scores": {"sparse_score": float(h["score"])}}
                 for h in sparse_hits
             ]
+        dw = self.dense_weight if dense_weight is None else float(dense_weight)
+        sw = self.sparse_weight if sparse_weight is None else float(sparse_weight)
         return self._merge_ranked_lists(
             [("dense", dense_hits), ("sparse", sparse_hits)],
-            weights=[self.dense_weight, self.sparse_weight],
+            weights=[dw, sw],
         )
 
     def _tag_native_hybrid(self, hits: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -560,6 +565,8 @@ class HybridSearcher:
         precomputed_dense_vector: list[float] | None = None,
         record_stage_traces: bool = False,
         raw_lexical_query: str | None = None,
+        dense_weight: float | None = None,
+        sparse_weight: float | None = None,
     ) -> tuple[list[dict[str, Any]], SearchTrace]:
         """Run ``mode in {'dense', 'sparse', 'hybrid', 'hybrid_rerank'}`` and return candidates + trace."""
         t0 = time.perf_counter()
@@ -631,6 +638,8 @@ class HybridSearcher:
                 top_k=self.coarse_top_k,
                 filters=filters,
                 extra_sparse_query=raw_lexical_query,
+                dense_weight=dense_weight,
+                sparse_weight=sparse_weight,
             )
             trace.timings_ms["native_hybrid_ms"] = round((time.perf_counter() - t_h) * 1000, 2)
             candidates = self._tag_native_hybrid(hybrid_hits)
@@ -670,7 +679,13 @@ class HybridSearcher:
             trace.sparse_top10 = [str(h["doc_id"]) for h in sparse_hits[:10]]
             trace.dense_doc_ids = self._dedupe_doc_ids(dense_hits)
             trace.sparse_doc_ids = self._dedupe_doc_ids(sparse_hits)
-            candidates = self._merge_single_results("hybrid", dense_hits, sparse_hits)
+            candidates = self._merge_single_results(
+                "hybrid",
+                dense_hits,
+                sparse_hits,
+                dense_weight=dense_weight,
+                sparse_weight=sparse_weight,
+            )
 
         trace.rrf_top10 = [str(h["doc_id"]) for h in candidates[:10]]
         trace.rrf_doc_ids = self._dedupe_doc_ids(candidates)
@@ -686,6 +701,8 @@ class HybridSearcher:
         precomputed_dense_vector: list[float] | None = None,
         record_stage_traces: bool = False,
         raw_lexical_query: str | None = None,
+        dense_weight: float | None = None,
+        sparse_weight: float | None = None,
     ) -> tuple[list[dict[str, Any]], SearchTrace]:
         """Async coarse retrieval supporting native Qdrant fusion or concurrent dense+sparse fusion."""
         t0 = time.perf_counter()
@@ -771,6 +788,8 @@ class HybridSearcher:
                 self.coarse_top_k,
                 filters,
                 raw_lexical_query,
+                dense_weight,
+                sparse_weight,
             )
             trace.timings_ms["native_hybrid_ms"] = round((time.perf_counter() - t_h) * 1000, 2)
             candidates = self._tag_native_hybrid(hybrid_hits)
@@ -784,7 +803,13 @@ class HybridSearcher:
             trace.timings_ms["sparse_ms"] = sparse_ms
             trace.sparse_top10 = [str(h["doc_id"]) for h in sparse_hits[:10]]
             trace.sparse_doc_ids = self._dedupe_doc_ids(sparse_hits)
-            candidates = self._merge_single_results("hybrid", dense_hits, sparse_hits)
+            candidates = self._merge_single_results(
+                "hybrid",
+                dense_hits,
+                sparse_hits,
+                dense_weight=dense_weight,
+                sparse_weight=sparse_weight,
+            )
 
         trace.rrf_top10 = [str(h["doc_id"]) for h in candidates[:10]]
         trace.rrf_doc_ids = self._dedupe_doc_ids(candidates)
@@ -799,8 +824,12 @@ class HybridSearcher:
         mode: str = "hybrid",
         record_stage_traces: bool = False,
         raw_lexical_query: str | None = None,
+        dense_weight: float | None = None,
+        sparse_weight: float | None = None,
     ) -> tuple[list[dict[str, Any]], SearchTrace]:
         """Run single-stage search across expanded sub-queries with batched dense embeddings."""
+        dw = self.dense_weight if dense_weight is None else float(dense_weight)
+        sw = self.sparse_weight if sparse_weight is None else float(sparse_weight)
         deduped = _dedupe_preserve_order(queries)
         if len(deduped) <= 1:
             primary = deduped[0] if deduped else ""
@@ -811,6 +840,8 @@ class HybridSearcher:
                 mode=mode,
                 record_stage_traces=record_stage_traces,
                 raw_lexical_query=raw_lexical_query,
+                dense_weight=dw,
+                sparse_weight=sw,
             )
 
         t0 = time.perf_counter()
@@ -860,9 +891,9 @@ class HybridSearcher:
             all_sparse_docs: list[str] = []
             for idx, (d_hits, s_hits) in enumerate(pairs):
                 ranked_lists.append((f"dense_q{idx}", d_hits))
-                weights.append(self.dense_weight * omega)
+                weights.append(dw * omega)
                 ranked_lists.append((f"sparse_q{idx}", s_hits))
-                weights.append(self.sparse_weight * omega)
+                weights.append(sw * omega)
                 all_dense_docs.extend(self._dedupe_doc_ids(d_hits))
                 all_sparse_docs.extend(self._dedupe_doc_ids(s_hits))
 
@@ -892,6 +923,8 @@ class HybridSearcher:
                         dense_vectors[idx] if dense_vectors is not None else None,
                         record_stage_traces,
                         raw_lexical_query if idx == 0 else None,
+                        dw,
+                        sw,
                     )
                     for idx, q in enumerate(deduped)
                 ]
@@ -907,8 +940,8 @@ class HybridSearcher:
                 merged = _combine_multi_query_hybrid_hits(
                     per_query_hits,
                     rrf_k=self.rrf_k,
-                    dense_weight=self.dense_weight,
-                    sparse_weight=self.sparse_weight,
+                    dense_weight=dw,
+                    sparse_weight=sw,
                     fusion_mode=self.fusion_mode,
                     top_n=self.coarse_top_k,
                 )
@@ -935,8 +968,12 @@ class HybridSearcher:
         mode: str = "hybrid",
         record_stage_traces: bool = False,
         raw_lexical_query: str | None = None,
+        dense_weight: float | None = None,
+        sparse_weight: float | None = None,
     ) -> tuple[list[dict[str, Any]], SearchTrace]:
         """Async single-stage search across sub-queries with batched async embeddings."""
+        dw = self.dense_weight if dense_weight is None else float(dense_weight)
+        sw = self.sparse_weight if sparse_weight is None else float(sparse_weight)
         deduped = _dedupe_preserve_order(queries)
         if len(deduped) <= 1:
             primary = deduped[0] if deduped else ""
@@ -947,6 +984,8 @@ class HybridSearcher:
                 mode=mode,
                 record_stage_traces=record_stage_traces,
                 raw_lexical_query=raw_lexical_query,
+                dense_weight=dw,
+                sparse_weight=sw,
             )
 
         t0 = time.perf_counter()
@@ -999,9 +1038,9 @@ class HybridSearcher:
             all_sparse_docs: list[str] = []
             for idx, (d_hits, s_hits) in enumerate(pairs):
                 ranked_lists.append((f"dense_q{idx}", d_hits))
-                weights.append(self.dense_weight * omega)
+                weights.append(dw * omega)
                 ranked_lists.append((f"sparse_q{idx}", s_hits))
-                weights.append(self.sparse_weight * omega)
+                weights.append(sw * omega)
                 all_dense_docs.extend(self._dedupe_doc_ids(d_hits))
                 all_sparse_docs.extend(self._dedupe_doc_ids(s_hits))
 
@@ -1028,6 +1067,8 @@ class HybridSearcher:
                         ),
                         record_stage_traces=record_stage_traces,
                         raw_lexical_query=raw_lexical_query if idx == 0 else None,
+                        dense_weight=dw,
+                        sparse_weight=sw,
                     )
                     for idx, q in enumerate(deduped)
                 )
@@ -1043,8 +1084,8 @@ class HybridSearcher:
                 merged = _combine_multi_query_hybrid_hits(
                     per_query_hits,
                     rrf_k=self.rrf_k,
-                    dense_weight=self.dense_weight,
-                    sparse_weight=self.sparse_weight,
+                    dense_weight=dw,
+                    sparse_weight=sw,
                     fusion_mode=self.fusion_mode,
                     top_n=self.coarse_top_k,
                 )

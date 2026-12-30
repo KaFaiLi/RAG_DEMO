@@ -17,7 +17,10 @@ import math
 import re
 from collections import Counter
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
+
+if TYPE_CHECKING:
+    from src.indexing.synonym_registry import FinancialSynonymRegistry
 
 # Expanded Traditional -> Simplified CJK financial, accounting, banking & regulatory mapping.
 _TRAD_TO_SIMP_MAP: dict[str, str] = {
@@ -632,6 +635,7 @@ class BM25SparseEncoder:
     DEFAULT_AVG_DOC_LEN: float = 128.0
     DEFAULT_QUERY_STEM_WEIGHT: float = 0.55
     DEFAULT_QUERY_BIGRAM_WEIGHT: float = 0.65
+    DEFAULT_QUERY_SYNONYM_WEIGHT: float = 0.45
 
     def __init__(
         self,
@@ -639,11 +643,15 @@ class BM25SparseEncoder:
         b: float = 0.75,
         query_stem_weight: float = DEFAULT_QUERY_STEM_WEIGHT,
         query_bigram_weight: float = DEFAULT_QUERY_BIGRAM_WEIGHT,
+        query_synonym_weight: float = DEFAULT_QUERY_SYNONYM_WEIGHT,
+        synonym_registry: FinancialSynonymRegistry | None = None,
     ) -> None:
         self.k1 = k1
         self.b = b
         self.query_stem_weight = float(query_stem_weight)
         self.query_bigram_weight = float(query_bigram_weight)
+        self.query_synonym_weight = float(query_synonym_weight)
+        self.synonym_registry = synonym_registry
         self.doc_token_stats: dict[str, tuple[int, int]] = {}
         self.num_docs: int = 0
         self.avg_doc_len: float = self.DEFAULT_AVG_DOC_LEN
@@ -655,6 +663,8 @@ class BM25SparseEncoder:
         b: float,
         query_stem_weight: float | None = None,
         query_bigram_weight: float | None = None,
+        query_synonym_weight: float | None = None,
+        synonym_registry: FinancialSynonymRegistry | None = None,
     ) -> None:
         """Apply updated ``k1`` / ``b`` / query weighting hyperparameters from config."""
         self.k1 = float(k1)
@@ -663,6 +673,10 @@ class BM25SparseEncoder:
             self.query_stem_weight = float(query_stem_weight)
         if query_bigram_weight is not None:
             self.query_bigram_weight = float(query_bigram_weight)
+        if query_synonym_weight is not None:
+            self.query_synonym_weight = float(query_synonym_weight)
+        if synonym_registry is not None:
+            self.synonym_registry = synonym_registry
 
     def clone(self) -> BM25SparseEncoder:
         """Return an isolated copy so staged/incremental rebuilds never mutate live state on error."""
@@ -671,6 +685,8 @@ class BM25SparseEncoder:
             b=self.b,
             query_stem_weight=self.query_stem_weight,
             query_bigram_weight=self.query_bigram_weight,
+            query_synonym_weight=self.query_synonym_weight,
+            synonym_registry=self.synonym_registry,
         )
         copy.doc_token_stats = dict(self.doc_token_stats)
         copy.num_docs = self.num_docs
@@ -779,6 +795,7 @@ class BM25SparseEncoder:
         query: str,
         stem_weight: float | None = None,
         bigram_weight: float | None = None,
+        synonym_weight: float | None = None,
     ) -> dict[int, float]:
         """Compute asymmetric query term weights (IDF applied by Qdrant Modifier.IDF)."""
         effective_stem_weight = (
@@ -786,6 +803,9 @@ class BM25SparseEncoder:
         )
         effective_bigram_weight = (
             self.query_bigram_weight if bigram_weight is None else float(bigram_weight)
+        )
+        effective_syn_weight = (
+            self.query_synonym_weight if synonym_weight is None else float(synonym_weight)
         )
         detailed_tokens = tokenize_for_bm25_detailed(query)
         if not detailed_tokens:
@@ -826,6 +846,22 @@ class BM25SparseEncoder:
                 weight = effective_bigram_weight * (1.0 + math.log(tf))
                 if weight > 0.0:
                     vec[idx] = vec.get(idx, 0.0) + weight
+
+        # Query-side financial acronym/synonym expansion (elementwise max, never overrides surface)
+        if self.synonym_registry is not None and effective_syn_weight > 0.0:
+            syn_phrases = self.synonym_registry.expand_phrases(query)
+            if syn_phrases:
+                syn_terms = {
+                    tok
+                    for phrase in syn_phrases
+                    for tok, kind in tokenize_for_bm25_detailed(phrase)
+                    if kind != "stem"
+                }
+                for term in syn_terms:
+                    idx = hash_term(term)
+                    prev = vec.get(idx)
+                    if prev is None or effective_syn_weight > prev:
+                        vec[idx] = effective_syn_weight
 
         return {idx: round(w, 5) for idx, w in vec.items() if w > 0.0}
 
