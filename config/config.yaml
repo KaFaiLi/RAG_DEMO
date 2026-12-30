@@ -83,6 +83,8 @@ chunking:
   table_aware: true                 # Repeat Markdown table headers in every parent/child
   table_row_overlap: 0              # Rows of overlap between consecutive table chunks
   preserve_table_row_groups: true   # Repeat active row-group section headers on split tables
+  enable_structural_context: true   # Deterministic heading/unit/email-parent contextual header
+  emit_table_synopses: true         # Emit deterministic table/sheet synopsis children for split tables
   tiktoken_encoding: "cl100k_base"
   separators:
     - "\n# "
@@ -161,7 +163,9 @@ vector_store:
   bm25_k1: 1.5
   bm25_b: 0.75
   bm25_title_boost: 1.5             # Saturated BM25F title/company/section field weight
+  bm25_context_boost: 0.7           # Saturated BM25F contextual header field weight
   bm25_query_stem_weight: 0.55      # Down-weight query-only stem expansions vs surface tokens/acronyms
+  bm25_query_bigram_weight: 0.65    # Down-weight query-only financial phrase bigrams
   bm25_avg_doc_len_drift_threshold: 0.25  # Warn/flag when incremental avg_doc_len drifts > 25%
   store_bm25_in_parent_store: true  # Mirror BM25 stats in ParentStore KV for shared/replica access
   sqlite_vacuum_after_reset: false  # Run SQLite VACUUM after full reset (WAL truncate always runs)

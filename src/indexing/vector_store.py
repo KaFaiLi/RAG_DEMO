@@ -395,6 +395,8 @@ class QdrantHybridStore:
             "parent_id": ch.parent_id,
             "doc_id": ch.doc_id,
             "text": ch.text,
+            "contextual_header": ch.contextual_header,
+            "is_synopsis": ch.is_synopsis,
             "token_count": ch.token_count,
             "doc_date_ordinal": _date_to_ordinal(ch.metadata.doc_date),
             "company_norm": normalize_filter_value(ch.metadata.company),

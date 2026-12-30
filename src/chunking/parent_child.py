@@ -30,7 +30,13 @@ import tiktoken
 from langchain_core.documents import Document
 from langchain_text_splitters import RecursiveCharacterTextSplitter
 
-from src.chunking.table_splitter import split_structured_text
+from src.chunking.table_splitter import (
+    is_separator_line,
+    is_table_line,
+    split_md_row,
+    split_structured_text,
+)
+from src.numeric import detect_table_unit_scales
 from src.preprocessing.metadata_extractor import extract_fiscal_periods, merge_fiscal_periods
 from src.schemas import ChildChunk, DocumentMetadata, ParentChunk, RawDocument
 
@@ -166,6 +172,96 @@ def _parent_container_extra(
     return extra
 
 
+def _build_structural_context(
+    meta: DocumentMetadata,
+    *,
+    section_heading: str | None,
+    sub_heading: str | None,
+    body: str,
+    parent_text: str,
+) -> str | None:
+    """Build deterministic zero-LLM situating context without duplicating the citation line."""
+    parts: list[str] = []
+    # Add multi-level heading hierarchy only when both parent section and sub-heading add info
+    if section_heading and sub_heading and sub_heading.lower() != section_heading.lower():
+        parts.append(f"{section_heading[:80]} > {sub_heading[:80]}")
+
+    scales = detect_table_unit_scales(body) or detect_table_unit_scales(parent_text[:1200])
+    if scales:
+        scale_names = ", ".join(dict.fromkeys(s for s, _ in scales))
+        parts.append(f"Table scale: {scale_names}")
+
+    if meta.parent_email_doc_id:
+        subj = meta.email_subject or meta.parent_email_doc_id
+        sender = f" from {meta.email_from}" if meta.email_from else ""
+        parts.append(f"Attachment to email: {subj[:80]}{sender}")
+
+    return " | ".join(parts) if parts else None
+
+
+def _extract_table_blocks_for_synopsis(text: str) -> list[tuple[list[str], list[list[str]]]]:
+    """Extract ``(header_cells, data_rows)`` for Markdown tables in ``text``."""
+    lines = text.splitlines()
+    tables: list[tuple[list[str], list[list[str]]]] = []
+    i = 0
+    n = len(lines)
+    while i < n:
+        if is_table_line(lines[i]) and i + 1 < n and is_separator_line(lines[i + 1]):
+            header = [c.strip() for c in split_md_row(lines[i]) if c.strip()]
+            i += 2
+            rows: list[list[str]] = []
+            while i < n and is_table_line(lines[i]):
+                if not is_separator_line(lines[i]):
+                    rows.append([c.strip() for c in split_md_row(lines[i])])
+                i += 1
+            if header and rows:
+                tables.append((header, rows))
+            continue
+        i += 1
+    return tables
+
+
+def _build_table_synopsis_body(
+    header: list[str],
+    rows: list[list[str]],
+    meta: DocumentMetadata,
+    source_text: str,
+) -> str:
+    """Create a compact deterministic table/sheet overview for dense + sparse retrieval."""
+    name = meta.sheet_name or meta.section or meta.title
+    cols_str = ", ".join(header[:12])
+    if len(header) > 12:
+        cols_str += f" (+{len(header) - 12} cols)"
+    periods = extract_fiscal_periods(
+        " ".join(header) + "\n" + source_text[:1500],
+        primary_period=meta.fiscal_period,
+    )
+    scales = detect_table_unit_scales(source_text[:1500])
+    row_labels: list[str] = []
+    for row in rows:
+        if row and row[0]:
+            lbl = row[0].strip("*_ ")
+            if lbl and lbl not in row_labels:
+                row_labels.append(lbl[:60])
+        if len(row_labels) >= 15:
+            break
+
+    parts = [f"Table Summary — {name} ({len(rows)} rows)"]
+    if cols_str:
+        parts.append(f"Columns: {cols_str}")
+    if periods:
+        parts.append(f"Periods: {', '.join(periods[:8])}")
+    if scales:
+        parts.append(f"Units: {', '.join(dict.fromkeys(s for s, _ in scales))}")
+    if row_labels:
+        parts.append(f"Key Row Items: {', '.join(row_labels)}")
+    return " | ".join(parts)
+
+
+def _has_markdown_table(text: str) -> bool:
+    return any(is_table_line(ln) for ln in text.splitlines())
+
+
 class ParentChildChunker:
     """Split ``RawDocument`` objects into linked ``ParentChunk`` and ``ChildChunk`` lists."""
 
@@ -182,6 +278,8 @@ class ParentChildChunker:
         table_aware: bool = True,
         table_row_overlap: int = 0,
         preserve_table_row_groups: bool = True,
+        enable_structural_context: bool = True,
+        emit_table_synopses: bool = True,
     ) -> None:
         if not (0.0 <= child_overlap_ratio < 0.5):
             raise ValueError("child_overlap_ratio must be in [0.0, 0.5)")
@@ -195,6 +293,8 @@ class ParentChildChunker:
         self.table_aware = table_aware
         self.table_row_overlap = max(0, table_row_overlap)
         self.preserve_table_row_groups = preserve_table_row_groups
+        self.enable_structural_context = enable_structural_context
+        self.emit_table_synopses = emit_table_synopses
         seps = list(separators or DEFAULT_SEPARATORS)
         if "" not in seps:
             seps.append("")  # character-level fallback => never truncate, always re-split
@@ -340,29 +440,35 @@ class ParentChildChunker:
             return [], []
 
         # 1) Sections -> section pieces that each fit inside one parent.
-        pieces: list[Section] = []
+        pieces: list[tuple[Section, bool]] = []
         for sec in self._split_sections(doc.content, doc.metadata):
-            for text in self._split(sec.text, self.parent_token_size, overlap=0):
+            split_texts = self._split(sec.text, self.parent_token_size, overlap=0)
+            sec_has_table = _has_markdown_table(sec.text)
+            for s_idx, text in enumerate(split_texts):
+                is_cont = sec_has_table and s_idx > 0 and _has_markdown_table(text)
                 pieces.append(
-                    Section(text, sec.section, sec.page_num, sec.slide_num, sec.sheet_name)
+                    (
+                        Section(text, sec.section, sec.page_num, sec.slide_num, sec.sheet_name),
+                        is_cont,
+                    )
                 )
 
         # 2) Greedy parent packing (parents may span several small slides/pages/sheets).
-        groups: list[list[Section]] = []
+        groups: list[list[tuple[Section, bool]]] = []
         group_tokens = 0
-        for piece in pieces:
+        for piece, is_cont in pieces:
             tokens = self.token_counter.count(piece.text) + 2
             if groups and group_tokens + tokens <= self.parent_token_size:
-                groups[-1].append(piece)
+                groups[-1].append((piece, is_cont))
                 group_tokens += tokens
             else:
-                groups.append([piece])
+                groups.append([(piece, is_cont)])
                 group_tokens = tokens
 
         # Absorb a tiny trailing group into the previous parent if within parent_max_token_size.
         if len(groups) >= 2:
-            last_text = "\n\n".join(p.text for p in groups[-1])
-            prev_text = "\n\n".join(p.text for p in groups[-2])
+            last_text = "\n\n".join(p.text for p, _ in groups[-1])
+            prev_text = "\n\n".join(p.text for p, _ in groups[-2])
             if (
                 self.token_counter.count(last_text) < self.min_chunk_tokens
                 and self.token_counter.count(f"{prev_text}\n\n{last_text}")
@@ -374,12 +480,15 @@ class ParentChildChunker:
         children: list[ChildChunk] = []
         child_idx = 0
         for p_idx, group in enumerate(groups):
-            p_text = "\n\n".join(piece.text for piece in group)
-            first = group[0]
-            pages = list(dict.fromkeys(s.page_num for s in group if s.page_num is not None))
-            slides = list(dict.fromkeys(s.slide_num for s in group if s.slide_num is not None))
-            sheets = list(dict.fromkeys(s.sheet_name for s in group if s.sheet_name is not None))
+            p_text = "\n\n".join(piece.text for piece, _ in group)
+            first = group[0][0]
+            has_table_cont = any(is_cont for _, is_cont in group)
+            pages = list(dict.fromkeys(s.page_num for s, _ in group if s.page_num is not None))
+            slides = list(dict.fromkeys(s.slide_num for s, _ in group if s.slide_num is not None))
+            sheets = list(dict.fromkeys(s.sheet_name for s, _ in group if s.sheet_name is not None))
             p_extra = _parent_container_extra(doc.metadata.extra, pages, slides, sheets)
+            if has_table_cont:
+                p_extra["is_table_continuation"] = True
             p_periods = _chunk_fiscal_periods(doc.metadata, p_text, first.section)
             p_meta = doc.metadata.model_copy(
                 update={
@@ -404,14 +513,23 @@ class ParentChildChunker:
             )
 
             # 3) Children per section piece => exact location metadata per child.
-            for piece in group:
+            for piece, piece_is_cont in group:
                 running_label = piece.section
-                for c_text in self._split(
+                child_texts = self._split(
                     piece.text, self.child_token_size, self.child_overlap_tokens
-                ):
+                )
+                piece_tables = (
+                    _extract_table_blocks_for_synopsis(piece.text)
+                    if self.emit_table_synopses
+                    else []
+                )
+                for c_local_idx, c_text in enumerate(child_texts):
                     label = _first_subheading(c_text) or running_label
                     running_label = _last_subheading(c_text) or running_label
                     c_periods = _chunk_fiscal_periods(doc.metadata, c_text, label)
+                    c_extra = dict(doc.metadata.extra)
+                    if (piece_is_cont or c_local_idx > 0) and _has_markdown_table(c_text):
+                        c_extra["is_table_continuation"] = True
                     c_meta = doc.metadata.model_copy(
                         update={
                             "section": label,
@@ -419,17 +537,76 @@ class ParentChildChunker:
                             "slide_num": piece.slide_num,
                             "sheet_name": piece.sheet_name,
                             "fiscal_periods": c_periods,
+                            "extra": c_extra,
                         }
                     )
+                    ctx_header = (
+                        _build_structural_context(
+                            c_meta,
+                            section_heading=piece.section,
+                            sub_heading=label,
+                            body=c_text,
+                            parent_text=p_text,
+                        )
+                        if self.enable_structural_context
+                        else None
+                    )
                     children.append(
-                        self._make_child(doc.doc_id, parent_id, child_idx, c_text, c_meta)
+                        self._make_child(
+                            doc.doc_id,
+                            parent_id,
+                            child_idx,
+                            c_text,
+                            c_meta,
+                            contextual_header=ctx_header,
+                        )
                     )
                     child_idx += 1
+
+                # Emit deterministic table/sheet synopsis child for split or large tables
+                if self.emit_table_synopses and piece_tables:
+                    should_emit = len(child_texts) >= 2 or any(
+                        len(rows) >= 8 for _, rows in piece_tables
+                    )
+                    if should_emit:
+                        hdr, rows = max(piece_tables, key=lambda t: len(t[1]))
+                        syn_meta = doc.metadata.model_copy(
+                            update={
+                                "section": piece.section,
+                                "page_num": piece.page_num,
+                                "slide_num": piece.slide_num,
+                                "sheet_name": piece.sheet_name,
+                                "fiscal_periods": _chunk_fiscal_periods(
+                                    doc.metadata, piece.text, piece.section
+                                ),
+                                "has_tables": True,
+                            }
+                        )
+                        syn_body = _build_table_synopsis_body(hdr, rows, syn_meta, piece.text)
+                        children.append(
+                            self._make_child(
+                                doc.doc_id,
+                                parent_id,
+                                child_idx,
+                                syn_body,
+                                syn_meta,
+                                is_synopsis=True,
+                            )
+                        )
+                        child_idx += 1
 
         return parents, children
 
     def _make_child(
-        self, doc_id: str, parent_id: str, index: int, body: str, meta: DocumentMetadata
+        self,
+        doc_id: str,
+        parent_id: str,
+        index: int,
+        body: str,
+        meta: DocumentMetadata,
+        *,
+        contextual_header: str | None = None,
+        is_synopsis: bool = False,
     ) -> ChildChunk:
         ctx_prefix = _build_citation_header(meta)
         text = f"[{ctx_prefix}]\n{body}" if ctx_prefix else body
@@ -447,11 +624,14 @@ class ParentChildChunker:
             )
             text = self.token_counter.truncate(text, self.embedding_max_tokens)
             tokens = self.token_counter.count(text)
+        prefix_kind = "syn" if is_synopsis else "c"
         return ChildChunk(
-            child_id=_stable_chunk_id("c", doc_id, index, text),
+            child_id=_stable_chunk_id(prefix_kind, doc_id, index, text),
             parent_id=parent_id,
             doc_id=doc_id,
             text=text,
+            contextual_header=contextual_header,
+            is_synopsis=is_synopsis,
             token_count=tokens,
             metadata=meta,
         )

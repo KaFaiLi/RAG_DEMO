@@ -271,6 +271,15 @@ _TRAD_TO_SIMP_MAP: dict[str, str] = {
     "場": "场",
     "氣": "气",
     "綠": "绿",
+    "賬": "账",
+    "彙": "汇",
+    "觸": "触",
+    "製": "制",
+    "採": "采",
+    "繫": "系",
+    "櫃": "柜",
+    "裡": "里",
+    "衛": "卫",
 }
 _TRAD_TO_SIMP = str.maketrans({k: v for k, v in _TRAD_TO_SIMP_MAP.items() if k != v})
 
@@ -283,6 +292,73 @@ _COMPOUND_NUM_RE = re.compile(
 )
 _BASEL_ROMAN_RE = re.compile(r"\bbasel[\s\-]+(iii|ii)\b", re.IGNORECASE)
 _ROMAN_TO_DIGIT = {"ii": "2", "iii": "3"}
+
+# Written-out financial scale/unit phrases -> canonical short tokens (e.g. "59.3 billion" -> "59.3b")
+_WRITTEN_SCALE_RE = re.compile(
+    r"(?P<cur>[$€£¥])?(?P<num>\d[\d,]*(?:\.\d+)?)\s+"
+    r"(?P<unit>thousand|million|billion|trillion|basis\s+points?|bps|percent(?:age\s+points?)?)\b",
+    re.IGNORECASE,
+)
+_WRITTEN_SCALE_SUFFIX: dict[str, str] = {
+    "thousand": "k",
+    "million": "m",
+    "billion": "b",
+    "trillion": "t",
+}
+
+# Curated high-signal English financial/regulatory phrase bigrams
+_FINANCIAL_PHRASE_BIGRAMS: frozenset[tuple[str, str]] = frozenset(
+    {
+        ("operating", "income"),
+        ("operating", "margin"),
+        ("operating", "cash"),
+        ("net", "income"),
+        ("net", "inflows"),
+        ("net", "revenue"),
+        ("gross", "margin"),
+        ("gross", "profit"),
+        ("cash", "flow"),
+        ("cash", "flows"),
+        ("balance", "sheet"),
+        ("income", "statement"),
+        ("income", "statements"),
+        ("capital", "adequacy"),
+        ("capital", "expenditures"),
+        ("capital", "buffer"),
+        ("stress", "test"),
+        ("stress", "testing"),
+        ("credit", "risk"),
+        ("liquidity", "risk"),
+        ("liquidity", "coverage"),
+        ("operational", "resilience"),
+        ("climate", "risk"),
+        ("transition", "planning"),
+        ("interest", "rate"),
+        ("monetary", "base"),
+        ("monetary", "policy"),
+        ("currency", "board"),
+        ("exchange", "fund"),
+        ("backing", "assets"),
+        ("liquid", "assets"),
+        ("diluted", "eps"),
+        ("share", "repurchases"),
+        ("quarterly", "dividends"),
+        ("foreign", "exchange"),
+        ("foreign", "currency"),
+        ("risk", "weighted"),
+        ("common", "equity"),
+        ("loan", "loss"),
+        ("loan", "value"),
+        ("residential", "mortgage"),
+        ("corporate", "governance"),
+        ("financial", "stability"),
+        ("financial", "sanctions"),
+        ("intelligent", "cloud"),
+        ("microsoft", "cloud"),
+        ("assets", "management"),
+        ("performance", "obligations"),
+    }
+)
 
 # Ordered most-specific -> least-specific so currency amounts, percentages, acronyms, and
 # hyphenated regulatory/filing codes stay intact before falling back to generic words/numbers.
@@ -384,26 +460,48 @@ def strip_citation_prefix(text: str) -> str:
     return stripped if stripped.strip() else text
 
 
-def tokenize_for_bm25_typed(text: str) -> list[tuple[str, bool]]:
-    """Tokenize text into ``(token, is_stem)`` pairs where ``is_stem=True`` marks stem expansions."""
+def tokenize_for_bm25_detailed(text: str) -> list[tuple[str, str]]:
+    """Tokenize text into ``(token, kind)`` pairs where ``kind in {'surface', 'stem', 'bigram'}``."""
     if not text:
         return []
 
     normalized = text.translate(_TRAD_TO_SIMP)
     lower = normalized.lower()
-    tokens: list[tuple[str, bool]] = []
+    tokens: list[tuple[str, str]] = []
 
     # 1. Compound financial/regulatory numeric phrases (Tier 1, Pillar 2, Basel 3, Note 14, Scope 1/2/3)
     for kw, nums_blob in _COMPOUND_NUM_RE.findall(lower):
         for num in nums_blob.split("/"):
-            tokens.append((f"{kw}_{num}", False))
-            tokens.append((f"{kw}{num}", False))
+            tokens.append((f"{kw}_{num}", "surface"))
+            tokens.append((f"{kw}{num}", "surface"))
     for roman in _BASEL_ROMAN_RE.findall(lower):
         digit = _ROMAN_TO_DIGIT[roman]
-        tokens.append((f"basel_{digit}", False))
-        tokens.append((f"basel{digit}", False))
+        tokens.append((f"basel_{digit}", "surface"))
+        tokens.append((f"basel{digit}", "surface"))
+
+    # 1b. Written-out financial scales & units ("$59.3 billion" -> "$59.3b", "59.3b"; "250 basis points" -> "250bps", "2.5%")
+    for m in _WRITTEN_SCALE_RE.finditer(lower):
+        cur = m.group("cur") or ""
+        num = m.group("num").replace(",", "")
+        unit_raw = " ".join(m.group("unit").split())
+        if unit_raw in _WRITTEN_SCALE_SUFFIX:
+            sfx = _WRITTEN_SCALE_SUFFIX[unit_raw]
+            tokens.append((f"{num}{sfx}", "surface"))
+            if cur:
+                tokens.append((f"{cur}{num}{sfx}", "surface"))
+        elif unit_raw.startswith("basis") or unit_raw == "bps":
+            tokens.append((f"{num}bps", "surface"))
+            try:
+                pct = round(float(num) / 100.0, 4)
+                pct_str = f"{pct:g}%"
+                tokens.append((pct_str, "surface"))
+            except ValueError:
+                pass
+        elif unit_raw.startswith("percent"):
+            tokens.append((f"{num}%", "surface"))
 
     # 2. English, financial magnitudes, percentages, acronyms & hyphenated filing/regulatory codes
+    alpha_words: list[str] = []
     for raw in _EN_TOKEN_RE.findall(lower):
         first = raw[0]
 
@@ -412,82 +510,105 @@ def tokenize_for_bm25_typed(text: str) -> list[tuple[str, bool]]:
             rest = raw[1:].replace(",", "")
             if rest.endswith("%"):
                 num = rest[:-1]
-                tokens.append((f"{first}{rest}", False))
-                tokens.append((rest, False))
+                tokens.append((f"{first}{rest}", "surface"))
+                tokens.append((rest, "surface"))
                 if num:
-                    tokens.append((num, False))
+                    tokens.append((num, "surface"))
             elif rest[-1] in "kmbt":
                 num = rest[:-1]
-                tokens.append((f"{first}{rest}", False))
-                tokens.append((rest, False))
+                tokens.append((f"{first}{rest}", "surface"))
+                tokens.append((rest, "surface"))
                 if num:
-                    tokens.append((f"{first}{num}", False))
-                    tokens.append((num, False))
+                    tokens.append((f"{first}{num}", "surface"))
+                    tokens.append((num, "surface"))
             else:
-                tokens.append((f"{first}{rest}", False))
+                tokens.append((f"{first}{rest}", "surface"))
                 if rest:
-                    tokens.append((rest, False))
+                    tokens.append((rest, "surface"))
             continue
 
         # Percentages & bare scale magnitudes: 27%, 14.5%, 59.3B, 10K
         if first.isdigit() and raw[-1] in "%kmbt" and "-" not in raw and "/" not in raw:
             clean = raw.replace(",", "")
             num = clean[:-1]
-            tokens.append((clean, False))
+            tokens.append((clean, "surface"))
             if num and (raw[-1] == "%" or len(num) >= 2 or "." in num):
-                tokens.append((num, False))
+                tokens.append((num, "surface"))
             continue
 
         # Ampersand & slash financial acronyms: r&d, m&a, s&p, p&l, q&a, p/e, d/e, ev/ebitda
         if "&" in raw and "/" not in raw:
-            tokens.append((raw, False))
+            tokens.append((raw, "surface"))
             for part in raw.split("&"):
                 if len(part) >= 3:
-                    _emit_word_and_stem(part, tokens)
+                    tmp: list[tuple[str, bool]] = []
+                    _emit_word_and_stem(part, tmp)
+                    tokens.extend((t, "stem" if is_s else "surface") for t, is_s in tmp)
             continue
 
         if "/" in raw:
             parts = [p for p in raw.split("/") if p]
             if len(raw) <= 16 and not all(p.isdigit() for p in parts):
-                tokens.append((raw, False))
+                tokens.append((raw, "surface"))
             for part in parts:
-                _emit_word_and_stem(part, tokens)
+                tmp = []
+                _emit_word_and_stem(part, tmp)
+                tokens.extend((t, "stem" if is_s else "surface") for t, is_s in tmp)
             continue
 
         # Hyphenated regulatory/filing codes & terms: ca-g-5, or-2, lm-2, cg-1, 10-k, 10-q, non-gaap
         if "-" in raw:
             parts = [p for p in raw.split("-") if p]
-            tokens.append((raw, False))
+            tokens.append((raw, "surface"))
             joined = "".join(parts)
             if 2 <= len(joined) <= 16 and joined != raw and not all(p.isdigit() for p in parts):
-                tokens.append((joined, False))
+                tokens.append((joined, "surface"))
             for part in parts:
-                _emit_word_and_stem(part, tokens)
-            # Attach single-letter + digit sub-parts (e.g., ca-g-5 -> g5) when >2 parts
+                tmp = []
+                _emit_word_and_stem(part, tmp)
+                tokens.extend((t, "stem" if is_s else "surface") for t, is_s in tmp)
+                if part.isalpha() and part not in _STOPWORDS:
+                    alpha_words.append(part)
             if len(parts) > 2:
                 for i in range(len(parts) - 1):
                     if len(parts[i]) == 1 and parts[i].isalpha() and parts[i + 1].isdigit():
-                        tokens.append((f"{parts[i]}{parts[i + 1]}", False))
+                        tokens.append((f"{parts[i]}{parts[i + 1]}", "surface"))
             continue
 
         # Plain / comma / decimal numbers: 1,250 -> 1250, 59.3 -> 59.3
         if first.isdigit() and all(ch.isdigit() or ch in ",." for ch in raw):
             clean = raw.replace(",", "").strip(".")
             if len(clean) >= 2:
-                tokens.append((clean, False))
+                tokens.append((clean, "surface"))
             continue
 
         # Standard words / identifiers (surface + light stem)
-        _emit_word_and_stem(raw, tokens)
+        cleaned = raw.strip("._")
+        if cleaned.isalpha() and len(cleaned) >= 2 and cleaned not in _STOPWORDS:
+            alpha_words.append(cleaned)
+        tmp = []
+        _emit_word_and_stem(raw, tmp)
+        tokens.extend((t, "stem" if is_s else "surface") for t, is_s in tmp)
+
+    # 2b. Selective financial phrase bigrams across consecutive non-stopword English words
+    for i in range(len(alpha_words) - 1):
+        pair = (alpha_words[i], alpha_words[i + 1])
+        if pair in _FINANCIAL_PHRASE_BIGRAMS:
+            tokens.append((f"{pair[0]}_{pair[1]}", "bigram"))
 
     # 3. CJK unigrams AND bigrams after Traditional->Simplified normalization
     for seq in _CJK_SEQ_RE.findall(normalized):
         for ch in seq:
-            tokens.append((ch, False))
+            tokens.append((ch, "surface"))
         for i in range(len(seq) - 1):
-            tokens.append((seq[i : i + 2], False))
+            tokens.append((seq[i : i + 2], "surface"))
 
     return tokens
+
+
+def tokenize_for_bm25_typed(text: str) -> list[tuple[str, bool]]:
+    """Tokenize text into ``(token, is_stem)`` pairs where ``is_stem=True`` marks stem expansions."""
+    return [(tok, kind == "stem") for tok, kind in tokenize_for_bm25_detailed(text)]
 
 
 def tokenize_for_bm25(text: str) -> list[str]:
@@ -510,16 +631,19 @@ class BM25SparseEncoder:
 
     DEFAULT_AVG_DOC_LEN: float = 128.0
     DEFAULT_QUERY_STEM_WEIGHT: float = 0.55
+    DEFAULT_QUERY_BIGRAM_WEIGHT: float = 0.65
 
     def __init__(
         self,
         k1: float = 1.5,
         b: float = 0.75,
         query_stem_weight: float = DEFAULT_QUERY_STEM_WEIGHT,
+        query_bigram_weight: float = DEFAULT_QUERY_BIGRAM_WEIGHT,
     ) -> None:
         self.k1 = k1
         self.b = b
         self.query_stem_weight = float(query_stem_weight)
+        self.query_bigram_weight = float(query_bigram_weight)
         self.doc_token_stats: dict[str, tuple[int, int]] = {}
         self.num_docs: int = 0
         self.avg_doc_len: float = self.DEFAULT_AVG_DOC_LEN
@@ -530,12 +654,15 @@ class BM25SparseEncoder:
         k1: float,
         b: float,
         query_stem_weight: float | None = None,
+        query_bigram_weight: float | None = None,
     ) -> None:
-        """Apply updated ``k1`` / ``b`` / ``query_stem_weight`` hyperparameters from config."""
+        """Apply updated ``k1`` / ``b`` / query weighting hyperparameters from config."""
         self.k1 = float(k1)
         self.b = float(b)
         if query_stem_weight is not None:
             self.query_stem_weight = float(query_stem_weight)
+        if query_bigram_weight is not None:
+            self.query_bigram_weight = float(query_bigram_weight)
 
     def clone(self) -> BM25SparseEncoder:
         """Return an isolated copy so staged/incremental rebuilds never mutate live state on error."""
@@ -543,6 +670,7 @@ class BM25SparseEncoder:
             k1=self.k1,
             b=self.b,
             query_stem_weight=self.query_stem_weight,
+            query_bigram_weight=self.query_bigram_weight,
         )
         copy.doc_token_stats = dict(self.doc_token_stats)
         copy.num_docs = self.num_docs
@@ -604,13 +732,14 @@ class BM25SparseEncoder:
         text: str,
         title_boost_text: str | None = None,
         title_boost: float = 1.5,
+        context_boost_text: str | None = None,
+        context_boost: float = 0.7,
     ) -> dict[int, float]:
         """Compute saturated BM25F TF + length-normalized document weights (no client-side IDF).
 
-        When ``title_boost_text`` is provided and ``title_boost > 0``, redundant leading
-        ``[Title | ...]`` citation prefixes are stripped from body text so title terms are
-        weighted cleanly via saturated BM25F pseudo-TF (strictly bounded ``< k1 + 1``)
-        without distorting body ``dl``.
+        Combines body TF, ``title_boost_text``, and ``context_boost_text`` into pseudo-TF
+        *before* ``k1`` saturation so all field weights remain strictly bounded ``< k1 + 1``
+        and leading ``[Title | ...]`` prefixes never inflate body ``dl``.
         """
         body_text = (
             strip_citation_prefix(text) if (title_boost_text and title_boost > 0.0) else text
@@ -631,6 +760,11 @@ class BM25SparseEncoder:
             for idx in title_hashes:
                 pseudo_tf[idx] = pseudo_tf.get(idx, 0.0) + title_boost
 
+        if context_boost_text and context_boost > 0.0:
+            ctx_hashes = {hash_term(term) for term in tokenize_for_bm25(context_boost_text)}
+            for idx in ctx_hashes:
+                pseudo_tf[idx] = pseudo_tf.get(idx, 0.0) + context_boost
+
         vec: dict[int, float] = {}
         for idx, p_tf in pseudo_tf.items():
             if p_tf <= 0.0:
@@ -644,25 +778,27 @@ class BM25SparseEncoder:
         self,
         query: str,
         stem_weight: float | None = None,
+        bigram_weight: float | None = None,
     ) -> dict[int, float]:
-        """Compute asymmetric query term weights (IDF applied by Qdrant Modifier.IDF).
-
-        Surface tokens receive full ``1 + ln(tf)`` weight while stem-only expansions receive
-        ``stem_weight * (1 + ln(tf))`` so inflected English words do not outweigh unstemmable
-        financial tickers, acronyms, and regulatory codes (e.g., ``CET1``, ``EBITDA``, ``LCR``).
-        """
+        """Compute asymmetric query term weights (IDF applied by Qdrant Modifier.IDF)."""
         effective_stem_weight = (
             self.query_stem_weight if stem_weight is None else float(stem_weight)
         )
-        typed_tokens = tokenize_for_bm25_typed(query)
-        if not typed_tokens:
+        effective_bigram_weight = (
+            self.query_bigram_weight if bigram_weight is None else float(bigram_weight)
+        )
+        detailed_tokens = tokenize_for_bm25_detailed(query)
+        if not detailed_tokens:
             return {}
 
         surface_tf: Counter[str] = Counter()
         stem_tf: Counter[str] = Counter()
-        for term, is_stem in typed_tokens:
-            if is_stem:
+        bigram_tf: Counter[str] = Counter()
+        for term, kind in detailed_tokens:
+            if kind == "stem":
                 stem_tf[term] += 1
+            elif kind == "bigram":
+                bigram_tf[term] += 1
             else:
                 surface_tf[term] += 1
 
@@ -679,6 +815,15 @@ class BM25SparseEncoder:
                     continue
                 idx = hash_term(term)
                 weight = effective_stem_weight * (1.0 + math.log(tf))
+                if weight > 0.0:
+                    vec[idx] = vec.get(idx, 0.0) + weight
+
+        if effective_bigram_weight > 0.0:
+            for term, tf in bigram_tf.items():
+                if term in surface_tf:
+                    continue
+                idx = hash_term(term)
+                weight = effective_bigram_weight * (1.0 + math.log(tf))
                 if weight > 0.0:
                     vec[idx] = vec.get(idx, 0.0) + weight
 
@@ -714,6 +859,7 @@ class BM25SparseEncoder:
             "k1": self.k1,
             "b": self.b,
             "query_stem_weight": self.query_stem_weight,
+            "query_bigram_weight": self.query_bigram_weight,
             "num_docs": self.num_docs,
             "avg_doc_len": self.avg_doc_len,
             "baseline_avg_doc_len": self.baseline_avg_doc_len,
@@ -737,6 +883,9 @@ class BM25SparseEncoder:
             k1=float(raw["k1"]),
             b=float(raw["b"]),
             query_stem_weight=float(raw.get("query_stem_weight", cls.DEFAULT_QUERY_STEM_WEIGHT)),
+            query_bigram_weight=float(
+                raw.get("query_bigram_weight", cls.DEFAULT_QUERY_BIGRAM_WEIGHT)
+            ),
         )
         enc.num_docs = int(raw.get("num_docs", 0))
         enc.avg_doc_len = float(raw.get("avg_doc_len", cls.DEFAULT_AVG_DOC_LEN))

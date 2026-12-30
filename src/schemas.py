@@ -204,10 +204,19 @@ class ChildChunk(BaseModel):
     parent_id: str
     doc_id: str
     text: str
+    contextual_header: str | None = None
+    is_synopsis: bool = False
     token_count: int = 0
     dense_vector: list[float] | None = None
     sparse_vector: dict[int, float] | None = None
     metadata: DocumentMetadata
+
+    @property
+    def embedding_text(self) -> str:
+        """Dense embedding input combining optional situating context with chunk text."""
+        if self.contextual_header and self.contextual_header.strip():
+            return f"{self.contextual_header.strip()}\n{self.text}"
+        return self.text
 
 
 class RetrievalFilter(BaseModel):

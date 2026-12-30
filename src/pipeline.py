@@ -257,11 +257,13 @@ class EnterpriseRAGPipeline:
                 k1=config.vector_store.bm25_k1,
                 b=config.vector_store.bm25_b,
                 query_stem_weight=config.vector_store.bm25_query_stem_weight,
+                query_bigram_weight=config.vector_store.bm25_query_bigram_weight,
             )
         self.bm25.sync_hyperparams(
             config.vector_store.bm25_k1,
             config.vector_store.bm25_b,
             config.vector_store.bm25_query_stem_weight,
+            config.vector_store.bm25_query_bigram_weight,
         )
 
         self.vector_store: HybridVectorStore = (
@@ -353,6 +355,8 @@ class EnterpriseRAGPipeline:
             table_aware=self.config.chunking.table_aware,
             table_row_overlap=self.config.chunking.table_row_overlap,
             preserve_table_row_groups=self.config.chunking.preserve_table_row_groups,
+            enable_structural_context=self.config.chunking.enable_structural_context,
+            emit_table_synopses=self.config.chunking.emit_table_synopses,
         )
 
     def _compute_pipeline_config_sig(
@@ -369,7 +373,7 @@ class EnterpriseRAGPipeline:
         )
         graph_enabled = self.config.graph.enabled and not skip_graph
         payload = {
-            "index_schema_version": 2,
+            "index_schema_version": 3,
             "ocr_engine": ocr_engine,
             "ocr_backend": ocr_backend_version,
             "vision_model": self.config.llm.vision_model_name if ocr_engine != "none" else None,
@@ -384,6 +388,7 @@ class EnterpriseRAGPipeline:
             "bm25_k1": self.config.vector_store.bm25_k1,
             "bm25_b": self.config.vector_store.bm25_b,
             "bm25_title_boost": self.config.vector_store.bm25_title_boost,
+            "bm25_context_boost": self.config.vector_store.bm25_context_boost,
             "ctx_enabled": self.config.embedding.enable_contextual_enrichment,
             "ctx_model": (
                 self.config.llm.fast_model_name
@@ -773,12 +778,14 @@ class EnterpriseRAGPipeline:
                 k1=self.config.vector_store.bm25_k1,
                 b=self.config.vector_store.bm25_b,
                 query_stem_weight=self.config.vector_store.bm25_query_stem_weight,
+                query_bigram_weight=self.config.vector_store.bm25_query_bigram_weight,
             )
         next_bm25 = self.bm25.clone()
         next_bm25.sync_hyperparams(
             self.config.vector_store.bm25_k1,
             self.config.vector_store.bm25_b,
             self.config.vector_store.bm25_query_stem_weight,
+            self.config.vector_store.bm25_query_bigram_weight,
         )
         for stale_id in stale_doc_ids:
             next_bm25.remove_doc_stats(stale_id)
@@ -888,11 +895,14 @@ class EnterpriseRAGPipeline:
             next_bm25.update_doc_stats(doc_id, doc_texts)
 
         title_boost = self.config.vector_store.bm25_title_boost
+        context_boost = self.config.vector_store.bm25_context_boost
         for ch in children:
             ch.sparse_vector = next_bm25.encode_document(
                 ch.text,
                 title_boost_text=_build_title_boost_text(ch),
                 title_boost=title_boost,
+                context_boost_text=ch.contextual_header,
+                context_boost=context_boost,
             )
         empty_sparse_chunks = sum(1 for ch in children if not ch.sparse_vector)
         bm25_ms = round((time.perf_counter() - t_bm25) * 1000, 2)
@@ -1124,8 +1134,10 @@ class EnterpriseRAGPipeline:
                 num_batches += 1
 
                 b_parents, b_children = chunker.chunk_documents(batch_docs)
-                b_children = self.contextual_enricher.enrich_chunks(b_children, b_parents)
-                b_texts = [c.text for c in b_children]
+                b_children = self.contextual_enricher.enrich_chunks(
+                    b_children, b_parents, docs=batch_docs
+                )
+                b_texts = [c.embedding_text for c in b_children]
                 if b_texts:
                     b_vecs, b_stats = self.embedder.embed_texts(b_texts)
                     _merge_embed_stats(embed_stats, b_stats)
@@ -1139,11 +1151,14 @@ class EnterpriseRAGPipeline:
                     texts_by_doc.setdefault(ch.doc_id, []).append(ch.text)
                 for did, d_texts in texts_by_doc.items():
                     batch_bm25.update_doc_stats(did, d_texts)
+                context_boost = self.config.vector_store.bm25_context_boost
                 for ch in b_children:
                     ch.sparse_vector = batch_bm25.encode_document(
                         ch.text,
                         title_boost_text=_build_title_boost_text(ch),
                         title_boost=title_boost,
+                        context_boost_text=ch.contextual_header,
+                        context_boost=context_boost,
                     )
                 empty_sparse_chunks += sum(1 for ch in b_children if not ch.sparse_vector)
                 bm25_ms_total += (time.perf_counter() - t_b0) * 1000
@@ -1380,8 +1395,10 @@ class EnterpriseRAGPipeline:
                 num_batches += 1
 
                 b_parents, b_children = await asyncio.to_thread(chunker.chunk_documents, batch_docs)
-                b_children = await self.contextual_enricher.aenrich_chunks(b_children, b_parents)
-                b_texts = [c.text for c in b_children]
+                b_children = await self.contextual_enricher.aenrich_chunks(
+                    b_children, b_parents, docs=batch_docs
+                )
+                b_texts = [c.embedding_text for c in b_children]
                 if b_texts:
                     if effective_mode == "async":
                         b_vecs, b_stats = await self.embedder.aembed_texts(b_texts)
@@ -1394,11 +1411,13 @@ class EnterpriseRAGPipeline:
                         ch.dense_vector = vec
 
                 batch_bm25 = next_bm25 if reset else next_bm25.clone()
+                context_boost = self.config.vector_store.bm25_context_boost
 
                 def _encode_batch_bm25(
                     b_docs: list[RawDocument] = batch_docs,
                     b_chs: list[ChildChunk] = b_children,
                     b_enc: BM25SparseEncoder = batch_bm25,
+                    ctx_boost: float = context_boost,
                 ) -> tuple[dict[str, list[str]], int]:
                     by_doc: dict[str, list[str]] = {d.doc_id: [] for d in b_docs}
                     for ch in b_chs:
@@ -1410,6 +1429,8 @@ class EnterpriseRAGPipeline:
                             ch.text,
                             title_boost_text=_build_title_boost_text(ch),
                             title_boost=title_boost,
+                            context_boost_text=ch.contextual_header,
+                            context_boost=ctx_boost,
                         )
                     return by_doc, sum(1 for ch in b_chs if not ch.sparse_vector)
 
@@ -1742,8 +1763,9 @@ class EnterpriseRAGPipeline:
             children = await self.contextual_enricher.aenrich_chunks(
                 prep_res.children,
                 prep_res.parents,
+                docs=prep_res.docs_to_index,
             )
-            child_texts = [c.text for c in children]
+            child_texts = [c.embedding_text for c in children]
 
             dense_vectors: list[list[float]]
             embed_stats: dict[str, Any]
@@ -1841,8 +1863,12 @@ class EnterpriseRAGPipeline:
                     prep_res, effective_mode, reset, t0, skip_graph=skip_graph
                 )
 
-            children = self.contextual_enricher.enrich_chunks(prep_res.children, prep_res.parents)
-            child_texts = [c.text for c in children]
+            children = self.contextual_enricher.enrich_chunks(
+                prep_res.children,
+                prep_res.parents,
+                docs=prep_res.docs_to_index,
+            )
+            child_texts = [c.embedding_text for c in children]
 
             dense_vectors: list[list[float]]
             embed_stats: dict[str, Any]

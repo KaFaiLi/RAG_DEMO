@@ -103,6 +103,8 @@ class ChunkingConfig(BaseModel):
     table_aware: bool = True
     table_row_overlap: int = 0
     preserve_table_row_groups: bool = True
+    enable_structural_context: bool = True
+    emit_table_synopses: bool = True
     tiktoken_encoding: str = "cl100k_base"
     separators: list[str] = Field(
         default_factory=lambda: [
@@ -196,7 +198,9 @@ class VectorStoreConfig(BaseModel):
     bm25_k1: float = 1.5
     bm25_b: float = 0.75
     bm25_title_boost: float = 1.5
+    bm25_context_boost: float = Field(default=0.7, ge=0.0)
     bm25_query_stem_weight: float = Field(default=0.55, ge=0.0, le=1.0)
+    bm25_query_bigram_weight: float = Field(default=0.65, ge=0.0, le=1.0)
     bm25_avg_doc_len_drift_threshold: float = 0.25
     store_bm25_in_parent_store: bool = True
     sqlite_vacuum_after_reset: bool = False
