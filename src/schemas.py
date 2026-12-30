@@ -316,6 +316,7 @@ class DedupReport(BaseModel):
     jaccard_threshold: float
     dropped_ids: list[str] = Field(default_factory=list)
     duplicate_pairs: list[dict[str, Any]] = Field(default_factory=list)
+    vetoed_pairs: list[dict[str, Any]] = Field(default_factory=list)
 
 
 NumberUnit = Literal["none", "currency", "percent", "bps", "ratio"]
@@ -336,11 +337,12 @@ class ExpectedPassage(BaseModel):
 
 
 class ExpectedNumber(BaseModel):
-    """Scale- and unit-aware numeric assertion for agentic evaluation."""
+    """Scale-, currency-, and unit-aware numeric assertion for agentic evaluation."""
 
     value: float
     scale: NumberScale | None = None
     unit: NumberUnit | None = None
+    currency_code: str | None = None
     rel_tol: float = Field(default=0.005, ge=0.0)
     abs_tol: float = Field(default=0.05, ge=0.0)
 
@@ -437,6 +439,7 @@ class SliceMetrics(BaseModel):
     passage_recall_at_5: float | None = None
     passage_mrr: float | None = None
     unanswerable_rejection_rate: float | None = None
+    low_power: bool = False
 
 
 class BootstrapCI(BaseModel):
@@ -446,9 +449,36 @@ class BootstrapCI(BaseModel):
     ci_low: float
     ci_high: float
     p_value: float
+    p_value_fdr: float | None = None
     n_queries: int
     n_boot: int = 1000
     significant: bool = False
+    significant_fdr: bool = False
+    mde_80: float | None = None
+    underpowered: bool = False
+
+
+class RiskCoveragePoint(BaseModel):
+    """Single threshold operating point on a selective-prediction risk-coverage curve."""
+
+    threshold: float
+    coverage: float
+    answerable_recall: float
+    unanswerable_rejection: float
+    selective_risk: float
+
+
+class CalibrationMetrics(BaseModel):
+    """Reranker probability calibration and selective-prediction answerability telemetry."""
+
+    ece: float
+    brier_score: float
+    hit_auroc: float | None = None
+    hit_pr_auc: float | None = None
+    answerability_auroc: float | None = None
+    optimal_abstention_threshold: float | None = None
+    n_scored_hits: int = 0
+    risk_coverage_curve: list[RiskCoveragePoint] = Field(default_factory=list)
 
 
 class CutoffEvalSummary(BaseModel):
@@ -494,6 +524,7 @@ class EvalReport(BaseModel):
     passage_recall_at_k: dict[str, float] = Field(default_factory=dict)
     passage_mrr: float | None = None
     cutoff_summary: CutoffEvalSummary | None = None
+    calibration: CalibrationMetrics | None = None
     channel_diagnostics: ChannelDiagnostics | None = None
     slice_metrics: dict[str, SliceMetrics] = Field(default_factory=dict)
     per_query_metrics: list[QueryEvalMetrics] = Field(default_factory=list)
@@ -620,6 +651,7 @@ class RouteDecision(BaseModel):
     route: GenerationRoute
     reason: str = ""
     confidence: float = Field(default=1.0, ge=0.0, le=1.0)
+    probabilities: dict[str, float] = Field(default_factory=dict)
 
 
 class EvidenceItem(BaseModel):

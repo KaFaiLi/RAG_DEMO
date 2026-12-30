@@ -9,7 +9,15 @@ from pydantic import BaseModel, Field
 
 from src.agent.evidence import EvidenceLedger
 from src.agent.verifier import is_abstention_answer, verify_response
-from src.numeric import SCALE_MULTIPLIERS, ParsedNumber, extract_parsed_numbers
+from src.numeric import (
+    SCALE_MULTIPLIERS,
+    ParsedNumber,
+    currencies_compatible,
+    detect_negative_polarity,
+    detect_table_currencies,
+    extract_parsed_numbers,
+    normalize_currency_code,
+)
 from src.schemas import (
     AgentEvalItemResult,
     AgentEvalReport,
@@ -36,16 +44,25 @@ def parse_expected_number(spec: float | str | ExpectedNumber) -> ExpectedNumber:
         value=tok.raw_value,
         scale=tok.scale if tok.has_explicit_scale else None,
         unit=tok.unit if tok.unit != "none" else None,
+        currency_code=tok.currency_code,
     )
+
+
+def _signed_value(val: float, is_neg_ctx: bool) -> float:
+    return -abs(val) if is_neg_ctx else val
 
 
 def match_expected_number(
     target: float | str | ExpectedNumber,
     candidates: list[ParsedNumber],
+    *,
+    answer_text: str | None = None,
 ) -> bool:
-    """Return True if any parsed answer number matches ``target`` with scale & unit consistency."""
+    """Return True if any parsed answer number matches ``target`` with scale, currency & sign consistency."""
     if not candidates:
         return False
+
+    ans_table_currencies = detect_table_currencies(answer_text) if answer_text else []
 
     # Bare float: supports both base-unit matching (59_300_000_000.0 vs "$59.3B")
     # and legacy unitless mantissa matching (90.0 vs "$90.0 billion") when < 1e5.
@@ -54,47 +71,67 @@ def match_expected_number(
         base_abs_tol = 0.005 if abs(t_val) < 1.0 else 0.05
         tol = max(base_abs_tol, abs(t_val) * 0.005)
         for cand in candidates:
-            if abs(cand.normalized_value - t_val) <= tol:
+            neg_ctx = (
+                detect_negative_polarity(answer_text, cand.start, cand.end)
+                if answer_text
+                else False
+            )
+            cand_norm = _signed_value(cand.normalized_value, neg_ctx)
+            cand_raw = _signed_value(cand.raw_value, neg_ctx)
+            if abs(cand_norm - t_val) <= tol:
                 return True
             if (
                 abs(t_val) < 1e5
                 and cand.has_explicit_scale
                 and cand.unit != "bps"
-                and abs(cand.raw_value - t_val) <= tol
+                and abs(cand_raw - t_val) <= tol
             ):
                 return True
         return False
 
     exp = parse_expected_number(target)
+    exp_ccy = normalize_currency_code(exp.currency_code)
     scale_mult = SCALE_MULTIPLIERS[exp.scale or "raw"]
     target_norm = exp.value * scale_mult
     base_abs_tol = 0.005 if abs(exp.value) < 1.0 else exp.abs_tol
     tol = max(base_abs_tol * scale_mult, abs(target_norm) * exp.rel_tol)
 
     for cand in candidates:
+        neg_ctx = (
+            detect_negative_polarity(answer_text, cand.start, cand.end) if answer_text else False
+        )
+        cand_raw = _signed_value(cand.raw_value, neg_ctx)
+        cand_norm = _signed_value(cand.normalized_value, neg_ctx)
+
         if exp.unit == "percent":
             if cand.unit == "bps":
-                if abs((cand.raw_value / 100.0) - exp.value) <= tol:
+                if abs((cand_raw / 100.0) - exp.value) <= tol:
                     return True
                 continue
             if cand.unit not in {"percent", "none"} or cand.has_explicit_scale:
                 continue
         elif exp.unit == "bps":
             if cand.unit == "percent":
-                if abs((cand.raw_value * 100.0) - exp.value) <= tol:
+                if abs((cand_raw * 100.0) - exp.value) <= tol:
                     return True
                 continue
             if cand.unit not in {"bps", "none"} or cand.has_explicit_scale:
                 continue
-        elif exp.unit == "currency":
+        elif exp.unit == "currency" or exp_ccy is not None:
             if cand.unit in {"percent", "bps", "ratio"}:
+                continue
+            if exp_ccy is not None and not currencies_compatible(
+                cand.currency_code,
+                exp_ccy,
+                claim_table_currencies=ans_table_currencies,
+            ):
                 continue
         elif exp.unit == "ratio" and (
             cand.unit not in {"ratio", "none"} or cand.has_explicit_scale
         ):
             continue
 
-        if abs(cand.normalized_value - target_norm) <= tol:
+        if abs(cand_norm - target_norm) <= tol:
             return True
     return False
 
@@ -118,7 +155,9 @@ def score_agent_item(
     if golden.expected_numbers:
         parsed_vals = extract_parsed_numbers(response.answer)
         matched_nums = sum(
-            1 for target in golden.expected_numbers if match_expected_number(target, parsed_vals)
+            1
+            for target in golden.expected_numbers
+            if match_expected_number(target, parsed_vals, answer_text=response.answer)
         )
         numeric_acc = matched_nums / len(golden.expected_numbers)
 

@@ -85,6 +85,8 @@ class PreprocessingConfig(BaseModel):
     dedup_jaccard_threshold: float = 0.85
     dedup_num_perm: int = 128
     dedup_scope: Literal["document", "chunk"] = "document"
+    dedup_finance_aware: bool = True
+    dedup_numeric_min_jaccard: float = Field(default=0.50, ge=0.0, le=1.0)
     max_xlsx_rows_per_chunk_block: int = 45
     max_xlsx_sheets_per_workbook: int = 40
     max_xlsx_columns: int = 64
@@ -223,6 +225,8 @@ class RerankerConfig(BaseModel):
     max_hydrated_chars: int = Field(default=6000, ge=1000)
     enrich_passage_metadata: bool = True
     coarse_score_blend_weight: float = Field(default=0.0, ge=0.0, le=0.5)
+    abstention_score_floor: float = Field(default=0.0, ge=0.0, le=1.0)
+    calibration_path: str | None = None
     min_relevance_score: float = Field(default=0.0, ge=0.0, le=1.0)
     score_drop_ratio: float = Field(default=0.0, ge=0.0, lt=1.0)
     min_keep_top_k: int = Field(default=1, ge=0)
@@ -247,6 +251,8 @@ class AgentConfig(BaseModel):
     preview_chars: int = 750
     use_query_optimizer_in_agent: bool = False
     routing_mode: Literal["auto", "fast_rag", "agentic", "global_map_reduce"] = "auto"
+    router_agentic_threshold: float = Field(default=0.55, ge=0.1, le=0.95)
+    router_llm_uncertainty_margin: float = Field(default=0.18, ge=0.0, le=0.5)
     enable_verifier: bool = True
     enable_llm_faithfulness_check: bool = False
     max_repair_attempts: int = 1

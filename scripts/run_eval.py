@@ -105,6 +105,7 @@ def main() -> int:
                     pipeline.reranker.apply_serving_cutoff(
                         hits,
                         top_k=config.reranker.final_top_k,
+                        abstention_score_floor=config.reranker.abstention_score_floor,
                     )
                 )
                 traces.append(trace)
@@ -122,6 +123,7 @@ def main() -> int:
                 serving_results=serving_lists,
                 serving_top_k=config.reranker.final_top_k,
                 min_relevance_score=config.reranker.min_relevance_score,
+                abstention_score_floor=config.reranker.abstention_score_floor,
             )
             save_eval_report(report, reports_dir / f"eval_{mode}_{config.embedding.provider}.json")
             if mode == args.modes[-1]:
@@ -199,6 +201,25 @@ def main() -> int:
             diag_table.add_row(
                 "Avg Returned After Cutoff / Unans Rej",
                 f"{cs.avg_returned_after_cutoff:.2f} / {u_rej}",
+            )
+        cal = final_report.calibration
+        if cal is not None:
+            hit_auroc_s = f"{cal.hit_auroc:.3f}" if cal.hit_auroc is not None else "—"
+            ans_auroc_s = (
+                f"{cal.answerability_auroc:.3f}" if cal.answerability_auroc is not None else "—"
+            )
+            opt_tau_s = (
+                f"{cal.optimal_abstention_threshold:.3f}"
+                if cal.optimal_abstention_threshold is not None
+                else "—"
+            )
+            diag_table.add_row(
+                "Calibration (ECE / Brier / Hit AUROC)",
+                f"{cal.ece:.3f} / {cal.brier_score:.3f} / {hit_auroc_s}",
+            )
+            diag_table.add_row(
+                "Answerability (Ans-AUROC / Opt τ / Hits)",
+                f"{ans_auroc_s} / {opt_tau_s} / {cal.n_scored_hits}",
             )
         console.print(diag_table)
     if final_report is not None and final_report.slice_metrics:

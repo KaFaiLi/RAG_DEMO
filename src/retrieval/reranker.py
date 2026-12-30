@@ -18,6 +18,7 @@ from pydantic import BaseModel, Field
 from src.config import RerankerConfig
 from src.indexing.bm25 import strip_citation_prefix, tokenize_for_bm25
 from src.indexing.protocol import ParentStoreProtocol
+from src.retrieval.calibration import PlattCalibrator, load_calibrator_for_provider
 from src.schemas import DocumentMetadata, ParentChunk, RetrievalResult
 
 logger = logging.getLogger(__name__)
@@ -76,16 +77,21 @@ def _calibrate_score(
     provider: str,
     *,
     lexical_norm: float | None = None,
+    calibrator: PlattCalibrator | None = None,
 ) -> float:
     """Map provider-specific reranker scores onto a unified [0.0, 1.0] relevance scale."""
     if provider == "azure_llm":
-        return max(0.0, min(1.0, raw_score / 10.0))
-    if provider == "cross_encoder":
-        return _sigmoid(raw_score)
-    if provider == "lexical":
+        base = max(0.0, min(1.0, raw_score / 10.0))
+    elif provider == "cross_encoder":
+        base = _sigmoid(raw_score)
+    elif provider == "lexical":
         val = lexical_norm if lexical_norm is not None else raw_score
-        return max(0.0, min(1.0, val))
-    return 0.0
+        base = max(0.0, min(1.0, val))
+    else:
+        return 0.0
+    if calibrator is not None and calibrator.provider in {provider, "generic"}:
+        return calibrator.predict_one(base)
+    return base
 
 
 def _compute_lexical_signals(
@@ -341,12 +347,44 @@ class RerankerPipeline:
         parent_store: ParentStoreProtocol,
         llm: BaseChatModel | None = None,
         is_mock_llm: bool = False,
+        calibrator: PlattCalibrator | None = None,
     ) -> None:
         self.config = config
         self.parent_store = parent_store
         self.llm = llm
         self.is_mock_llm = is_mock_llm
         self._cross_encoder: Any = None
+        self._calibrator: PlattCalibrator | None = calibrator
+        if self._calibrator is None and self.config.calibration_path:
+            effective_provider = (
+                "lexical"
+                if (self.config.provider == "azure_llm" and (self.llm is None or self.is_mock_llm))
+                else self.config.provider
+            )
+            loaded = load_calibrator_for_provider(self.config.calibration_path, effective_provider)
+            if loaded is None:
+                logger.warning(
+                    "Reranker calibration file '%s' missing or has no entry for provider '%s'; "
+                    "using default provider calibration.",
+                    self.config.calibration_path,
+                    effective_provider,
+                )
+            else:
+                self._calibrator = loaded
+
+    def _calibrate_provider_score(
+        self,
+        raw_score: float,
+        provider: str,
+        *,
+        lexical_norm: float | None = None,
+    ) -> float:
+        return _calibrate_score(
+            raw_score,
+            provider,
+            lexical_norm=lexical_norm,
+            calibrator=self._calibrator,
+        )
 
     def _get_cross_encoder(self) -> Any:
         if self._cross_encoder is None:
@@ -419,7 +457,7 @@ class RerankerPipeline:
         scored = [
             _ScoredCandidate(
                 score=float(s),
-                calibrated_score=_calibrate_score(float(s), "cross_encoder"),
+                calibrated_score=self._calibrate_provider_score(float(s), "cross_encoder"),
                 candidate=cand,
             )
             for s, cand in zip(scores, subset, strict=True)
@@ -474,7 +512,7 @@ class RerankerPipeline:
             scored.append(
                 _ScoredCandidate(
                     score=raw_s,
-                    calibrated_score=_calibrate_score(raw_s, "azure_llm"),
+                    calibrated_score=self._calibrate_provider_score(raw_s, "azure_llm"),
                     candidate=cand,
                 )
             )
@@ -558,15 +596,16 @@ class RerankerPipeline:
             coarse_score = float(cand["score"])
             exact_bonus = 0.25 if exact_match else 0.0
             blended = coarse_score * 10.0 + overlap * 0.8 + exact_bonus
-            lex_norm = (
-                min(0.25, max(0.0, coarse_score) * 5.0)
-                + overlap * 0.65
-                + (0.15 if exact_match else 0.0)
+            coarse_term = min(0.20, max(0.0, coarse_score) * 4.0) * (
+                0.25 + 0.75 * min(1.0, overlap * 2.0)
             )
+            lex_norm = coarse_term + overlap * 0.70 + (0.15 if exact_match else 0.0)
             scored.append(
                 _ScoredCandidate(
                     score=blended,
-                    calibrated_score=_calibrate_score(blended, "lexical", lexical_norm=lex_norm),
+                    calibrated_score=self._calibrate_provider_score(
+                        blended, "lexical", lexical_norm=lex_norm
+                    ),
                     candidate=cand,
                 )
             )
@@ -576,18 +615,24 @@ class RerankerPipeline:
         self,
         selected: list[_ScoredCandidate],
     ) -> list[_ScoredCandidate]:
-        """Prune low-relevance tail hits using calibrated [0-1] floor and top-1 relative drop."""
+        """Prune low-relevance hits via decoupled abstention floor + calibrated floor/elbow."""
         if not selected:
             return selected
+        abstention_floor = self.config.abstention_score_floor
         abs_floor = self.config.min_relevance_score
         drop_ratio = self.config.score_drop_ratio
         min_keep = self.config.min_keep_top_k
-        if abs_floor <= 0.0 and drop_ratio <= 0.0:
+        if abstention_floor <= 0.0 and abs_floor <= 0.0 and drop_ratio <= 0.0:
             return selected
 
         top1_norm = max(
             (item.calibrated_score for item in selected if not item.is_overflow), default=0.0
         )
+        if abstention_floor > 0.0 and top1_norm < abstention_floor:
+            return []
+        if abs_floor <= 0.0 and drop_ratio <= 0.0:
+            return selected
+
         rel_floor = (
             top1_norm * (1.0 - drop_ratio) if (drop_ratio > 0.0 and top1_norm > 0.0) else 0.0
         )
@@ -611,11 +656,12 @@ class RerankerPipeline:
         results: list[RetrievalResult],
         *,
         top_k: int | None = None,
+        abstention_score_floor: float | None = None,
         min_relevance_score: float | None = None,
         score_drop_ratio: float | None = None,
         min_keep_top_k: int | None = None,
     ) -> list[RetrievalResult]:
-        """Apply production serving ``top_k`` + calibrated floor/elbow cutoff to hydrated hits.
+        """Apply production serving ``top_k`` + abstention floor + calibrated floor/elbow cutoff.
 
         Enables dual-cut evaluation (measuring coarse Recall@100 and serving-cut precision /
         cutoff recall loss / unanswerable rejection) without double-invoking the reranker.
@@ -625,12 +671,17 @@ class RerankerPipeline:
         if not sliced:
             return []
 
+        abstention_floor = (
+            self.config.abstention_score_floor
+            if abstention_score_floor is None
+            else abstention_score_floor
+        )
         abs_floor = (
             self.config.min_relevance_score if min_relevance_score is None else min_relevance_score
         )
         drop_ratio = self.config.score_drop_ratio if score_drop_ratio is None else score_drop_ratio
         min_keep = self.config.min_keep_top_k if min_keep_top_k is None else min_keep_top_k
-        if abs_floor <= 0.0 and drop_ratio <= 0.0:
+        if abstention_floor <= 0.0 and abs_floor <= 0.0 and drop_ratio <= 0.0:
             return sliced
 
         calibrated_vals = [
@@ -642,6 +693,11 @@ class RerankerPipeline:
             return sliced
 
         top1_norm = max(calibrated_vals, default=0.0)
+        if abstention_floor > 0.0 and top1_norm < abstention_floor:
+            return []
+        if abs_floor <= 0.0 and drop_ratio <= 0.0:
+            return sliced
+
         rel_floor = (
             top1_norm * (1.0 - drop_ratio) if (drop_ratio > 0.0 and top1_norm > 0.0) else 0.0
         )
@@ -695,10 +751,12 @@ class RerankerPipeline:
             if len(selected) >= final_k:
                 break
 
-        # Apply calibrated floor + elbow cutoff only when a reranker actually scored candidates.
+        # Apply calibrated abstention + floor/elbow cutoff only when a reranker scored candidates.
         # Auto mode skips cutoff when final_k > candidate_limit (e.g., top_k=100 recall evals).
         has_cutoff_knobs = (
-            self.config.min_relevance_score > 0.0 or self.config.score_drop_ratio > 0.0
+            self.config.abstention_score_floor > 0.0
+            or self.config.min_relevance_score > 0.0
+            or self.config.score_drop_ratio > 0.0
         )
         do_cutoff = (
             (
