@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Set as AbstractSet
 from typing import Protocol, runtime_checkable
 
 import networkx as nx
@@ -36,7 +37,11 @@ class GraphStore(Protocol):
 
     def get_entity(self, entity_id: str) -> GraphEntity | None: ...
 
-    def get_entities(self, entity_ids: list[str]) -> dict[str, GraphEntity]: ...
+    def get_entities(
+        self,
+        entity_ids: list[str],
+        allowed_doc_ids: AbstractSet[str] | None = None,
+    ) -> dict[str, GraphEntity]: ...
 
     def list_entities(self, entity_type: EntityType | None = None) -> list[GraphEntity]: ...
 
@@ -46,6 +51,7 @@ class GraphStore(Protocol):
         entity_type: EntityType | None = None,
         query_vector: list[float] | None = None,
         top_k: int = 8,
+        allowed_doc_ids: AbstractSet[str] | None = None,
     ) -> list[tuple[GraphEntity, float]]: ...
 
     def get_neighbors(
@@ -54,6 +60,7 @@ class GraphStore(Protocol):
         relation_types: list[str] | None = None,
         hops: int = 1,
         max_edges: int = 40,
+        allowed_doc_ids: AbstractSet[str] | None = None,
     ) -> tuple[list[GraphEntity], list[GraphRelation]]: ...
 
     def find_shortest_path(
@@ -61,11 +68,13 @@ class GraphStore(Protocol):
         source_id: str,
         target_id: str,
         max_hops: int = 3,
+        allowed_doc_ids: AbstractSet[str] | None = None,
     ) -> tuple[list[GraphEntity], list[GraphRelation]]: ...
 
     def get_provenance_for_entities(
         self,
         entity_ids: list[str],
+        allowed_doc_ids: AbstractSet[str] | None = None,
     ) -> list[tuple[str, str, str, float]]: ...
 
     def update_entity_embeddings(
@@ -87,6 +96,8 @@ class GraphStore(Protocol):
         level: int | None = None,
         query_vector: list[float] | None = None,
         top_k: int = 6,
+        allowed_doc_ids: AbstractSet[str] | None = None,
+        require_subset: bool = False,
     ) -> list[tuple[GraphCommunity, float]]: ...
 
     def get_cached_extraction(self, cache_key: str) -> str | None: ...

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import math
 import re
 import time
 from collections.abc import Sequence
@@ -32,10 +33,41 @@ from src.indexing.protocol import ParentStoreProtocol
 from src.indexing.vector_store import normalize_fiscal_period_key
 from src.schemas import (
     DocumentMetadata,
+    GraphCommunity,
     GraphContext,
     RetrievalFilter,
     SearchTrace,
 )
+
+_HIGH_SIGNAL_RELATION_TYPES: frozenset[str] = frozenset(
+    {
+        "ISSUED_GUIDANCE_ON",
+        "GOVERNS",
+        "REGULATES",
+        "SUPERVISES_RISK",
+        "ATTACHED_TO",
+        "SENT_EMAIL",
+        "SENT_TO",
+        "SUBSIDIARY_OF",
+        "OWNED_BY",
+        "ACQUIRED",
+        "EXECUTIVE_OF",
+    }
+)
+
+
+def _entity_idf_weight(doc_count: int, total_docs: int, power: float) -> float:
+    """Compute smooth bounded entity IDF weight in ``[0.25, 4.0]``."""
+    n_docs = max(1, total_docs)
+    df = max(1, min(n_docs, doc_count))
+    base = math.log(1.0 + (n_docs + 1.0) / (df + 1.0)) / math.log(2.0)
+    return max(0.25, min(4.0, base**power))
+
+
+def _node_degree(graph: nx.Graph, node: Any) -> int:
+    """Return unweighted node degree as a plain ``int``."""
+    return len(graph[node]) + (1 if graph.has_edge(node, node) else 0)
+
 
 _WS_RE = re.compile(r"\s+")
 _CITATION_HEADER_RE = re.compile(r"^(\[[^\n]{1,200}\])\n")
@@ -553,11 +585,163 @@ class GraphSearcher:
         self._cached_rev: int = -1
         self._cached_nx: nx.Graph | None = None
 
+    def _relation_type_multiplier(self, relation_type: str) -> float:
+        if relation_type == "CO_MENTIONED_WITH":
+            return float(self.config.co_mention_edge_weight_factor)
+        if relation_type in _HIGH_SIGNAL_RELATION_TYPES:
+            return 1.25
+        return 1.0
+
+    def _resolve_allowed_doc_ids(self, filters: RetrievalFilter | None) -> set[str] | None:
+        if filters is None or filters.is_empty():
+            return None
+        doc_meta_map = self.parent_store.get_document_metadata()
+        return {
+            doc_id
+            for doc_id, meta in doc_meta_map.items()
+            if matches_retrieval_filter(meta, filters, entity_registry=self.entity_registry)
+        }
+
+    def _edge_numerator(
+        self,
+        edata: dict[str, Any],
+        *,
+        allowed_doc_ids: AbstractSet[str] | None = None,
+    ) -> tuple[float, bool]:
+        """Compute relation-weighted edge numerator; returns ``(numerator, keep_edge)``."""
+        edge_relations = edata.get("edge_relations")
+        if edge_relations:
+            total = 0.0
+            kept = False
+            for _rid, rtype, doc_w_map, raw_w in edge_relations:
+                if allowed_doc_ids is not None:
+                    if doc_w_map:
+                        w_scope = sum(
+                            float(w) for did, w in doc_w_map.items() if did in allowed_doc_ids
+                        )
+                    else:
+                        edge_docs = edata.get("doc_ids")
+                        w_scope = (
+                            float(raw_w)
+                            if (edge_docs and bool(set(edge_docs) & set(allowed_doc_ids)))
+                            else 0.0
+                        )
+                else:
+                    w_scope = (
+                        sum(float(w) for w in doc_w_map.values()) if doc_w_map else float(raw_w)
+                    )
+                if w_scope > 0.0:
+                    kept = True
+                    total += self._relation_type_multiplier(str(rtype)) * math.log1p(w_scope)
+            return total, kept
+
+        # Fallback for custom mock GraphStores without ``edge_relations``
+        if allowed_doc_ids is not None and "doc_ids" in edata:
+            edge_docs = edata.get("doc_ids") or frozenset()
+            if not (set(edge_docs) & set(allowed_doc_ids)):
+                return 0.0, False
+        raw_w = max(0.0, float(edata.get("weight", 1.0)))
+        if raw_w <= 0.0:
+            return 0.0, False
+        rtypes = edata.get("relation_types")
+        tau = max(self._relation_type_multiplier(str(rt)) for rt in rtypes) if rtypes else 1.0
+        return tau * math.log1p(raw_w), True
+
+    def _annotate_full_graph(self, graph: nx.Graph) -> None:
+        raw_total = graph.graph.get("total_docs")
+        if isinstance(raw_total, int) and raw_total > 0:
+            total_docs = raw_total
+        else:
+            all_doc_ids: set[str] = set()
+            max_dc = 1
+            for _nid, ndata in graph.nodes(data=True):
+                ndocs = ndata.get("doc_ids")
+                if ndocs:
+                    all_doc_ids.update(ndocs)
+                dc = ndata.get("doc_count")
+                if isinstance(dc, int) and dc > max_dc:
+                    max_dc = dc
+            total_docs = max(len(all_doc_ids), max_dc, 1)
+
+        power = self.config.ppr_entity_idf_power
+        for _nid, ndata in graph.nodes(data=True):
+            raw_dc = ndata.get("doc_count")
+            ndocs = ndata.get("doc_ids")
+            if isinstance(raw_dc, int) and raw_dc > 0:
+                dc = raw_dc
+            elif ndocs:
+                dc = len(ndocs)
+            else:
+                dc = 1
+            ndata["idf_weight"] = _entity_idf_weight(dc, total_docs, power)
+
+        beta = self.config.ppr_hub_degree_penalty
+        for u, v, edata in graph.edges(data=True):
+            num, _kept = self._edge_numerator(edata, allowed_doc_ids=None)
+            du = _node_degree(graph, u)
+            dv = _node_degree(graph, v)
+            hub_denom = (math.log(math.e + du) * math.log(math.e + dv)) ** (beta / 2.0)
+            edata["ppr_weight"] = max(1e-6, num / hub_denom)
+
+    def _project_filtered_graph(
+        self,
+        full_g: nx.Graph,
+        allowed_doc_ids: AbstractSet[str],
+    ) -> nx.Graph:
+        active_g = nx.Graph()
+        active_doc_ids: set[str] = set()
+
+        for nid, ndata in full_g.nodes(data=True):
+            node_docs = ndata.get("doc_ids") or frozenset()
+            scoped_docs = frozenset(did for did in node_docs if did in allowed_doc_ids)
+            if not scoped_docs:
+                continue
+            active_doc_ids.update(scoped_docs)
+            copied = dict(ndata)
+            copied["doc_ids"] = scoped_docs
+            copied["doc_count"] = len(scoped_docs)
+            active_g.add_node(nid, **copied)
+
+        edge_numerators: dict[tuple[Any, Any], float] = {}
+        for u, v, edata in full_g.edges(data=True):
+            if u not in active_g or v not in active_g:
+                continue
+            num, kept = self._edge_numerator(edata, allowed_doc_ids=allowed_doc_ids)
+            if not kept or num <= 0.0:
+                continue
+            edge_docs = edata.get("doc_ids") or frozenset()
+            scoped_edocs = frozenset(did for did in edge_docs if did in allowed_doc_ids)
+            active_doc_ids.update(scoped_edocs)
+            copied_e = dict(edata)
+            if scoped_edocs:
+                copied_e["doc_ids"] = scoped_edocs
+            active_g.add_edge(u, v, **copied_e)
+            edge_numerators[(u, v)] = num
+
+        n_scope = max(1, len(active_doc_ids))
+        active_g.graph["total_docs"] = n_scope
+        power = self.config.ppr_entity_idf_power
+        for _nid, ndata in active_g.nodes(data=True):
+            df = max(1, int(ndata.get("doc_count", 1)))
+            ndata["idf_weight"] = _entity_idf_weight(df, n_scope, power)
+
+        beta = self.config.ppr_hub_degree_penalty
+        for u, v, edata in active_g.edges(data=True):
+            du = _node_degree(active_g, u)
+            dv = _node_degree(active_g, v)
+            hub_denom = (math.log(math.e + du) * math.log(math.e + dv)) ** (beta / 2.0)
+            num = edge_numerators.get((u, v), edge_numerators.get((v, u), 0.0))
+            edata["ppr_weight"] = max(1e-6, num / hub_denom)
+
+        return active_g
+
     def _get_nx_graph(self) -> nx.Graph:
         rev = self.graph_store.revision
         if self._cached_nx is None or self._cached_rev != rev:
             # Exclude FISCAL_PERIOD from multi-hop traversal so shared years don't form noisy hubs
-            self._cached_nx = self.graph_store.export_networkx(exclude_types={"FISCAL_PERIOD"})
+            graph = self.graph_store.export_networkx(exclude_types={"FISCAL_PERIOD"})
+            self._annotate_full_graph(graph)
+            self._cached_nx = graph
             self._cached_rev = rev
         return self._cached_nx
 
@@ -565,6 +749,9 @@ class GraphSearcher:
         self,
         query: str,
         query_vector: list[float] | None,
+        *,
+        allowed_doc_ids: AbstractSet[str] | None = None,
+        active_g: nx.Graph | None = None,
     ) -> list[tuple[str, float]]:
         anchor_scores: dict[str, float] = {}
 
@@ -572,14 +759,24 @@ class GraphSearcher:
         for ent, _surface in self.canonicalizer.extract_catalog_mentions(query):
             if ent.entity_type == "FISCAL_PERIOD":
                 continue
-            if self.graph_store.get_entity(ent.entity_id) is not None:
-                anchor_scores[ent.entity_id] = max(anchor_scores.get(ent.entity_id, 0.0), 1.5)
+            if allowed_doc_ids is not None:
+                if active_g is not None:
+                    if ent.entity_id not in active_g:
+                        continue
+                elif not self.graph_store.get_entities(
+                    [ent.entity_id], allowed_doc_ids=allowed_doc_ids
+                ):
+                    continue
+            elif self.graph_store.get_entity(ent.entity_id) is None:
+                continue
+            anchor_scores[ent.entity_id] = max(anchor_scores.get(ent.entity_id, 0.0), 1.5)
 
         # 2. Hybrid FTS5 + dense entity resolution in SQLiteGraphStore
         resolved = self.graph_store.resolve_entities(
             query=query,
             query_vector=query_vector,
             top_k=self.config.max_anchor_entities,
+            allowed_doc_ids=allowed_doc_ids,
         )
         for ent, sc in resolved:
             if ent.entity_type == "FISCAL_PERIOD":
@@ -606,11 +803,28 @@ class GraphSearcher:
             trace.timings_ms["graph_ms"] = 0.0
             return [], GraphContext(), trace
 
+        allowed_doc_ids = self._resolve_allowed_doc_ids(filters)
+        if allowed_doc_ids is not None and not allowed_doc_ids:
+            trace.timings_ms["graph_ms"] = round((time.perf_counter() - t0) * 1000, 2)
+            return [], GraphContext(), trace
+
+        full_g = self._get_nx_graph()
+        active_g = (
+            self._project_filtered_graph(full_g, allowed_doc_ids)
+            if allowed_doc_ids is not None
+            else full_g
+        )
+
         q_vec = precomputed_query_vector
         if q_vec is None and self.config.enable_entity_embeddings and self.embedder is not None:
             q_vec = self.embedder.embed_query(query)
 
-        anchors = self._resolve_anchors(query, q_vec)
+        anchors = self._resolve_anchors(
+            query,
+            q_vec,
+            allowed_doc_ids=allowed_doc_ids,
+            active_g=active_g,
+        )
         if not anchors:
             trace.timings_ms["graph_ms"] = round((time.perf_counter() - t0) * 1000, 2)
             return [], GraphContext(), trace
@@ -618,37 +832,45 @@ class GraphSearcher:
         anchor_ids = [eid for eid, _ in anchors]
         trace.graph_entities = anchor_ids
 
+        def _idf_w(eid: str) -> float:
+            if eid in active_g:
+                val = active_g.nodes[eid].get("idf_weight")
+                if isinstance(val, (int, float)):
+                    return float(val)
+            return 1.0
+
         # Build bounded ego-subgraph around anchors & run Personalized PageRank
-        full_g = self._get_nx_graph()
         ego_nodes: set[str] = set()
         hop_fallback_scores: dict[str, float] = {}
         for aid, asc in anchors:
-            if aid in full_g:
+            aid_idf = _idf_w(aid)
+            if aid in active_g:
                 lengths = nx.single_source_shortest_path_length(
-                    full_g, aid, cutoff=max(1, self.config.max_hops)
+                    active_g, aid, cutoff=max(1, self.config.max_hops)
                 )
                 for n, dist in lengths.items():
                     nid = str(n)
                     ego_nodes.add(nid)
-                    hop_fallback_scores[nid] = hop_fallback_scores.get(nid, 0.0) + asc * (
-                        0.5 ** int(dist)
+                    hop_fallback_scores[nid] = hop_fallback_scores.get(nid, 0.0) + (
+                        asc * aid_idf * (0.5 ** int(dist))
                     )
             else:
                 ego_nodes.add(aid)
-                hop_fallback_scores[aid] = hop_fallback_scores.get(aid, 0.0) + asc
+                hop_fallback_scores[aid] = hop_fallback_scores.get(aid, 0.0) + asc * aid_idf
 
         node_scores: dict[str, float] = {}
-        subg = full_g.subgraph(ego_nodes)
+        subg = active_g.subgraph(ego_nodes)
         if subg.number_of_nodes() > 0 and subg.number_of_edges() > 0:
-            total_anchor_w = sum(sc for eid, sc in anchors if eid in subg)
+            weighted_subg_anchors = [(eid, sc * _idf_w(eid)) for eid, sc in anchors if eid in subg]
+            total_anchor_w = sum(w for _, w in weighted_subg_anchors)
             if total_anchor_w > 0.0:
-                pers = {eid: (sc / total_anchor_w) for eid, sc in anchors if eid in subg}
+                pers = {eid: (w / total_anchor_w) for eid, w in weighted_subg_anchors}
                 try:
                     ppr = nx.pagerank(
                         subg,
                         alpha=self.config.ppr_alpha,
                         personalization=pers,
-                        weight="weight",
+                        weight="ppr_weight",
                         max_iter=200,
                         tol=1e-4,
                     )
@@ -662,8 +884,11 @@ class GraphSearcher:
             node_scores.update(hop_fallback_scores)
 
         # Ensure anchors stay prioritized even in disconnected components
-        for eid, sc in anchors:
-            node_scores[eid] = node_scores.get(eid, 0.0) + 0.15 * sc
+        weighted_anchors = [(eid, sc * _idf_w(eid)) for eid, sc in anchors]
+        total_prior_w = sum(w for _, w in weighted_anchors)
+        if total_prior_w > 0.0:
+            for eid, w in weighted_anchors:
+                node_scores[eid] = node_scores.get(eid, 0.0) + 0.15 * (w / total_prior_w)
 
         ranked_node_ids = [
             eid
@@ -676,8 +901,12 @@ class GraphSearcher:
             anchor_ids,
             hops=self.config.max_hops,
             max_edges=self.config.max_subgraph_edges,
+            allowed_doc_ids=allowed_doc_ids,
         )
-        ranked_ent_map = self.graph_store.get_entities(ranked_node_ids)
+        ranked_ent_map = self.graph_store.get_entities(
+            ranked_node_ids,
+            allowed_doc_ids=allowed_doc_ids,
+        )
         anchor_ents = [ranked_ent_map[eid] for eid in anchor_ids if eid in ranked_ent_map]
         all_ent_map = {e.entity_id: e for e in [*ranked_ent_map.values(), *sub_ents]}
         all_sub_ents = list(all_ent_map.values())
@@ -690,11 +919,14 @@ class GraphSearcher:
         # Project entity PPR scores + connecting edge evidence onto provenance (doc_id, parent_id)
         parent_scores: dict[str, float] = {}
         parent_entity_hits: dict[str, set[str]] = {}
-        provenance_rows = self.graph_store.get_provenance_for_entities(ranked_node_ids)
+        provenance_rows = self.graph_store.get_provenance_for_entities(
+            ranked_node_ids,
+            allowed_doc_ids=allowed_doc_ids,
+        )
         for eid, _did, pid, conf in provenance_rows:
             if pid.endswith("::doc"):
                 continue
-            contribution = node_scores.get(eid, 0.0) * conf
+            contribution = node_scores.get(eid, 0.0) * _idf_w(eid) * conf
             parent_scores[pid] = parent_scores.get(pid, 0.0) + contribution
             parent_entity_hits.setdefault(pid, set()).add(eid)
 
@@ -702,10 +934,13 @@ class GraphSearcher:
         ranked_set = set(ranked_node_ids)
         for rel in sub_rels:
             if rel.source_id in ranked_set and rel.target_id in ranked_set:
+                src_mass = node_scores.get(rel.source_id, 0.0) * _idf_w(rel.source_id)
+                dst_mass = node_scores.get(rel.target_id, 0.0) * _idf_w(rel.target_id)
                 edge_bonus = (
                     0.5
-                    * (node_scores.get(rel.source_id, 0.0) + node_scores.get(rel.target_id, 0.0))
-                    * min(3.0, rel.weight)
+                    * (src_mass + dst_mass)
+                    * self._relation_type_multiplier(rel.relation_type)
+                    * min(3.0, math.log1p(max(0.0, rel.weight)))
                 )
                 for pid in rel.parent_ids:
                     if pid.endswith("::doc"):
@@ -713,20 +948,26 @@ class GraphSearcher:
                     parent_scores[pid] = parent_scores.get(pid, 0.0) + edge_bonus
                     parent_entity_hits.setdefault(pid, set()).update([rel.source_id, rel.target_id])
 
-        # Multi-entity co-occurrence bonus rewards bridge parents connecting multiple subgraph nodes
+        # Specificity-weighted multi-entity bridge bonus rewards parents connecting rare nodes
         for pid, hit_set in parent_entity_hits.items():
             if len(hit_set) >= 2:
-                parent_scores[pid] *= 1.0 + 0.15 * min(5, len(hit_set) - 1)
+                avg_idf = sum(_idf_w(e) for e in hit_set) / len(hit_set)
+                parent_scores[pid] *= 1.0 + 0.15 * min(5.0, (len(hit_set) - 1) * min(2.0, avg_idf))
 
         if not parent_scores:
             trace.timings_ms["graph_ms"] = round((time.perf_counter() - t0) * 1000, 2)
             return [], graph_ctx, trace
 
         # Hydrate candidates from ParentStore & apply RetrievalFilter
+        slice_cap = (
+            max(limit * 4, 200)
+            if (filters is not None and filters.fiscal_periods)
+            else max(limit * 3, 120)
+        )
         ordered_pids = [
             pid
             for pid, _ in sorted(parent_scores.items(), key=lambda kv: kv[1], reverse=True)[
-                : max(limit * 3, 120)
+                :slice_cap
             ]
         ]
         parent_map = self.parent_store.get_parents(ordered_pids)
@@ -804,6 +1045,64 @@ class GraphSearcher:
             q_vec,
         )
 
+    def _sanitize_community_for_scope(
+        self,
+        comm: GraphCommunity,
+        prov: list[tuple[str, str, str, float]],
+        allowed_doc_ids: AbstractSet[str],
+    ) -> GraphCommunity | None:
+        """Restrict a mixed-scope community to in-scope docs/entities without leaking metadata."""
+        if comm.doc_ids and set(comm.doc_ids) <= allowed_doc_ids:
+            return comm
+
+        in_scope_doc_set = {did for did in comm.doc_ids if did in allowed_doc_ids}
+        for _eid, did, _pid, _conf in prov:
+            if did in allowed_doc_ids:
+                in_scope_doc_set.add(did)
+        scoped_doc_ids = [did for did in comm.doc_ids if did in in_scope_doc_set]
+        for _eid, did, _pid, _conf in prov:
+            if did in in_scope_doc_set and did not in scoped_doc_ids:
+                scoped_doc_ids.append(did)
+        if not scoped_doc_ids:
+            return None
+
+        eid_scores: dict[str, float] = {}
+        for eid, did, _pid, conf in prov:
+            if did in allowed_doc_ids:
+                eid_scores[eid] = eid_scores.get(eid, 0.0) + conf
+        in_scope_eids = set(eid_scores)
+        scoped_entity_ids = [eid for eid in comm.entity_ids if eid in in_scope_eids]
+        if not scoped_entity_ids:
+            return None
+
+        ranked_eids = sorted(
+            scoped_entity_ids,
+            key=lambda eid: eid_scores.get(eid, 0.0),
+            reverse=True,
+        )
+        ent_map = self.graph_store.get_entities(
+            ranked_eids[:12],
+            allowed_doc_ids=allowed_doc_ids,
+        )
+        scoped_top_names = [ent_map[eid].name for eid in ranked_eids if eid in ent_map][:6]
+        if not scoped_top_names:
+            scoped_top_names = ranked_eids[:6]
+        safe_title = ", ".join(scoped_top_names[:3]) if scoped_top_names else "Scoped Cluster"
+        safe_summary = (
+            f"Scoped cluster covering {', '.join(scoped_top_names)} "
+            f"across {len(scoped_doc_ids)} in-scope document(s)."
+        )
+        return comm.model_copy(
+            update={
+                "title": safe_title,
+                "summary": safe_summary,
+                "entity_ids": scoped_entity_ids,
+                "top_entities": scoped_top_names,
+                "doc_ids": scoped_doc_ids,
+                "size": len(scoped_entity_ids),
+            }
+        )
+
     def search_global(
         self,
         query: str,
@@ -821,6 +1120,11 @@ class GraphSearcher:
             trace.timings_ms["graph_ms"] = 0.0
             return [], GraphContext(), trace
 
+        allowed_doc_ids = self._resolve_allowed_doc_ids(filters)
+        if allowed_doc_ids is not None and not allowed_doc_ids:
+            trace.timings_ms["graph_ms"] = round((time.perf_counter() - t0) * 1000, 2)
+            return [], GraphContext(), trace
+
         q_vec = precomputed_query_vector
         if q_vec is None and self.config.enable_entity_embeddings and self.embedder is not None:
             q_vec = self.embedder.embed_query(query)
@@ -830,6 +1134,7 @@ class GraphSearcher:
             level=level,
             query_vector=q_vec,
             top_k=max(limit * 2, 10),
+            allowed_doc_ids=allowed_doc_ids,
         )
         if not comm_hits and level is not None:
             comm_hits = self.graph_store.search_communities(
@@ -837,10 +1142,8 @@ class GraphSearcher:
                 level=None,
                 query_vector=q_vec,
                 top_k=max(limit * 2, 10),
+                allowed_doc_ids=allowed_doc_ids,
             )
-
-        matched_comms = [c for c, _ in comm_hits[:limit]]
-        graph_ctx = GraphContext(communities=matched_comms)
 
         # Resolve representative provenance ParentChunks for each matched community
         query_tokens = frozenset(tokenize_for_bm25(query))
@@ -848,9 +1151,21 @@ class GraphSearcher:
         parent_budget = max(300, self.config.local_window_chars)
 
         candidates: list[dict[str, Any]] = []
+        resolved_comms: list[GraphCommunity] = []
         seen_parents: set[str] = set()
         for comm, score in comm_hits:
-            prov = self.graph_store.get_provenance_for_entities(comm.entity_ids)
+            prov = self.graph_store.get_provenance_for_entities(
+                comm.entity_ids,
+                allowed_doc_ids=allowed_doc_ids,
+            )
+            if allowed_doc_ids is not None:
+                sanitized = self._sanitize_community_for_scope(comm, prov, allowed_doc_ids)
+                if sanitized is None:
+                    continue
+                effective_comm = sanitized
+            else:
+                effective_comm = comm
+
             parent_counts: dict[str, float] = {}
             for _eid, _did, pid, conf in prov:
                 if pid.endswith("::doc"):
@@ -875,11 +1190,12 @@ class GraphSearcher:
 
             if chosen_parent is not None:
                 seen_parents.add(chosen_parent.parent_id)
-                prefix = f"[Graph Community: {comm.title}] {comm.summary}\n\n"
+                resolved_comms.append(effective_comm)
+                prefix = f"[Graph Community: {effective_comm.title}] {effective_comm.summary}\n\n"
                 focused_parent, win_start, win_end = select_focused_passage_window_with_span(
                     chosen_parent.text,
                     query,
-                    anchor_terms=comm.top_entities,
+                    anchor_terms=effective_comm.top_entities,
                     max_chars=parent_budget,
                     precomputed_query_tokens=query_tokens,
                     precomputed_query_lower=query_lower,
@@ -889,7 +1205,7 @@ class GraphSearcher:
                 )
                 candidates.append(
                     {
-                        "child_id": f"community::{comm.community_id}",
+                        "child_id": f"community::{effective_comm.community_id}",
                         "parent_id": chosen_parent.parent_id,
                         "doc_id": chosen_parent.doc_id,
                         "child_text": prefix + focused_parent,
@@ -899,21 +1215,28 @@ class GraphSearcher:
                         "stage_scores": {"community_score": round(score, 6)},
                     }
                 )
-            elif filters is None or filters.is_empty():
-                # Synthetic community-level candidate when no parent matched
-                doc_id = comm.doc_ids[0] if comm.doc_ids else comm.community_id
+            elif allowed_doc_ids is None:
+                # Synthetic community-level candidate when no parent matched (unfiltered only)
+                resolved_comms.append(effective_comm)
+                doc_id = (
+                    effective_comm.doc_ids[0]
+                    if effective_comm.doc_ids
+                    else effective_comm.community_id
+                )
                 candidates.append(
                     {
-                        "child_id": f"community::{comm.community_id}",
+                        "child_id": f"community::{effective_comm.community_id}",
                         "parent_id": "",
                         "doc_id": doc_id,
-                        "child_text": f"[Graph Community: {comm.title}] {comm.summary}",
+                        "child_text": (
+                            f"[Graph Community: {effective_comm.title}] {effective_comm.summary}"
+                        ),
                         "score": round(score, 6),
                         "source": "graph_global",
                         "metadata": DocumentMetadata(
                             doc_id=doc_id,
-                            title=comm.title,
-                            source_path=f"graph://{comm.community_id}",
+                            title=effective_comm.title,
+                            source_path=f"graph://{effective_comm.community_id}",
                             file_format="graph_community",
                         ),
                         "stage_scores": {"community_score": round(score, 6)},
@@ -922,6 +1245,7 @@ class GraphSearcher:
             if len(candidates) >= limit:
                 break
 
+        graph_ctx = GraphContext(communities=resolved_comms[:limit])
         trace.graph_top10 = [str(c["doc_id"]) for c in candidates[:10]]
         trace.graph_doc_ids = list(dict.fromkeys(str(c["doc_id"]) for c in candidates))
         trace.timings_ms["graph_ms"] = round((time.perf_counter() - t0) * 1000, 2)

@@ -217,6 +217,12 @@ graph:
   max_parents_for_llm_per_doc: 40
   max_hops: 2
   ppr_alpha: 0.85
+  ppr_entity_idf_power: 1.0           # Smooth entity IDF exponent in PPR personalization & projection
+  ppr_hub_degree_penalty: 1.0         # Symmetric log-degree hub edge conductance damping in PPR
+  co_mention_edge_weight_factor: 0.35 # Conductance multiplier for generic CO_MENTIONED_WITH edges
+  max_entities_per_scope: 10          # Max non-period entities linked pairwise per local sub-section
+  primary_org_anchor_confidence: 0.55 # Calibrated mention confidence for subjectless primary_org anchoring
+  primary_org_anchor_edge_weight_scale: 0.65  # Edge weight scale for subjectless primary_org anchoring
   max_anchor_entities: 8
   max_subgraph_entities: 25
   max_subgraph_edges: 40

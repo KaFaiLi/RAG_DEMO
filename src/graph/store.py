@@ -9,6 +9,7 @@ import sqlite3
 import threading
 from collections import deque
 from collections.abc import Iterator
+from collections.abc import Set as AbstractSet
 from pathlib import Path
 from typing import Any, cast
 
@@ -465,7 +466,39 @@ class SQLiteGraphStore:
             self._revision += 1
 
     # ------------------------------------------------------------------ reads & hydration
-    def _hydrate_entities_locked(self, entity_ids: list[str]) -> dict[str, GraphEntity]:
+    def _in_scope_entity_ids_locked(self, allowed_doc_ids: AbstractSet[str]) -> set[str]:
+        if not allowed_doc_ids:
+            return set()
+        in_scope: set[str] = set()
+        doc_list = list(allowed_doc_ids)
+        for i in range(0, len(doc_list), 200):
+            batch = doc_list[i : i + 200]
+            ph = ",".join("?" for _ in batch)
+            for (eid,) in self._conn.execute(
+                f"SELECT DISTINCT entity_id FROM entity_mentions WHERE doc_id IN ({ph})",
+                batch,
+            ).fetchall():
+                in_scope.add(str(eid))
+            for sid, tid in self._conn.execute(
+                f"""
+                SELECT DISTINCT r.source_id, r.target_id
+                FROM relations r
+                JOIN relation_evidence re ON re.relation_id = r.relation_id
+                WHERE re.doc_id IN ({ph})
+                """,
+                batch,
+            ).fetchall():
+                in_scope.add(str(sid))
+                in_scope.add(str(tid))
+        return in_scope
+
+    def _hydrate_entities_locked(
+        self,
+        entity_ids: list[str],
+        allowed_doc_ids: AbstractSet[str] | None = None,
+    ) -> dict[str, GraphEntity]:
+        if allowed_doc_ids is not None and not allowed_doc_ids:
+            return {}
         unique_ids = list(dict.fromkeys(entity_ids))
         if not unique_ids:
             return {}
@@ -485,24 +518,58 @@ class SQLiteGraphStore:
             ).fetchall():
                 alias_map.setdefault(str(eid), []).append(str(al))
             mention_stats: dict[str, tuple[int, int]] = {}
-            for eid, dcnt, mcnt in self._conn.execute(
-                f"SELECT entity_id, COUNT(DISTINCT doc_id), COUNT(*) "
-                f"FROM entity_mentions WHERE entity_id IN ({ph}) GROUP BY entity_id",
-                batch,
-            ).fetchall():
-                mention_stats[str(eid)] = (int(dcnt), int(mcnt))
             degree_map: dict[str, int] = {}
-            for eid, deg in self._conn.execute(
-                f"""
-                SELECT eid, COUNT(*) FROM (
-                    SELECT source_id AS eid FROM relations WHERE source_id IN ({ph})
-                    UNION ALL
-                    SELECT target_id AS eid FROM relations WHERE target_id IN ({ph})
-                ) GROUP BY eid
-                """,
-                batch + batch,
-            ).fetchall():
-                degree_map[str(eid)] = int(deg)
+            if allowed_doc_ids is None:
+                for eid, dcnt, mcnt in self._conn.execute(
+                    f"SELECT entity_id, COUNT(DISTINCT doc_id), COUNT(*) "
+                    f"FROM entity_mentions WHERE entity_id IN ({ph}) GROUP BY entity_id",
+                    batch,
+                ).fetchall():
+                    mention_stats[str(eid)] = (int(dcnt), int(mcnt))
+                for eid, deg in self._conn.execute(
+                    f"""
+                    SELECT eid, COUNT(*) FROM (
+                        SELECT source_id AS eid FROM relations WHERE source_id IN ({ph})
+                        UNION ALL
+                        SELECT target_id AS eid FROM relations WHERE target_id IN ({ph})
+                    ) GROUP BY eid
+                    """,
+                    batch + batch,
+                ).fetchall():
+                    degree_map[str(eid)] = int(deg)
+            else:
+                scoped_docs: dict[str, set[str]] = {}
+                scoped_counts: dict[str, int] = {}
+                for eid, did in self._conn.execute(
+                    f"SELECT entity_id, doc_id FROM entity_mentions WHERE entity_id IN ({ph})",
+                    batch,
+                ).fetchall():
+                    did_s = str(did)
+                    if did_s in allowed_doc_ids:
+                        eid_s = str(eid)
+                        scoped_docs.setdefault(eid_s, set()).add(did_s)
+                        scoped_counts[eid_s] = scoped_counts.get(eid_s, 0) + 1
+                for eid_s, cnt in scoped_counts.items():
+                    mention_stats[eid_s] = (len(scoped_docs[eid_s]), cnt)
+
+                batch_set = set(batch)
+                qualifying_rels: dict[str, tuple[str, str]] = {}
+                for rid, sid, tid, did in self._conn.execute(
+                    f"""
+                    SELECT r.relation_id, r.source_id, r.target_id, re.doc_id
+                    FROM relations r
+                    JOIN relation_evidence re ON re.relation_id = r.relation_id
+                    WHERE r.source_id IN ({ph}) OR r.target_id IN ({ph})
+                    """,
+                    batch + batch,
+                ).fetchall():
+                    if str(did) in allowed_doc_ids:
+                        qualifying_rels[str(rid)] = (str(sid), str(tid))
+                for sid_s, tid_s in qualifying_rels.values():
+                    if sid_s in batch_set:
+                        degree_map[sid_s] = degree_map.get(sid_s, 0) + 1
+                    if tid_s in batch_set:
+                        degree_map[tid_s] = degree_map.get(tid_s, 0) + 1
 
             for eid, name, etype, desc, meta_json in rows:
                 eid_s = str(eid)
@@ -520,7 +587,13 @@ class SQLiteGraphStore:
                 )
         return out
 
-    def _hydrate_relations_locked(self, relation_ids: list[str]) -> dict[str, GraphRelation]:
+    def _hydrate_relations_locked(
+        self,
+        relation_ids: list[str],
+        allowed_doc_ids: AbstractSet[str] | None = None,
+    ) -> dict[str, GraphRelation]:
+        if allowed_doc_ids is not None and not allowed_doc_ids:
+            return {}
         unique_ids = list(dict.fromkeys(relation_ids))
         if not unique_ids:
             return {}
@@ -536,25 +609,33 @@ class SQLiteGraphStore:
             ev_docs: dict[str, list[str]] = {}
             ev_parents: dict[str, list[str]] = {}
             ev_fp: dict[str, str | None] = {}
-            for rid, did, pid, fp in self._conn.execute(
-                f"SELECT relation_id, doc_id, parent_id, fiscal_period "
+            ev_weights: dict[str, float] = {}
+            for rid, did, pid, fp, conf in self._conn.execute(
+                f"SELECT relation_id, doc_id, parent_id, fiscal_period, confidence "
                 f"FROM relation_evidence WHERE relation_id IN ({ph})",
                 batch,
             ).fetchall():
+                did_s = str(did)
+                if allowed_doc_ids is not None and did_s not in allowed_doc_ids:
+                    continue
                 rid_s = str(rid)
-                ev_docs.setdefault(rid_s, []).append(str(did))
+                ev_docs.setdefault(rid_s, []).append(did_s)
                 ev_parents.setdefault(rid_s, []).append(str(pid))
+                ev_weights[rid_s] = ev_weights.get(rid_s, 0.0) + float(conf)
                 if fp and rid_s not in ev_fp:
                     ev_fp[rid_s] = str(fp)
             for rid, sid, tid, rtype, desc, weight in rows:
                 rid_s = str(rid)
+                if allowed_doc_ids is not None and rid_s not in ev_docs:
+                    continue
+                eff_weight = ev_weights[rid_s] if allowed_doc_ids is not None else float(weight)
                 out[rid_s] = GraphRelation(
                     relation_id=rid_s,
                     source_id=str(sid),
                     target_id=str(tid),
                     relation_type=str(rtype),
                     description=str(desc),
-                    weight=round(float(weight), 4),
+                    weight=round(eff_weight, 4),
                     doc_ids=sorted(set(ev_docs.get(rid_s, []))),
                     parent_ids=sorted(set(ev_parents.get(rid_s, []))),
                     fiscal_period=ev_fp.get(rid_s),
@@ -565,9 +646,13 @@ class SQLiteGraphStore:
         with self._lock:
             return self._hydrate_entities_locked([entity_id]).get(entity_id)
 
-    def get_entities(self, entity_ids: list[str]) -> dict[str, GraphEntity]:
+    def get_entities(
+        self,
+        entity_ids: list[str],
+        allowed_doc_ids: AbstractSet[str] | None = None,
+    ) -> dict[str, GraphEntity]:
         with self._lock:
-            return self._hydrate_entities_locked(entity_ids)
+            return self._hydrate_entities_locked(entity_ids, allowed_doc_ids=allowed_doc_ids)
 
     def list_entities(self, entity_type: EntityType | None = None) -> list[GraphEntity]:
         with self._lock:
@@ -590,12 +675,21 @@ class SQLiteGraphStore:
         entity_type: EntityType | None = None,
         query_vector: list[float] | None = None,
         top_k: int = 8,
+        allowed_doc_ids: AbstractSet[str] | None = None,
     ) -> list[tuple[GraphEntity, float]]:
         """Hybrid entity resolution combining exact alias lookup, FTS5 BM25 & dense cosine."""
+        if allowed_doc_ids is not None and not allowed_doc_ids:
+            return []
         norm_q = normalize_alias(query)
         scores: dict[str, float] = {}
 
         with self._lock:
+            scoped_eids: set[str] | None = None
+            if allowed_doc_ids is not None:
+                scoped_eids = self._in_scope_entity_ids_locked(allowed_doc_ids)
+                if not scoped_eids:
+                    return []
+
             # 1. Direct entity_id or exact alias match
             if norm_q:
                 for (eid,) in self._conn.execute(
@@ -621,12 +715,17 @@ class SQLiteGraphStore:
                 params: list[object] = [fts_expr]
                 if entity_type:
                     params.append(entity_type)
-                params.append(max(20, top_k * 4))
+                fts_limit = max(200, top_k * 20) if scoped_eids is not None else max(20, top_k * 4)
+                params.append(fts_limit)
                 rows = self._conn.execute(sql, params).fetchall()
-                for rank_idx, (eid, _bm25) in enumerate(rows):
-                    fts_score = 0.75 / (1.0 + 0.15 * rank_idx)
+                rank_idx = 0
+                for eid, _bm25 in rows:
                     eid_s = str(eid)
+                    if scoped_eids is not None and eid_s not in scoped_eids:
+                        continue
+                    fts_score = 0.75 / (1.0 + 0.15 * rank_idx)
                     scores[eid_s] = scores.get(eid_s, 0.0) + fts_score
+                    rank_idx += 1
 
             # 3. Dense cosine similarity over stored L2-normalized float32 embeddings
             if query_vector:
@@ -641,6 +740,8 @@ class SQLiteGraphStore:
                     sql_emb += " AND entity_type = ?"
                     emb_params.append(entity_type)
                 emb_rows = self._conn.execute(sql_emb, emb_params).fetchall()
+                if scoped_eids is not None:
+                    emb_rows = [r for r in emb_rows if str(r[0]) in scoped_eids]
                 if emb_rows:
                     eids = [str(r[0]) for r in emb_rows]
                     mat = np.vstack([np.frombuffer(r[1], dtype=np.float32) for r in emb_rows])
@@ -656,18 +757,25 @@ class SQLiteGraphStore:
             # Apply entity_type filter if direct/alias matches slipped in
             if entity_type and scores:
                 cand_ids = list(scores.keys())
-                ph = ",".join("?" for _ in cand_ids)
-                valid = {
-                    str(r[0])
-                    for r in self._conn.execute(
+                valid: set[str] = set()
+                for i in range(0, len(cand_ids), 200):
+                    batch_c = cand_ids[i : i + 200]
+                    ph = ",".join("?" for _ in batch_c)
+                    for (eid,) in self._conn.execute(
                         f"SELECT entity_id FROM entities WHERE entity_id IN ({ph}) AND entity_type = ?",
-                        [*cand_ids, entity_type],
-                    ).fetchall()
-                }
+                        [*batch_c, entity_type],
+                    ).fetchall():
+                        valid.add(str(eid))
                 scores = {k: v for k, v in scores.items() if k in valid}
 
+            if scoped_eids is not None:
+                scores = {k: v for k, v in scores.items() if k in scoped_eids}
+
             ordered = sorted(scores.items(), key=lambda kv: kv[1], reverse=True)[:top_k]
-            hydrated = self._hydrate_entities_locked([eid for eid, _ in ordered])
+            hydrated = self._hydrate_entities_locked(
+                [eid for eid, _ in ordered],
+                allowed_doc_ids=allowed_doc_ids,
+            )
             return [(hydrated[eid], round(score, 5)) for eid, score in ordered if eid in hydrated]
 
     def get_neighbors(
@@ -676,9 +784,12 @@ class SQLiteGraphStore:
         relation_types: list[str] | None = None,
         hops: int = 1,
         max_edges: int = 40,
+        allowed_doc_ids: AbstractSet[str] | None = None,
     ) -> tuple[list[GraphEntity], list[GraphRelation]]:
         """Deterministic 1-to-3 hop neighborhood traversal returning nodes & provenance edges."""
         if not entity_ids:
+            return [], []
+        if allowed_doc_ids is not None and not allowed_doc_ids:
             return [], []
         max_h = max(1, min(3, hops))
         norm_rel_types = (
@@ -688,6 +799,21 @@ class SQLiteGraphStore:
         )
 
         with self._lock:
+            scoped_rel_w: dict[str, float] | None = None
+            if allowed_doc_ids is not None:
+                scoped_rel_w = {}
+                doc_list = list(allowed_doc_ids)
+                for i in range(0, len(doc_list), 200):
+                    batch_docs = doc_list[i : i + 200]
+                    dph = ",".join("?" for _ in batch_docs)
+                    for rid, w_sum in self._conn.execute(
+                        f"SELECT relation_id, SUM(confidence) FROM relation_evidence "
+                        f"WHERE doc_id IN ({dph}) GROUP BY relation_id",
+                        batch_docs,
+                    ).fetchall():
+                        rid_s = str(rid)
+                        scoped_rel_w[rid_s] = scoped_rel_w.get(rid_s, 0.0) + float(w_sum)
+
             visited_nodes: set[str] = set(entity_ids)
             frontier: set[str] = set(entity_ids)
             found_rel_ids: dict[str, float] = {}
@@ -708,18 +834,30 @@ class SQLiteGraphStore:
                 for i in range(0, len(f_list), 200):
                     batch = f_list[i : i + 200]
                     ph = ",".join("?" for _ in batch)
-                    params: list[object] = [*batch, *batch, *rel_params, row_cap]
-                    for rid, sid, tid, weight in self._conn.execute(
-                        f"""
-                        SELECT relation_id, source_id, target_id, weight
-                        FROM relations
-                        WHERE (source_id IN ({ph}) OR target_id IN ({ph})){rel_clause}
-                        ORDER BY weight DESC
-                        LIMIT ?
-                        """,
-                        params,
-                    ).fetchall():
-                        hop_rows.append((str(rid), str(sid), str(tid), float(weight)))
+                    if scoped_rel_w is None:
+                        params: list[object] = [*batch, *batch, *rel_params, row_cap]
+                        sql_hop = (
+                            f"SELECT relation_id, source_id, target_id, weight "
+                            f"FROM relations "
+                            f"WHERE (source_id IN ({ph}) OR target_id IN ({ph})){rel_clause} "
+                            f"ORDER BY weight DESC LIMIT ?"
+                        )
+                    else:
+                        params = [*batch, *batch, *rel_params]
+                        sql_hop = (
+                            f"SELECT relation_id, source_id, target_id, weight "
+                            f"FROM relations "
+                            f"WHERE (source_id IN ({ph}) OR target_id IN ({ph})){rel_clause}"
+                        )
+                    for rid, sid, tid, weight in self._conn.execute(sql_hop, params).fetchall():
+                        rid_s = str(rid)
+                        if scoped_rel_w is not None:
+                            if rid_s not in scoped_rel_w:
+                                continue
+                            eff_w = scoped_rel_w[rid_s]
+                        else:
+                            eff_w = float(weight)
+                        hop_rows.append((rid_s, str(sid), str(tid), eff_w))
 
                 hop_rows.sort(key=lambda item: item[3], reverse=True)
                 next_frontier: set[str] = set()
@@ -737,15 +875,22 @@ class SQLiteGraphStore:
                     :max_edges
                 ]
             ]
-            rel_map = self._hydrate_relations_locked(top_rel_ids)
+            rel_map = self._hydrate_relations_locked(top_rel_ids, allowed_doc_ids=allowed_doc_ids)
             ordered_rels = [rel_map[rid] for rid in top_rel_ids if rid in rel_map]
 
-            # Include seed nodes + endpoints of selected edges
-            final_node_ids = set(entity_ids)
+            # Include in-scope seed nodes + endpoints of selected edges
+            if allowed_doc_ids is not None:
+                in_scope_eids = self._in_scope_entity_ids_locked(allowed_doc_ids)
+                final_node_ids = {eid for eid in entity_ids if eid in in_scope_eids}
+            else:
+                final_node_ids = set(entity_ids)
             for rel in ordered_rels:
                 final_node_ids.add(rel.source_id)
                 final_node_ids.add(rel.target_id)
-            ent_map = self._hydrate_entities_locked(sorted(final_node_ids))
+            ent_map = self._hydrate_entities_locked(
+                sorted(final_node_ids),
+                allowed_doc_ids=allowed_doc_ids,
+            )
             ordered_ents = sorted(
                 ent_map.values(),
                 key=lambda e: (e.entity_id not in entity_ids, -e.degree, -e.doc_count, e.entity_id),
@@ -757,19 +902,58 @@ class SQLiteGraphStore:
         source_id: str,
         target_id: str,
         max_hops: int = 3,
+        allowed_doc_ids: AbstractSet[str] | None = None,
     ) -> tuple[list[GraphEntity], list[GraphRelation]]:
         """Find shortest undirected entity path up to ``max_hops`` with connecting edge provenance."""
+        if allowed_doc_ids is not None and not allowed_doc_ids:
+            return [], []
         if source_id == target_id:
-            ent = self.get_entity(source_id)
-            return ([ent] if ent else []), []
+            if allowed_doc_ids is None:
+                ent = self.get_entity(source_id)
+                return ([ent] if ent else []), []
+            with self._lock:
+                if source_id not in self._in_scope_entity_ids_locked(allowed_doc_ids):
+                    return [], []
+                ent = self._hydrate_entities_locked(
+                    [source_id], allowed_doc_ids=allowed_doc_ids
+                ).get(source_id)
+                return ([ent] if ent else []), []
 
         max_h = max(1, min(5, max_hops))
         with self._lock:
             # Lightweight BFS over relations table directly (no full graph export required)
             adj: dict[str, list[tuple[str, str]]] = {}
-            for rid, sid, tid in self._conn.execute(
-                "SELECT relation_id, source_id, target_id FROM relations"
-            ).fetchall():
+            if allowed_doc_ids is None:
+                rel_rows = self._conn.execute(
+                    "SELECT relation_id, source_id, target_id FROM relations"
+                ).fetchall()
+            else:
+                scoped_rel_ids: set[str] = set()
+                doc_list = list(allowed_doc_ids)
+                for i in range(0, len(doc_list), 200):
+                    batch_docs = doc_list[i : i + 200]
+                    dph = ",".join("?" for _ in batch_docs)
+                    for (rid,) in self._conn.execute(
+                        f"SELECT DISTINCT relation_id FROM relation_evidence WHERE doc_id IN ({dph})",
+                        batch_docs,
+                    ).fetchall():
+                        scoped_rel_ids.add(str(rid))
+                if not scoped_rel_ids:
+                    return [], []
+                rel_rows = []
+                rid_list = list(scoped_rel_ids)
+                for i in range(0, len(rid_list), 200):
+                    batch_rids = rid_list[i : i + 200]
+                    rph = ",".join("?" for _ in batch_rids)
+                    rel_rows.extend(
+                        self._conn.execute(
+                            f"SELECT relation_id, source_id, target_id FROM relations "
+                            f"WHERE relation_id IN ({rph})",
+                            batch_rids,
+                        ).fetchall()
+                    )
+
+            for rid, sid, tid in rel_rows:
                 sid_s, tid_s, rid_s = str(sid), str(tid), str(rid)
                 adj.setdefault(sid_s, []).append((tid_s, rid_s))
                 adj.setdefault(tid_s, []).append((sid_s, rid_s))
@@ -798,8 +982,8 @@ class SQLiteGraphStore:
 
             if not found_nodes:
                 return [], []
-            ent_map = self._hydrate_entities_locked(found_nodes)
-            rel_map = self._hydrate_relations_locked(found_edges)
+            ent_map = self._hydrate_entities_locked(found_nodes, allowed_doc_ids=allowed_doc_ids)
+            rel_map = self._hydrate_relations_locked(found_edges, allowed_doc_ids=allowed_doc_ids)
             return (
                 [ent_map[nid] for nid in found_nodes if nid in ent_map],
                 [rel_map[rid] for rid in found_edges if rid in rel_map],
@@ -808,8 +992,11 @@ class SQLiteGraphStore:
     def get_provenance_for_entities(
         self,
         entity_ids: list[str],
+        allowed_doc_ids: AbstractSet[str] | None = None,
     ) -> list[tuple[str, str, str, float]]:
         """Return ``(entity_id, doc_id, parent_id, confidence)`` provenance rows."""
+        if allowed_doc_ids is not None and not allowed_doc_ids:
+            return []
         unique_ids = list(dict.fromkeys(entity_ids))
         if not unique_ids:
             return []
@@ -823,7 +1010,10 @@ class SQLiteGraphStore:
                     f"FROM entity_mentions WHERE entity_id IN ({ph})",
                     batch,
                 ).fetchall():
-                    rows_out.append((str(eid), str(did), str(pid), float(conf)))
+                    did_s = str(did)
+                    if allowed_doc_ids is not None and did_s not in allowed_doc_ids:
+                        continue
+                    rows_out.append((str(eid), did_s, str(pid), float(conf)))
         return rows_out
 
     # ------------------------------------------------------------------ embeddings & communities
@@ -925,10 +1115,32 @@ class SQLiteGraphStore:
         level: int | None = None,
         query_vector: list[float] | None = None,
         top_k: int = 6,
+        allowed_doc_ids: AbstractSet[str] | None = None,
+        require_subset: bool = False,
     ) -> list[tuple[GraphCommunity, float]]:
         """Hybrid FTS5 + dense cosine search over precomputed community summaries."""
+        if allowed_doc_ids is not None and not allowed_doc_ids:
+            return []
         scores: dict[str, float] = {}
         with self._lock:
+            allowed_cids: set[str] | None = None
+            if allowed_doc_ids is not None:
+                allowed_cids = set()
+                for cid, docs_json in self._conn.execute(
+                    "SELECT community_id, doc_ids_json FROM communities"
+                ).fetchall():
+                    doc_ids_raw = json.loads(docs_json) if docs_json else []
+                    doc_set = {str(d) for d in doc_ids_raw}
+                    if not doc_set:
+                        continue
+                    if require_subset:
+                        if doc_set <= allowed_doc_ids:
+                            allowed_cids.add(str(cid))
+                    elif doc_set & allowed_doc_ids:
+                        allowed_cids.add(str(cid))
+                if not allowed_cids:
+                    return []
+
             fts_expr = _fts_query(query)
             if fts_expr:
                 sql = (
@@ -942,9 +1154,15 @@ class SQLiteGraphStore:
                 params: list[object] = [fts_expr]
                 if level is not None:
                     params.append(level)
-                params.append(max(20, top_k * 3))
-                for idx, (cid, _rk) in enumerate(self._conn.execute(sql, params).fetchall()):
-                    scores[str(cid)] = scores.get(str(cid), 0.0) + 0.75 / (1.0 + 0.15 * idx)
+                fts_limit = max(200, top_k * 20) if allowed_cids is not None else max(20, top_k * 3)
+                params.append(fts_limit)
+                rank_idx = 0
+                for cid, _rk in self._conn.execute(sql, params).fetchall():
+                    cid_s = str(cid)
+                    if allowed_cids is not None and cid_s not in allowed_cids:
+                        continue
+                    scores[cid_s] = scores.get(cid_s, 0.0) + 0.75 / (1.0 + 0.15 * rank_idx)
+                    rank_idx += 1
 
             if query_vector:
                 q_arr = _normalize_query_vec(query_vector)
@@ -958,6 +1176,8 @@ class SQLiteGraphStore:
                     sql_emb += " AND level = ?"
                     emb_params.append(level)
                 emb_rows = self._conn.execute(sql_emb, emb_params).fetchall()
+                if allowed_cids is not None:
+                    emb_rows = [r for r in emb_rows if str(r[0]) in allowed_cids]
                 if emb_rows:
                     cids = [str(r[0]) for r in emb_rows]
                     mat = np.vstack([np.frombuffer(r[1], dtype=np.float32) for r in emb_rows])
@@ -967,6 +1187,9 @@ class SQLiteGraphStore:
                         if sim > 0.05:
                             scores[cid] = scores.get(cid, 0.0) + 0.85 * sim
 
+            if allowed_cids is not None:
+                scores = {k: v for k, v in scores.items() if k in allowed_cids}
+
             # Fallback to highest-ranked communities if query had no FTS/dense matches
             if not scores:
                 sql_fb = "SELECT community_id, rank_score FROM communities "
@@ -974,10 +1197,17 @@ class SQLiteGraphStore:
                 if level is not None:
                     sql_fb += "WHERE level = ? "
                     fb_params.append(level)
-                sql_fb += "ORDER BY rank_score DESC, size DESC LIMIT ?"
-                fb_params.append(top_k)
+                sql_fb += "ORDER BY rank_score DESC, size DESC"
+                if allowed_cids is None:
+                    sql_fb += " LIMIT ?"
+                    fb_params.append(top_k)
                 for cid, rk in self._conn.execute(sql_fb, fb_params).fetchall():
-                    scores[str(cid)] = max(0.01, float(rk) * 0.1)
+                    cid_s = str(cid)
+                    if allowed_cids is not None and cid_s not in allowed_cids:
+                        continue
+                    scores[cid_s] = max(0.01, float(rk) * 0.1)
+                    if len(scores) >= top_k:
+                        break
 
             ordered = sorted(scores.items(), key=lambda kv: kv[1], reverse=True)[:top_k]
             if not ordered:
@@ -1041,31 +1271,81 @@ class SQLiteGraphStore:
         g: nx.Graph = nx.Graph()
         excluded = {t.upper() for t in (exclude_types or set())}
         with self._lock:
+            node_docs_map: dict[str, set[str]] = {}
+            all_doc_ids: set[str] = set()
+            for eid, did in self._conn.execute(
+                "SELECT entity_id, doc_id FROM entity_mentions"
+            ).fetchall():
+                did_s = str(did)
+                node_docs_map.setdefault(str(eid), set()).add(did_s)
+                all_doc_ids.add(did_s)
+
+            rel_doc_weights: dict[str, dict[str, float]] = {}
+            for rid, did, w_sum in self._conn.execute(
+                "SELECT relation_id, doc_id, SUM(confidence) FROM relation_evidence "
+                "GROUP BY relation_id, doc_id"
+            ).fetchall():
+                did_s = str(did)
+                rel_doc_weights.setdefault(str(rid), {})[did_s] = float(w_sum)
+                all_doc_ids.add(did_s)
+
+            rel_rows = self._conn.execute(
+                "SELECT relation_id, source_id, target_id, relation_type, weight FROM relations"
+            ).fetchall()
+            for rid, sid, tid, _rtype, _weight in rel_rows:
+                r_docs = rel_doc_weights.get(str(rid))
+                if r_docs:
+                    node_docs_map.setdefault(str(sid), set()).update(r_docs.keys())
+                    node_docs_map.setdefault(str(tid), set()).update(r_docs.keys())
+
+            g.graph["total_docs"] = len(all_doc_ids)
+
             for eid, name, etype in self._conn.execute(
                 "SELECT entity_id, name, entity_type FROM entities"
             ).fetchall():
                 etype_s = str(etype).upper()
                 if etype_s in excluded:
                     continue
-                g.add_node(str(eid), name=str(name), entity_type=etype_s)
+                eid_s = str(eid)
+                ndocs = frozenset(node_docs_map.get(eid_s, ()))
+                g.add_node(
+                    eid_s,
+                    name=str(name),
+                    entity_type=etype_s,
+                    doc_ids=ndocs,
+                    doc_count=len(ndocs),
+                )
 
-            for rid, sid, tid, rtype, weight in self._conn.execute(
-                "SELECT relation_id, source_id, target_id, relation_type, weight FROM relations"
-            ).fetchall():
+            for rid, sid, tid, rtype, weight in rel_rows:
                 sid_s, tid_s = str(sid), str(tid)
                 if sid_s in g and tid_s in g and sid_s != tid_s:
                     w = max(0.1, float(weight))
+                    rid_s = str(rid)
+                    rtype_s = str(rtype)
+                    r_doc_w = dict(rel_doc_weights.get(rid_s, {}))
+                    r_doc_set = frozenset(r_doc_w.keys())
+                    rel_entry: tuple[str, str, dict[str, float], float] = (
+                        rid_s,
+                        rtype_s,
+                        r_doc_w,
+                        w,
+                    )
                     if g.has_edge(sid_s, tid_s):
-                        g[sid_s][tid_s]["weight"] += w
-                        g[sid_s][tid_s]["relation_ids"].append(str(rid))
-                        g[sid_s][tid_s]["relation_types"].add(str(rtype))
+                        edge = g[sid_s][tid_s]
+                        edge["weight"] += w
+                        edge["relation_ids"].append(rid_s)
+                        edge["relation_types"].add(rtype_s)
+                        edge["doc_ids"] = edge["doc_ids"] | r_doc_set
+                        edge["edge_relations"].append(rel_entry)
                     else:
                         g.add_edge(
                             sid_s,
                             tid_s,
                             weight=w,
-                            relation_ids=[str(rid)],
-                            relation_types={str(rtype)},
+                            relation_ids=[rid_s],
+                            relation_types={rtype_s},
+                            doc_ids=r_doc_set,
+                            edge_relations=[rel_entry],
                         )
         return g
 
