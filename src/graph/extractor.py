@@ -31,6 +31,129 @@ from src.schemas import (
 logger = logging.getLogger(__name__)
 
 _EMAIL_ADDR_RE = re.compile(r"([A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,})")
+_CITATION_HEADER_RE = re.compile(r"^\[[^\n]{1,200}\]\n")
+_HEADING_LINE_RE = re.compile(r"^#{1,3}\s+\S")
+_LIST_ITEM_RE = re.compile(r"^\s*(?:\d+[.)]|[-*•])\s+")
+_SUBJECT_ENTITY_TYPES: frozenset[str] = frozenset({"ORGANIZATION", "REGULATOR", "PERSON"})
+_TOPIC_ENTITY_TYPES: frozenset[str] = frozenset(
+    {"REGULATION", "FINANCIAL_METRIC", "RISK_FACTOR", "PRODUCT_SEGMENT"}
+)
+
+
+@dataclass(frozen=True)
+class _TextScope:
+    """Structural sub-unit of a ParentChunk with optional active heading context."""
+
+    heading_text: str
+    body_text: str
+
+
+def _is_markdown_table_line(line: str) -> bool:
+    stripped = line.strip()
+    return len(stripped) >= 2 and stripped.startswith("|") and stripped.endswith("|")
+
+
+def _split_prose_block(heading: str, lines: list[str]) -> list[_TextScope]:
+    """Split a prose block into item scopes when it is a substantial multi-item list."""
+    block_text = "\n".join(lines).strip()
+    if not block_text:
+        return []
+
+    intro_lines: list[str] = []
+    items: list[list[str]] = []
+    for line in lines:
+        if _LIST_ITEM_RE.match(line):
+            items.append([line])
+        elif items:
+            items[-1].append(line)
+        else:
+            intro_lines.append(line)
+
+    item_texts = ["\n".join(item).strip() for item in items]
+    if len(item_texts) >= 2 and sum(1 for item in item_texts if len(item) >= 40) >= 2:
+        intro = "\n".join(intro_lines).strip()
+        scopes: list[_TextScope] = []
+        if intro and len(intro) <= 240:
+            for item_text in item_texts:
+                scopes.append(_TextScope(heading_text=heading, body_text=f"{intro}\n{item_text}"))
+            return scopes
+        if intro:
+            scopes.append(_TextScope(heading_text=heading, body_text=intro))
+        for item_text in item_texts:
+            scopes.append(_TextScope(heading_text=heading, body_text=item_text))
+        return scopes
+
+    return [_TextScope(heading_text=heading, body_text=block_text)]
+
+
+def _partition_parent_scopes(text: str) -> list[_TextScope]:
+    """Deterministically partition a ParentChunk into structural co-occurrence scopes."""
+    cleaned = text.replace("\r\n", "\n").lstrip("\n")
+    cleaned = _CITATION_HEADER_RE.sub("", cleaned, count=1)
+    if not cleaned.strip():
+        return []
+
+    sections: list[tuple[str, list[str]]] = []
+    current_heading = ""
+    current_lines: list[str] = []
+    for line in cleaned.split("\n"):
+        if _HEADING_LINE_RE.match(line):
+            if current_heading or any(ln.strip() for ln in current_lines):
+                sections.append((current_heading, current_lines))
+            current_heading = line.lstrip("#").strip()
+            current_lines = []
+        else:
+            current_lines.append(line)
+    if current_heading or any(ln.strip() for ln in current_lines):
+        sections.append((current_heading, current_lines))
+
+    scopes: list[_TextScope] = []
+    for heading, body_lines in sections:
+        if not any(ln.strip() for ln in body_lines):
+            if heading:
+                scopes.append(_TextScope(heading_text="", body_text=heading))
+            continue
+
+        blocks: list[tuple[str, list[str]]] = []
+        block_kind: str | None = None
+        block_lines: list[str] = []
+        for line in body_lines:
+            if not line.strip():
+                if block_kind is not None and block_lines:
+                    blocks.append((block_kind, block_lines))
+                    block_kind = None
+                    block_lines = []
+                continue
+            line_kind = "table" if _is_markdown_table_line(line) else "prose"
+            if block_kind is not None and block_kind != line_kind:
+                blocks.append((block_kind, block_lines))
+                block_lines = []
+            block_kind = line_kind
+            block_lines.append(line)
+        if block_kind is not None and block_lines:
+            blocks.append((block_kind, block_lines))
+
+        idx = 0
+        while idx < len(blocks):
+            kind, lines = blocks[idx]
+            if kind == "prose" and idx + 1 < len(blocks) and blocks[idx + 1][0] == "table":
+                caption = "\n".join(lines).strip()
+                if len(caption) <= 240 and caption.endswith((":", "：")):
+                    table_text = "\n".join(blocks[idx + 1][1]).strip()
+                    scopes.append(
+                        _TextScope(heading_text=heading, body_text=f"{caption}\n{table_text}")
+                    )
+                    idx += 2
+                    continue
+            if kind == "table":
+                table_text = "\n".join(lines).strip()
+                if table_text:
+                    scopes.append(_TextScope(heading_text=heading, body_text=table_text))
+            else:
+                scopes.extend(_split_prose_block(heading, lines))
+            idx += 1
+
+    return scopes
 
 
 class _LLMEntityItem(BaseModel):
@@ -364,60 +487,140 @@ class HybridGraphExtractor:
             )
 
         for parent in parents:
-            parent_hits = self.canonicalizer.extract_catalog_mentions(parent.text)
-            parent_ents: list[GraphEntity] = []
-            for ent, surface in parent_hits:
-                merged = self._merge_entity(entities, ent)
-                parent_ents.append(merged)
-                mentions[(merged.entity_id, parent.parent_id)] = GraphMention(
-                    entity_id=merged.entity_id,
-                    doc_id=doc.doc_id,
-                    parent_id=parent.parent_id,
-                    surface_form=surface,
-                    confidence=1.0,
+            scopes = _partition_parent_scopes(parent.text)
+            for scope in scopes:
+                heading_hits = (
+                    self.canonicalizer.extract_catalog_mentions(scope.heading_text)
+                    if scope.heading_text
+                    else []
                 )
+                body_hits = self.canonicalizer.extract_catalog_mentions(scope.body_text)
 
-            # Anchor primary organization/regulator into every parent that mentions regulations/metrics/risks
-            if (
-                primary_org is not None
-                and all(e.entity_id != primary_org.entity_id for e in parent_ents)
-                and any(
-                    e.entity_type
-                    in {"REGULATION", "FINANCIAL_METRIC", "RISK_FACTOR", "PRODUCT_SEGMENT"}
-                    for e in parent_ents
-                )
-            ):
-                parent_ents.append(primary_org)
-                mentions.setdefault(
-                    (primary_org.entity_id, parent.parent_id),
-                    GraphMention(
-                        entity_id=primary_org.entity_id,
+                body_ents: list[GraphEntity] = []
+                body_seen: set[str] = set()
+                for ent, surface in body_hits:
+                    merged = self._merge_entity(entities, ent)
+                    mentions[(merged.entity_id, parent.parent_id)] = GraphMention(
+                        entity_id=merged.entity_id,
                         doc_id=doc.doc_id,
                         parent_id=parent.parent_id,
-                        surface_form=primary_org.name,
-                        confidence=0.8,
-                    ),
-                )
-
-            # Emit bounded pairwise typed relations within this ParentChunk
-            non_period = [e for e in parent_ents if e.entity_type != "FISCAL_PERIOD"][:12]
-            for i in range(len(non_period)):
-                for j in range(i + 1, len(non_period)):
-                    inferred = _infer_deterministic_relation(non_period[i], non_period[j])
-                    if inferred is None:
-                        continue
-                    src_id, rel_type, dst_id, weight = inferred
-                    self._add_relation(
-                        relations,
-                        source_id=src_id,
-                        relation_type=rel_type,
-                        target_id=dst_id,
-                        doc_id=doc.doc_id,
-                        parent_id=parent.parent_id,
-                        description=f"{non_period[i].name} - {rel_type.lower().replace('_', ' ')} - {non_period[j].name}",
-                        weight=weight,
-                        fiscal_period=meta.fiscal_period,
+                        surface_form=surface,
+                        confidence=1.0,
                     )
+                    if merged.entity_type != "FISCAL_PERIOD" and merged.entity_id not in body_seen:
+                        body_seen.add(merged.entity_id)
+                        body_ents.append(merged)
+                body_ents = body_ents[: self.config.max_entities_per_scope]
+
+                heading_ents: list[GraphEntity] = []
+                heading_seen: set[str] = set()
+                for ent, surface in heading_hits:
+                    merged = self._merge_entity(entities, ent)
+                    mentions[(merged.entity_id, parent.parent_id)] = GraphMention(
+                        entity_id=merged.entity_id,
+                        doc_id=doc.doc_id,
+                        parent_id=parent.parent_id,
+                        surface_form=surface,
+                        confidence=1.0,
+                    )
+                    if (
+                        merged.entity_type != "FISCAL_PERIOD"
+                        and merged.entity_id not in body_seen
+                        and merged.entity_id not in heading_seen
+                    ):
+                        heading_seen.add(merged.entity_id)
+                        heading_ents.append(merged)
+                heading_ents = heading_ents[:4]
+
+                # Emit bounded pairwise typed relations within this structural scope body
+                for i in range(len(body_ents)):
+                    for j in range(i + 1, len(body_ents)):
+                        inferred = _infer_deterministic_relation(body_ents[i], body_ents[j])
+                        if inferred is None:
+                            continue
+                        src_id, rel_type, dst_id, weight = inferred
+                        self._add_relation(
+                            relations,
+                            source_id=src_id,
+                            relation_type=rel_type,
+                            target_id=dst_id,
+                            doc_id=doc.doc_id,
+                            parent_id=parent.parent_id,
+                            description=(
+                                f"{body_ents[i].name} - "
+                                f"{rel_type.lower().replace('_', ' ')} - "
+                                f"{body_ents[j].name}"
+                            ),
+                            weight=weight,
+                            fiscal_period=meta.fiscal_period,
+                        )
+
+                # Emit typed relations from section heading entities to body entities
+                for h_ent in heading_ents:
+                    for b_ent in body_ents:
+                        inferred = _infer_deterministic_relation(h_ent, b_ent)
+                        if inferred is None:
+                            continue
+                        src_id, rel_type, dst_id, weight = inferred
+                        if rel_type == "CO_MENTIONED_WITH":
+                            continue
+                        self._add_relation(
+                            relations,
+                            source_id=src_id,
+                            relation_type=rel_type,
+                            target_id=dst_id,
+                            doc_id=doc.doc_id,
+                            parent_id=parent.parent_id,
+                            description=(
+                                f"{h_ent.name} - "
+                                f"{rel_type.lower().replace('_', ' ')} - "
+                                f"{b_ent.name}"
+                            ),
+                            weight=round(weight * 0.85, 4),
+                            fiscal_period=meta.fiscal_period,
+                        )
+
+                # Calibrated subjectless primary_org anchoring
+                has_explicit_subject = any(
+                    e.entity_type in _SUBJECT_ENTITY_TYPES for e in (*body_ents, *heading_ents)
+                )
+                has_topic_entity = any(e.entity_type in _TOPIC_ENTITY_TYPES for e in body_ents)
+                if primary_org is not None and not has_explicit_subject and has_topic_entity:
+                    mentions.setdefault(
+                        (primary_org.entity_id, parent.parent_id),
+                        GraphMention(
+                            entity_id=primary_org.entity_id,
+                            doc_id=doc.doc_id,
+                            parent_id=parent.parent_id,
+                            surface_form=primary_org.name,
+                            confidence=self.config.primary_org_anchor_confidence,
+                        ),
+                    )
+                    for b_ent in body_ents:
+                        inferred = _infer_deterministic_relation(primary_org, b_ent)
+                        if inferred is None:
+                            continue
+                        src_id, rel_type, dst_id, weight = inferred
+                        if rel_type == "CO_MENTIONED_WITH":
+                            continue
+                        self._add_relation(
+                            relations,
+                            source_id=src_id,
+                            relation_type=rel_type,
+                            target_id=dst_id,
+                            doc_id=doc.doc_id,
+                            parent_id=parent.parent_id,
+                            description=(
+                                f"{primary_org.name} - "
+                                f"{rel_type.lower().replace('_', ' ')} - "
+                                f"{b_ent.name}"
+                            ),
+                            weight=round(
+                                weight * self.config.primary_org_anchor_edge_weight_scale,
+                                4,
+                            ),
+                            fiscal_period=meta.fiscal_period,
+                        )
 
         return DocGraphPayload(
             doc_id=doc.doc_id,

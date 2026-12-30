@@ -397,6 +397,26 @@ class EnterpriseRAGPipeline:
             "graph_deterministic": (
                 self.config.graph.enable_deterministic_extraction if graph_enabled else False
             ),
+            "graph_extraction_schema": (
+                "v2_subsection"
+                if (graph_enabled and self.config.graph.enable_deterministic_extraction)
+                else None
+            ),
+            "graph_max_entities_per_scope": (
+                self.config.graph.max_entities_per_scope
+                if (graph_enabled and self.config.graph.enable_deterministic_extraction)
+                else None
+            ),
+            "graph_primary_org_conf": (
+                self.config.graph.primary_org_anchor_confidence
+                if (graph_enabled and self.config.graph.enable_deterministic_extraction)
+                else None
+            ),
+            "graph_primary_org_edge_scale": (
+                self.config.graph.primary_org_anchor_edge_weight_scale
+                if (graph_enabled and self.config.graph.enable_deterministic_extraction)
+                else None
+            ),
             "graph_llm_enabled": (
                 self.config.graph.enable_llm_extraction if graph_enabled else False
             ),

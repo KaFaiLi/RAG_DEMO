@@ -482,12 +482,19 @@ def test_multi_hop_bridge_retrieval_and_hybrid_graph_fusion(tmp_path: Path) -> N
         assert gctx.anchor_entities[0].entity_id == apex.entity_id
         assert trace.graph_top10
 
-        # Pre-filter enforcement: restricting to company="HKMA" drops doc_a and keeps doc_b
-        filtered_cands, _, _ = searcher.search_local(
+        # Strict pre-filter enforcement: restricting to company="HKMA" never traverses out-of-scope
+        # doc_a (where Apex Holdings lives), while in-scope anchor "LM-2" returns doc_b.
+        filtered_out_of_scope, _, _ = searcher.search_local(
             "Apex Holdings",
             filters=RetrievalFilter(companies=["HKMA"]),
         )
-        assert [c["doc_id"] for c in filtered_cands] == [doc_b.doc_id]
+        assert filtered_out_of_scope == []
+
+        filtered_in_scope, _, _ = searcher.search_local(
+            "LM-2",
+            filters=RetrievalFilter(companies=["HKMA"]),
+        )
+        assert [c["doc_id"] for c in filtered_in_scope] == [doc_b.doc_id]
 
         # 3-way parent-aware RRF fusion boosts overlapping parents and preserves bridge parents
         hybrid_cands = [

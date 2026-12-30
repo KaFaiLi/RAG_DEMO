@@ -258,6 +258,12 @@ class GraphConfig(BaseModel):
     max_parents_for_llm_per_doc: int = 40
     max_hops: int = 2
     ppr_alpha: float = 0.85
+    ppr_entity_idf_power: float = Field(default=1.0, ge=0.0, le=3.0)
+    ppr_hub_degree_penalty: float = Field(default=1.0, ge=0.0, le=2.0)
+    co_mention_edge_weight_factor: float = Field(default=0.35, ge=0.05, le=1.0)
+    max_entities_per_scope: int = Field(default=10, ge=2, le=50)
+    primary_org_anchor_confidence: float = Field(default=0.55, ge=0.1, le=1.0)
+    primary_org_anchor_edge_weight_scale: float = Field(default=0.65, ge=0.1, le=1.0)
     max_anchor_entities: int = 8
     max_subgraph_entities: int = 25
     max_subgraph_edges: int = 40

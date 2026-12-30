@@ -908,7 +908,10 @@ def build_rag_tools(
         def _entity_allowed_docs(entity_ids: list[str]) -> dict[str, set[str]]:
             if not entity_ids:
                 return {}
-            prov = pipeline.graph_store.get_provenance_for_entities(entity_ids)
+            prov = pipeline.graph_store.get_provenance_for_entities(
+                entity_ids,
+                allowed_doc_ids=allowed_docs,
+            )
             mapping: dict[str, set[str]] = {}
             for eid, did, _pid, _conf in prov:
                 if _is_doc_allowed(did):
@@ -916,37 +919,55 @@ def build_rag_tools(
             return mapping
 
         def _resolve_single_entity_id(entity_id_or_name: str) -> str | None:
-            candidate_id: str | None = None
+            if allowed_docs is not None and not allowed_docs:
+                return None
             if pipeline.graph_store.get_entity(entity_id_or_name) is not None:
-                candidate_id = entity_id_or_name
-            else:
-                canon = pipeline.graph_canonicalizer.canonicalize(entity_id_or_name)
-                if pipeline.graph_store.get_entity(canon.entity_id) is not None:
-                    candidate_id = canon.entity_id
-                else:
-                    q_vec = (
-                        pipeline.embedder.embed_query(entity_id_or_name)
-                        if pipeline.config.graph.enable_entity_embeddings
-                        else None
-                    )
-                    matches = pipeline.graph_store.resolve_entities(
-                        entity_id_or_name, query_vector=q_vec, top_k=5
-                    )
-                    if allowed_docs is None:
-                        candidate_id = matches[0][0].entity_id if matches else None
-                    else:
-                        ent_docs = _entity_allowed_docs([e.entity_id for e, _ in matches])
-                        for ent, _ in matches:
-                            if ent_docs.get(ent.entity_id):
-                                candidate_id = ent.entity_id
-                                break
-            if candidate_id is None:
+                if allowed_docs is None:
+                    return entity_id_or_name
+                prov = pipeline.graph_store.get_provenance_for_entities(
+                    [entity_id_or_name],
+                    allowed_doc_ids=allowed_docs,
+                )
+                return (
+                    entity_id_or_name
+                    if any(_is_doc_allowed(did) for _eid, did, _pid, _conf in prov)
+                    else None
+                )
+
+            canon = pipeline.graph_canonicalizer.canonicalize(entity_id_or_name)
+            if pipeline.graph_store.get_entity(canon.entity_id) is not None:
+                if allowed_docs is None:
+                    return canon.entity_id
+                prov = pipeline.graph_store.get_provenance_for_entities(
+                    [canon.entity_id],
+                    allowed_doc_ids=allowed_docs,
+                )
+                return (
+                    canon.entity_id
+                    if any(_is_doc_allowed(did) for _eid, did, _pid, _conf in prov)
+                    else None
+                )
+
+            q_vec = (
+                pipeline.embedder.embed_query(entity_id_or_name)
+                if pipeline.config.graph.enable_entity_embeddings
+                else None
+            )
+            matches = pipeline.graph_store.resolve_entities(
+                entity_id_or_name,
+                query_vector=q_vec,
+                top_k=5,
+                allowed_doc_ids=allowed_docs,
+            )
+            if not matches:
                 return None
-            if allowed_docs is not None and not _entity_allowed_docs([candidate_id]).get(
-                candidate_id
-            ):
-                return None
-            return candidate_id
+            if allowed_docs is None:
+                return matches[0][0].entity_id
+            ent_docs = _entity_allowed_docs([e.entity_id for e, _ in matches])
+            for ent, _ in matches:
+                if ent_docs.get(ent.entity_id):
+                    return ent.entity_id
+            return None
 
         @tool
         def resolve_graph_entity(
@@ -957,6 +978,10 @@ def build_rag_tools(
             """Resolve an organization, regulator, regulation, risk, or metric to canonical graph entity IDs."""
             t0 = time.perf_counter()
             args = {"query": query, "entity_type": entity_type, "top_k": top_k}
+            if allowed_docs is not None and not allowed_docs:
+                out = f"No accessible knowledge graph entities matched '{query}'."
+                _record_trace("resolve_graph_entity", args, t0, out)
+                return out
             q_vec = (
                 pipeline.embedder.embed_query(query)
                 if pipeline.config.graph.enable_entity_embeddings
@@ -970,6 +995,7 @@ def build_rag_tools(
                 entity_type=etype,
                 query_vector=q_vec,
                 top_k=max(1, min(20, top_k * 2 if allowed_docs is not None else top_k)),
+                allowed_doc_ids=allowed_docs,
             )
             if allowed_docs is not None:
                 ent_docs = _entity_allowed_docs([e.entity_id for e, _ in raw_matches])
@@ -1025,6 +1051,7 @@ def build_rag_tools(
                 relation_types=relation_types,
                 hops=max(1, min(2, hops)),
                 max_edges=max(1, min(50, max_edges)),
+                allowed_doc_ids=allowed_docs,
             )
             ent_lookup = {e.entity_id: e for e in ents}
             seed = ent_lookup.get(seed_id)
@@ -1089,7 +1116,10 @@ def build_rag_tools(
                 return out
 
             path_ents, path_rels = pipeline.graph_store.find_shortest_path(
-                src_id, dst_id, max_hops=max(1, min(4, max_hops))
+                src_id,
+                dst_id,
+                max_hops=max(1, min(4, max_hops)),
+                allowed_doc_ids=allowed_docs,
             )
             if not path_ents:
                 out = f"No path found within {max_hops} hops between `{src_id}` and `{dst_id}`."
@@ -1133,6 +1163,10 @@ def build_rag_tools(
             """Search corpus-wide Louvain community summaries for macro/thematic cross-document questions."""
             t0 = time.perf_counter()
             args = {"topic": topic, "level": level, "top_k": top_k}
+            if allowed_docs is not None and not allowed_docs:
+                out = f"No accessible knowledge graph communities found for '{topic}'."
+                _record_trace("search_graph_communities", args, t0, out)
+                return out
             q_vec = (
                 pipeline.embedder.embed_query(topic)
                 if pipeline.config.graph.enable_entity_embeddings
@@ -1143,6 +1177,8 @@ def build_rag_tools(
                 level=level,
                 query_vector=q_vec,
                 top_k=max(1, min(15, top_k * 2 if allowed_docs is not None else top_k)),
+                allowed_doc_ids=allowed_docs,
+                require_subset=True,
             )
             blocks: list[str] = []
             eids: list[str] = []
