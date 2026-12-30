@@ -49,6 +49,10 @@ def test_financial_synonym_expansion_query_only_and_downweighted() -> None:
     dvec = enc.encode_document("Average LTV ratio was 60.8%")
     assert hash_term("loan") not in dvec
 
+    # Serialization round-trips query_synonym_weight alongside query_bigram_weight
+    restored = BM25SparseEncoder.from_dict(enc.to_dict())
+    assert restored.query_synonym_weight == pytest.approx(0.45)
+
 
 def test_query_analyzer_soft_boost_hard_filter_and_adaptive_weights() -> None:
     reg = get_default_registry()

@@ -896,6 +896,7 @@ class BM25SparseEncoder:
             "b": self.b,
             "query_stem_weight": self.query_stem_weight,
             "query_bigram_weight": self.query_bigram_weight,
+            "query_synonym_weight": self.query_synonym_weight,
             "num_docs": self.num_docs,
             "avg_doc_len": self.avg_doc_len,
             "baseline_avg_doc_len": self.baseline_avg_doc_len,
@@ -921,6 +922,9 @@ class BM25SparseEncoder:
             query_stem_weight=float(raw.get("query_stem_weight", cls.DEFAULT_QUERY_STEM_WEIGHT)),
             query_bigram_weight=float(
                 raw.get("query_bigram_weight", cls.DEFAULT_QUERY_BIGRAM_WEIGHT)
+            ),
+            query_synonym_weight=float(
+                raw.get("query_synonym_weight", cls.DEFAULT_QUERY_SYNONYM_WEIGHT)
             ),
         )
         enc.num_docs = int(raw.get("num_docs", 0))

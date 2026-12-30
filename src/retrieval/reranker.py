@@ -60,6 +60,7 @@ class _ScoredCandidate:
     calibrated_score: float
     candidate: dict[str, Any]
     is_overflow: bool = False
+    raw_score: float | None = None
 
 
 def _sigmoid(x: float) -> float:
@@ -213,7 +214,11 @@ def _apply_coarse_score_blend(
     scored: list[_ScoredCandidate],
     blend_weight: float,
 ) -> None:
-    """Optionally blend calibrated reranker score with min-max normalized coarse score."""
+    """Optionally blend calibrated reranker score with min-max normalized coarse score.
+
+    Aligns ``item.score`` with the blended calibrated rank score (preserving the pre-blend
+    score in ``item.raw_score``) so ``RetrievalResult.score`` stays strictly monotonic with rank.
+    """
     if blend_weight <= 0.0 or not scored:
         return
     coarse_vals = [float(item.candidate["score"]) for item in scored]
@@ -223,8 +228,12 @@ def _apply_coarse_score_blend(
     for item in scored:
         c_val = float(item.candidate["score"])
         c_norm = (c_val - lo) / span if span > 1e-12 else 1.0
-        blended_cal = (1.0 - blend_weight) * item.calibrated_score + blend_weight * c_norm
-        item.calibrated_score = max(0.0, min(1.0, blended_cal))
+        blended_cal = max(
+            0.0, min(1.0, (1.0 - blend_weight) * item.calibrated_score + blend_weight * c_norm)
+        )
+        item.raw_score = item.score
+        item.calibrated_score = blended_cal
+        item.score = blended_cal
 
 
 def _needs_adaptive_neighbor_window(parent_chunk: ParentChunk) -> bool:
@@ -382,8 +391,8 @@ class RerankerPipeline:
             _apply_coarse_score_blend(scored, blend_w)
             scored.sort(
                 key=lambda item: (
-                    item.calibrated_score,
                     item.score,
+                    item.raw_score if item.raw_score is not None else item.score,
                     float(item.candidate["score"]),
                 ),
                 reverse=True,
@@ -749,6 +758,8 @@ class RerankerPipeline:
             stage_scores = dict(cand.get("stage_scores", {}))
             if source_label == "reranked":
                 stage_scores["rerank_score"] = round(item.score, 5)
+                if item.raw_score is not None:
+                    stage_scores["rerank_raw_score"] = round(item.raw_score, 5)
                 if effective_provider != "none" and not item.is_overflow:
                     stage_scores["rerank_calibrated_score"] = round(item.calibrated_score, 5)
             if adaptive_expanded:

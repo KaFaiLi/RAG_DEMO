@@ -294,6 +294,11 @@ def test_native_async_arerank_and_coarse_blend_safeguard(tmp_path: Path) -> None
         assert stub_llm.async_calls == 1
         assert stub_llm.sync_calls == 0
         assert [h.doc_id for h in hits] == ["d0", "d1"]
+        assert hits[0].score > hits[1].score
+        assert hits[0].score == pytest.approx(0.805, abs=1e-3)
+        assert hits[1].score == pytest.approx(0.4875, abs=1e-3)
+        assert hits[0].stage_scores["rerank_raw_score"] == pytest.approx(7.0)
+        assert hits[1].stage_scores["rerank_raw_score"] == pytest.approx(7.5)
         assert hits[0].stage_scores["rerank_calibrated_score"] == pytest.approx(0.805, abs=1e-3)
         assert hits[1].stage_scores["rerank_calibrated_score"] == pytest.approx(0.4875, abs=1e-3)
     finally:
