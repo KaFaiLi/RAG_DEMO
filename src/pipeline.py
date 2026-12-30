@@ -687,6 +687,8 @@ class EnterpriseRAGPipeline:
         deduplicator = MinHashDeduplicator(
             jaccard_threshold=prep.dedup_jaccard_threshold,
             num_perm=prep.dedup_num_perm,
+            finance_aware=prep.dedup_finance_aware,
+            numeric_min_jaccard=prep.dedup_numeric_min_jaccard,
         )
         dedup_report_path = self.config.resolve_path(self.config.project.dedup_report_path)
         dedup_report_path.parent.mkdir(parents=True, exist_ok=True)

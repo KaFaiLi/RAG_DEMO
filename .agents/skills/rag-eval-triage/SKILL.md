@@ -18,7 +18,7 @@ For the fast synthetic retrieval CI gate (34 queries incl. PDF/XLSX/PPTX multimo
 uv run python scripts/ci_eval_gate.py --check --markdown-out eval_summary.md
 ```
 
-For the fast synthetic agent/router/verifier CI gate (20 deterministic verifier cases + offline mock agent):
+For the fast synthetic agent/router/verifier CI gate (28 deterministic currency/sign/citation verifier cases + offline mock agent):
 ```powershell
 uv run python scripts/ci_agent_eval_gate.py --check --markdown-out agent_eval_summary.md
 ```
@@ -32,7 +32,9 @@ uv run python scripts/eval_diff.py --current data/eval/reports --baseline <basel
 ## 2. Inspect Channel Complementarity, Dual-Cut Cutoff & `bad_cases.jsonl`
 
 The eval summary now exposes:
-- **Dual-Cut Metrics**: Full-list retrieval (`R@5`, `MRR`, `NDCG@10`, `PHR@5`, `PR@5`, `P-MRR`) alongside serving-cutoff metrics (`CtxP@5`, `Cutoff Doc Loss`, `UnansRej`) via `RerankerPipeline.apply_serving_cutoff(...)`.
+- **Dual-Cut Metrics**: Full-list retrieval (`R@5`, `MRR`, `NDCG@10`, `PHR@5`, `PR@5`, `P-MRR`) alongside serving-cutoff metrics (`CtxP@5`, `Cutoff Doc Loss`, `UnansRej`) via `RerankerPipeline.apply_serving_cutoff(...)` with decoupled `abstention_score_floor`.
+- **Calibration & Selective-Prediction Diagnostics (`CalibrationMetrics`)**: `ECE`, `Brier`, `Hit AUROC`, `Hit PR-AUC`, `Answerability AUROC`, `Optimal τ`, and `Risk-Coverage` curve.
+- **Statistical Rigor**: Paired bootstrap 95% CIs with **Benjamini-Hochberg FDR** (`**` = $q < 0.05$ vs `*` = unadjusted CI excludes 0), `mde_80`, and `low-N` underpowered slice markers (`N < 15`).
 - **Channel Complementarity & Regret (`ChannelDiagnostics`)**: `Oracle HR@5 / R@5 / R@100`, `Unique@10 (D / S / G)`, `Fusion Regret`, `PreCap Regret`, and `Rerank Regret`.
 - **4-Type `BadCaseRecord`** (`failure_type` + `failure_stage` + `passage_stage_attribution`):
 
@@ -46,13 +48,14 @@ The eval summary now exposes:
 | `multi_doc_incomplete` | Partial doc recall on multi-hop/comparative queries (`0 < R@5 < 1`) | `src/retrieval/query_optimizer.py` (`multi_query_mode: "selective"`), `src/retrieval/graph_search.py` (temporal PPR), `reranker.max_chunks_per_doc` |
 | `unanswerable_false_positive` | Unanswerable query survived serving relevance cutoff (`UnansRej`) | `src/retrieval/reranker.py` (`min_relevance_score`, `score_drop_ratio`, `min_keep_top_k`) |
 
-## 3. Systematic Hyperparameter Tuning (Train/Val + Bootstrap CI)
+## 3. Systematic Hyperparameter & Calibration Tuning (Nested Multi-Label K-Fold CV + Bootstrap CI)
 
-Before hand-editing fusion weights, BM25F boosts, or serving cutoff thresholds, sweep on stratified splits:
+Before hand-editing fusion weights, BM25F boosts, or serving cutoff / abstention thresholds, sweep with multi-label iterative stratified nested K-fold CV:
 ```powershell
-uv run python scripts/tune_retrieval.py --stage fusion
-uv run python scripts/tune_retrieval.py --stage cutoff
-uv run python scripts/tune_retrieval.py --stage bm25
+uv run python scripts/tune_retrieval.py --stage calibrate --out-calibration data/processed/reranker_calibration.json
+uv run python scripts/tune_retrieval.py --stage cutoff --folds 5
+uv run python scripts/tune_retrieval.py --stage fusion --folds 5
+uv run python scripts/tune_retrieval.py --stage bm25 --folds 5
 ```
 
 ## 4. Validate & Update Baseline (Only When Intentional)

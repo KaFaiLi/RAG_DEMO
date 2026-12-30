@@ -72,9 +72,10 @@ def run_ci_agent_eval(
             },
             "reranker": {
                 "provider": "lexical",
-                "min_relevance_score": 0.45,
+                "abstention_score_floor": 0.36,
+                "min_relevance_score": 0.36,
                 "score_drop_ratio": 0.65,
-                "min_keep_top_k": 0,
+                "min_keep_top_k": 1,
             },
             "graph": {
                 "enabled": True,

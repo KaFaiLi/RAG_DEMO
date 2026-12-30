@@ -5,8 +5,11 @@ from __future__ import annotations
 import json
 import math
 import random
+import statistics
+from collections.abc import Sequence
 from pathlib import Path
 
+from src.retrieval.calibration import compute_calibration_metrics
 from src.schemas import (
     BadCaseRecord,
     BootstrapCI,
@@ -397,6 +400,56 @@ def _percentile(sorted_vals: list[float], q: float) -> float:
     return sorted_vals[lo] + (pos - lo) * (sorted_vals[hi] - sorted_vals[lo])
 
 
+def benjamini_hochberg_adjust(p_values: Sequence[float]) -> list[float]:
+    """Compute Benjamini-Hochberg FDR-adjusted q-values preserving original order."""
+    m = len(p_values)
+    if m == 0:
+        return []
+
+    indexed = sorted(enumerate(float(p) for p in p_values), key=lambda pair: pair[1])
+    adj_sorted = [0.0] * m
+    running_min = 1.0
+    for pos in range(m - 1, -1, -1):
+        rank = pos + 1
+        raw = (indexed[pos][1] * m) / rank
+        running_min = min(running_min, raw)
+        adj_sorted[pos] = max(0.0, min(1.0, running_min))
+
+    adjusted = [0.0] * m
+    for pos, (orig_idx, _p) in enumerate(indexed):
+        adjusted[orig_idx] = adj_sorted[pos]
+    return adjusted
+
+
+def estimate_min_detectable_effect(
+    deltas: Sequence[float],
+    *,
+    alpha: float = 0.05,
+    power: float = 0.80,
+) -> float | None:
+    """Estimate two-sided paired minimum detectable effect (MDE) at given alpha and power."""
+    if not (0.0 < alpha < 1.0):
+        raise ValueError("alpha must be in (0, 1)")
+    if not (0.0 < power < 1.0):
+        raise ValueError("power must be in (0, 1)")
+
+    n = len(deltas)
+    if n < 2:
+        return None
+
+    vals = [float(d) for d in deltas]
+    mean_d = sum(vals) / n
+    var_d = sum((d - mean_d) ** 2 for d in vals) / (n - 1)
+    s_d = math.sqrt(max(0.0, var_d))
+    if s_d <= 1e-12:
+        return 0.0
+
+    norm = statistics.NormalDist()
+    z_alpha = norm.inv_cdf(1.0 - alpha / 2.0)
+    z_power = norm.inv_cdf(power)
+    return round((z_alpha + z_power) * s_d / math.sqrt(n), 4)
+
+
 def paired_bootstrap_ci(
     current_scores: list[float],
     baseline_scores: list[float],
@@ -426,10 +479,14 @@ def paired_bootstrap_ci(
             n_queries=0,
             n_boot=n_boot,
             significant=False,
+            mde_80=None,
+            underpowered=True,
         )
 
     deltas = [float(c) - float(b) for c, b in zip(current_scores, baseline_scores, strict=True)]
     mean_delta = sum(deltas) / n
+    mde_80 = estimate_min_detectable_effect(deltas, alpha=alpha, power=0.80)
+    underpowered = n < 15
 
     if n == 1:
         rounded = round(mean_delta, 4)
@@ -441,6 +498,8 @@ def paired_bootstrap_ci(
             n_queries=1,
             n_boot=n_boot,
             significant=False,
+            mde_80=mde_80,
+            underpowered=underpowered,
         )
 
     if all(d == deltas[0] for d in deltas):
@@ -454,6 +513,8 @@ def paired_bootstrap_ci(
             n_queries=n,
             n_boot=n_boot,
             significant=not is_zero,
+            mde_80=mde_80,
+            underpowered=underpowered,
         )
 
     rng = random.Random(seed)
@@ -479,6 +540,8 @@ def paired_bootstrap_ci(
         n_queries=n,
         n_boot=n_boot,
         significant=(ci_low > 0.0) or (ci_high < 0.0),
+        mde_80=mde_80,
+        underpowered=underpowered,
     )
 
 
@@ -512,6 +575,7 @@ def compute_eval_report(
     serving_results: list[list[RetrievalResult]] | None = None,
     serving_top_k: int = 5,
     min_relevance_score: float = 0.0,
+    abstention_score_floor: float = 0.0,
 ) -> tuple[EvalReport, list[BadCaseRecord]]:
     """Aggregate doc/passage/cutoff/channel/slice metrics & collect typed bad cases."""
     r_ks = recall_ks or [5, 10, 50, 100]
@@ -570,10 +634,39 @@ def compute_eval_report(
 
     per_query_metrics: list[QueryEvalMetrics] = []
     tag_buckets: dict[str, list[QueryEvalMetrics]] = {}
+    cal_hit_scores: list[float] = []
+    cal_hit_labels: list[int] = []
+    cal_top1_scores: list[float] = []
+    cal_is_answerable: list[bool] = []
+    effective_abstention_floor = max(abstention_score_floor, min_relevance_score)
 
     for idx, (gq, ranked, trace) in enumerate(zip(queries, ranked_lists, traces, strict=True)):
         hits_all = ranked_results[idx] if ranked_results is not None else None
         serv_hits = serving_results[idx] if serving_results is not None else None
+
+        if hits_all is not None:
+            pre_cutoff_hits = hits_all[:serving_top_k]
+            scored_pairs = [
+                (h, float(h.stage_scores["rerank_calibrated_score"]))
+                for h in pre_cutoff_hits
+                if "rerank_calibrated_score" in h.stage_scores
+            ]
+            if scored_pairs:
+                expected_set = set(gq.expected_doc_ids)
+                for h, cal_s in scored_pairs:
+                    if gq.unanswerable:
+                        label = 0
+                    elif gq.expected_passages:
+                        label = 1 if any(passage_matches(h, t) for t in gq.expected_passages) else 0
+                    else:
+                        label = 1 if h.doc_id in expected_set else 0
+                    cal_hit_scores.append(cal_s)
+                    cal_hit_labels.append(label)
+                cal_top1_scores.append(max(cal_s for _, cal_s in scored_pairs))
+                cal_is_answerable.append(not gq.unanswerable)
+            elif trace.rerank_applied:
+                cal_top1_scores.append(0.0)
+                cal_is_answerable.append(not gq.unanswerable)
 
         if gq.unanswerable:
             unanswerable_count += 1
@@ -590,8 +683,8 @@ def compute_eval_report(
             ]
             if returned_cnt == 0:
                 rejected = True
-            elif cal_scores and min_relevance_score > 0.0:
-                rejected = max(cal_scores) < min_relevance_score
+            elif cal_scores and effective_abstention_floor > 0.0:
+                rejected = max(cal_scores) < effective_abstention_floor
             else:
                 rejected = False
 
@@ -826,6 +919,7 @@ def compute_eval_report(
             passage_recall_at_5=(round(sum(p_r5_vals) / len(p_r5_vals), 4) if p_r5_vals else None),
             passage_mrr=(round(sum(p_mrr_vals) / len(p_mrr_vals), 4) if p_mrr_vals else None),
             unanswerable_rejection_rate=unans_rej_rate,
+            low_power=(len(items) < 15),
         )
 
     denom = max(1, answerable_count)
@@ -876,6 +970,12 @@ def compute_eval_report(
             unanswerable_rejection_rate=unans_rate,
         )
 
+    calibration = compute_calibration_metrics(
+        hit_scores=cal_hit_scores,
+        hit_labels=cal_hit_labels,
+        top1_scores=cal_top1_scores,
+        is_answerable=cal_is_answerable,
+    )
     channel_diag = compute_channel_diagnostics(queries, traces)
     avg_lat = (sum(latencies_ms) / len(latencies_ms)) if latencies_ms else 0.0
     report = EvalReport(
@@ -898,6 +998,7 @@ def compute_eval_report(
         passage_recall_at_k=passage_recall_dict,
         passage_mrr=passage_mrr_val,
         cutoff_summary=cutoff_summary,
+        calibration=calibration,
         channel_diagnostics=channel_diag,
         slice_metrics=slice_metrics,
         per_query_metrics=per_query_metrics,

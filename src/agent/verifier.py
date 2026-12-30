@@ -6,6 +6,7 @@ import logging
 import re
 from collections.abc import Sequence
 from dataclasses import dataclass
+from typing import Literal
 
 from langchain_core.language_models.chat_models import BaseChatModel
 from langchain_core.prompts import ChatPromptTemplate
@@ -14,11 +15,16 @@ from pydantic import BaseModel, Field
 from src.agent.evidence import EvidenceLedger
 from src.numeric import (
     ParsedNumber,
+    currencies_compatible,
     detect_label_unit_and_scale,
+    detect_negative_polarity,
+    detect_table_currencies,
     detect_table_unit_scales,
     extract_parsed_numbers,
     is_substantive_financial_number,
+    merge_table_currencies,
     numbers_match,
+    signs_compatible,
 )
 from src.schemas import NumberScale, NumberUnit, VerificationReport
 
@@ -132,13 +138,16 @@ class _AnswerClause:
     cited_eids: tuple[str, ...]
     cited_cids: tuple[str, ...]
     table_scales: tuple[tuple[NumberScale, float], ...] = ()
+    table_currencies: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
 class _EvidenceNumericEntry:
     eid: str
+    text: str
     numbers: tuple[ParsedNumber, ...]
     table_scales: tuple[tuple[NumberScale, float], ...]
+    table_currencies: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -150,6 +159,8 @@ class _CalcNumericEntry:
     label_mult: float | None
     label_unit: NumberUnit | None
     label: str
+    label_currencies: tuple[str, ...] = ()
+    label_neg_ctx: bool = False
 
 
 def is_abstention_answer(answer: str) -> bool:
@@ -179,15 +190,25 @@ def extract_cited_calc_ids(answer: str) -> list[str]:
     return found
 
 
-def _extract_substantive_numbers(text: str) -> list[ParsedNumber]:
-    """Extract substantive financial ``ParsedNumber`` claims, skipping citations & ordinals."""
-    cleaned = _BRACKET_GROUP_RE.sub(" ", text or "")
-    cleaned = re.sub(r"(?m)^\s*\d+\.\s+", " ", cleaned)
+def _clean_for_numeric_extraction(text: str) -> str:
+    """Mask bracket citations and leading list ordinals with equal-length spaces to preserve offsets."""
+    cleaned = _BRACKET_GROUP_RE.sub(lambda m: " " * len(m.group(0)), text or "")
+    return re.sub(r"(?m)^\s*\d+\.\s+", lambda m: " " * len(m.group(0)), cleaned)
+
+
+def _extract_substantive_numbers_with_text(text: str) -> tuple[str, list[ParsedNumber]]:
+    """Extract substantive financial ``ParsedNumber`` claims alongside the offset-aligned cleaned text."""
+    cleaned = _clean_for_numeric_extraction(text)
     claims: list[ParsedNumber] = []
     for parsed in extract_parsed_numbers(cleaned):
         if is_substantive_financial_number(parsed, cleaned):
             claims.append(parsed)
-    return claims
+    return cleaned, claims
+
+
+def _extract_substantive_numbers(text: str) -> list[ParsedNumber]:
+    """Extract substantive financial ``ParsedNumber`` claims, skipping citations & ordinals."""
+    return _extract_substantive_numbers_with_text(text)[1]
 
 
 def extract_key_numbers(text: str) -> list[str]:
@@ -325,15 +346,16 @@ def _segment_sentence_clauses(
     block_eids: tuple[str, ...],
     block_cids: tuple[str, ...],
     table_scales: tuple[tuple[NumberScale, float], ...] = (),
+    table_currencies: tuple[str, ...] = (),
 ) -> list[_AnswerClause]:
     """Attribute a sentence (or its sub-clauses) to their scoped ``[E#]`` / ``[C#]`` citations."""
     clusters = _extract_citation_clusters(sentence)
     if not clusters:
-        return [_AnswerClause(sentence, block_eids, block_cids, table_scales)]
+        return [_AnswerClause(sentence, block_eids, block_cids, table_scales, table_currencies)]
 
     if len(clusters) == 1:
         c0 = clusters[0]
-        return [_AnswerClause(sentence, c0.eids, c0.cids, table_scales)]
+        return [_AnswerClause(sentence, c0.eids, c0.cids, table_scales, table_currencies)]
 
     has_lead_in = False
     for idx, cl in enumerate(clusters):
@@ -355,7 +377,7 @@ def _segment_sentence_clauses(
                 span_end = len(sentence)
             seg = sentence[cursor:span_end].strip()
             if seg:
-                clauses.append(_AnswerClause(seg, cl.eids, cl.cids, table_scales))
+                clauses.append(_AnswerClause(seg, cl.eids, cl.cids, table_scales, table_currencies))
             cursor = cl.end
         return clauses
 
@@ -371,13 +393,13 @@ def _segment_sentence_clauses(
             if _extract_substantive_numbers(part) and not (peids or pcids):
                 split_valid = False
                 break
-            part_clauses.append(_AnswerClause(part, peids, pcids, table_scales))
+            part_clauses.append(_AnswerClause(part, peids, pcids, table_scales, table_currencies))
         if split_valid:
             return part_clauses
 
     all_eids = tuple(dict.fromkeys(e for cl in clusters for e in cl.eids))
     all_cids = tuple(dict.fromkeys(c for cl in clusters for c in cl.cids))
-    return [_AnswerClause(sentence, all_eids, all_cids, table_scales)]
+    return [_AnswerClause(sentence, all_eids, all_cids, table_scales, table_currencies)]
 
 
 def _segment_answer_clauses(answer: str) -> list[_AnswerClause]:
@@ -401,14 +423,20 @@ def _segment_answer_clauses(answer: str) -> list[_AnswerClause]:
                 table_lines.append(lines[i].strip())
                 i += 1
             table_scales_list: list[tuple[NumberScale, float]] = []
+            table_currencies_list: list[str] = []
             for row_idx, row in enumerate(table_lines):
                 if _TABLE_SEP_ROW_RE.match(row):
                     continue
                 if row_idx == 0:
                     table_scales_list = detect_table_unit_scales(row)
+                    table_currencies_list = detect_table_currencies(row)
                 row_eids = tuple(extract_cited_eids(row))
                 row_cids = tuple(extract_cited_calc_ids(row))
                 row_scales = tuple(table_scales_list)
+                row_currencies = merge_table_currencies(
+                    table_currencies_list,
+                    detect_table_currencies(row),
+                )
                 cells = [c.strip() for c in row.strip("|").split("|")]
                 cited_cells = [
                     c for c in cells if (extract_cited_eids(c) or extract_cited_calc_ids(c))
@@ -419,9 +447,13 @@ def _segment_answer_clauses(answer: str) -> list[_AnswerClause]:
                             continue
                         ceids = tuple(extract_cited_eids(cell)) or row_eids
                         ccids = tuple(extract_cited_calc_ids(cell)) or row_cids
-                        clauses.append(_AnswerClause(cell, ceids, ccids, row_scales))
+                        clauses.append(
+                            _AnswerClause(cell, ceids, ccids, row_scales, row_currencies)
+                        )
                 else:
-                    clauses.append(_AnswerClause(row, row_eids, row_cids, row_scales))
+                    clauses.append(
+                        _AnswerClause(row, row_eids, row_cids, row_scales, row_currencies)
+                    )
             continue
 
         # 2. Bullet item block (each bullet gets its own citation inheritance scope)
@@ -486,10 +518,17 @@ def _build_evidence_index(ledger: EvidenceLedger) -> dict[str, _EvidenceNumericE
             if s not in seen_scales:
                 seen_scales.add(s)
                 scales.append((s, m))
+
+        currencies = merge_table_currencies(
+            detect_table_currencies(item.excerpt),
+            detect_table_currencies(item.citation),
+        )
         index[item.eid] = _EvidenceNumericEntry(
             eid=item.eid,
+            text=item.excerpt,
             numbers=nums,
             table_scales=tuple(scales),
+            table_currencies=currencies,
         )
     return index
 
@@ -501,6 +540,13 @@ def _build_calc_index(ledger: EvidenceLedger) -> dict[str, _CalcNumericEntry]:
         res_num = res_nums[0] if res_nums else None
         expr_nums = tuple(extract_parsed_numbers(rec.expression))
         label_scale, label_mult, label_unit = detect_label_unit_and_scale(rec.label)
+        label_currencies = tuple(detect_table_currencies(rec.label))
+        label_neg_ctx = detect_negative_polarity(
+            rec.label,
+            len(rec.label),
+            len(rec.label),
+            window=max(48, len(rec.label)),
+        )
         index[rec.calc_id] = _CalcNumericEntry(
             calc_id=rec.calc_id,
             result_num=res_num,
@@ -509,6 +555,8 @@ def _build_calc_index(ledger: EvidenceLedger) -> dict[str, _CalcNumericEntry]:
             label_mult=label_mult,
             label_unit=label_unit,
             label=rec.label,
+            label_currencies=label_currencies,
+            label_neg_ctx=label_neg_ctx,
         )
     return index
 
@@ -518,6 +566,10 @@ def _matches_evidence_entry(
     entry: _EvidenceNumericEntry,
     *,
     claim_table_scales: Sequence[tuple[NumberScale, float]] = (),
+    claim_table_currencies: Sequence[str] = (),
+    claim_neg_ctx: bool = False,
+    check_sign: bool = True,
+    check_currency: bool = True,
 ) -> bool:
     return any(
         numbers_match(
@@ -525,6 +577,12 @@ def _matches_evidence_entry(
             ev_num,
             evidence_table_scales=entry.table_scales,
             claim_table_scales=claim_table_scales,
+            evidence_table_currencies=entry.table_currencies,
+            claim_table_currencies=claim_table_currencies,
+            claim_neg_ctx=claim_neg_ctx,
+            evidence_neg_ctx=detect_negative_polarity(entry.text, ev_num.start, ev_num.end),
+            check_sign=check_sign,
+            check_currency=check_currency,
         )
         for ev_num in entry.numbers
     )
@@ -535,87 +593,160 @@ def _matches_calc_entry(
     calc: _CalcNumericEntry,
     *,
     claim_table_scales: Sequence[tuple[NumberScale, float]] = (),
+    claim_table_currencies: Sequence[str] = (),
+    claim_neg_ctx: bool = False,
+    check_sign: bool = True,
+    check_currency: bool = True,
 ) -> bool:
     c_raw = abs(claim.raw_value)
     base_abs = 0.005 if c_raw < 1.0 else 0.05
 
     if calc.result_num is not None:
-        r = abs(calc.result_num.raw_value)
-
-        # Label explicitly declares basis points
-        if calc.label_unit == "bps":
-            if claim.unit == "bps" and abs(r - c_raw) <= max(0.5, c_raw * 0.002):
-                return True
-            if claim.unit == "percent" and abs((r / 100.0) - c_raw) <= max(base_abs, c_raw * 0.002):
-                return True
-            if (
-                claim.unit == "none"
-                and not claim.has_explicit_scale
-                and abs(r - c_raw) <= max(0.5, c_raw * 0.002)
-            ):
-                return True
-
-        # Label explicitly declares percentage / percentage points
-        elif calc.label_unit == "percent":
-            if claim.unit == "percent":
-                tol = max(base_abs, c_raw * 0.002)
-                if abs(r - c_raw) <= tol or (0.0 < r <= 1.0 and abs((r * 100.0) - c_raw) <= tol):
-                    return True
-            elif (claim.unit == "bps" and abs((r * 100.0) - c_raw) <= max(0.5, c_raw * 0.002)) or (
-                claim.unit == "none"
-                and not claim.has_explicit_scale
-                and abs(r - c_raw) <= max(base_abs, c_raw * 0.002)
-            ):
-                return True
-
-        # Label explicitly declares currency/scale (e.g., "Revenue ($B)", "Delta in millions")
-        elif calc.label_scale is not None and calc.label_mult is not None:
-            scaled_res = ParsedNumber(
-                raw_text=calc.result_num.raw_text,
-                raw_value=calc.result_num.raw_value,
-                scale=calc.label_scale,
-                multiplier=calc.label_mult,
-                normalized_value=calc.result_num.raw_value * calc.label_mult,
-                unit="currency",
-                has_explicit_scale=True,
+        sign_ok = (not check_sign) or signs_compatible(
+            claim,
+            calc.result_num,
+            claim_neg_ctx=claim_neg_ctx,
+            evidence_neg_ctx=calc.label_neg_ctx,
+        )
+        ccy_ok = (
+            (not check_currency)
+            or claim.unit in {"percent", "bps", "ratio"}
+            or currencies_compatible(
+                claim.currency_code,
+                calc.result_num.currency_code,
+                claim_table_currencies=claim_table_currencies,
+                evidence_table_currencies=calc.label_currencies,
             )
-            if numbers_match(claim, scaled_res, claim_table_scales=claim_table_scales):
-                return True
-            if (
-                claim.unit == "none"
-                and not claim.has_explicit_scale
-                and abs(r - c_raw) <= max(base_abs, c_raw * 0.002)
-            ):
-                return True
+        )
+        if sign_ok and ccy_ok:
+            r = abs(calc.result_num.raw_value)
 
-        # Generic/unitless label (safe_calculate returns unitless floats)
-        else:
-            if claim.unit == "percent":
-                tol = max(base_abs, c_raw * 0.002)
-                if abs(r - c_raw) <= tol or (0.0 < r <= 1.0 and abs((r * 100.0) - c_raw) <= tol):
+            # Label explicitly declares basis points
+            if calc.label_unit == "bps":
+                if claim.unit == "bps" and abs(r - c_raw) <= max(0.5, c_raw * 0.002):
                     return True
-            elif claim.unit == "bps":
-                tol = max(0.5, c_raw * 0.002)
-                if abs(r - c_raw) <= tol or (0.0 < r <= 50.0 and abs((r * 100.0) - c_raw) <= tol):
+                if claim.unit == "percent" and abs((r / 100.0) - c_raw) <= max(
+                    base_abs, c_raw * 0.002
+                ):
                     return True
-            elif claim.unit == "ratio":
-                if abs(r - c_raw) <= max(base_abs, c_raw * 0.002):
+                if (
+                    claim.unit == "none"
+                    and not claim.has_explicit_scale
+                    and abs(r - c_raw) <= max(0.5, c_raw * 0.002)
+                ):
                     return True
+
+            # Label explicitly declares percentage / percentage points
+            elif calc.label_unit == "percent":
+                if claim.unit == "percent":
+                    tol = max(base_abs, c_raw * 0.002)
+                    if abs(r - c_raw) <= tol or (
+                        0.0 < r <= 1.0 and abs((r * 100.0) - c_raw) <= tol
+                    ):
+                        return True
+                elif (
+                    claim.unit == "bps" and abs((r * 100.0) - c_raw) <= max(0.5, c_raw * 0.002)
+                ) or (
+                    claim.unit == "none"
+                    and not claim.has_explicit_scale
+                    and abs(r - c_raw) <= max(base_abs, c_raw * 0.002)
+                ):
+                    return True
+
+            # Label explicitly declares currency/scale (e.g., "Revenue ($B)", "Delta in millions")
+            elif calc.label_scale is not None and calc.label_mult is not None:
+                label_ccy = calc.label_currencies[0] if len(calc.label_currencies) == 1 else None
+                scaled_res = ParsedNumber(
+                    raw_text=calc.result_num.raw_text,
+                    raw_value=calc.result_num.raw_value,
+                    scale=calc.label_scale,
+                    multiplier=calc.label_mult,
+                    normalized_value=calc.result_num.raw_value * calc.label_mult,
+                    unit="currency",
+                    has_explicit_scale=True,
+                    currency_code=label_ccy,
+                )
+                if numbers_match(
+                    claim,
+                    scaled_res,
+                    claim_table_scales=claim_table_scales,
+                    claim_table_currencies=claim_table_currencies,
+                    evidence_table_currencies=calc.label_currencies,
+                    claim_neg_ctx=claim_neg_ctx,
+                    evidence_neg_ctx=calc.label_neg_ctx,
+                    check_sign=check_sign,
+                    check_currency=check_currency,
+                ):
+                    return True
+                if (
+                    claim.unit == "none"
+                    and not claim.has_explicit_scale
+                    and abs(r - c_raw) <= max(base_abs, c_raw * 0.002)
+                ):
+                    return True
+
+            # Generic/unitless label (safe_calculate returns unitless floats)
             else:
-                # Match either normalized magnitude (e.g. 59300*1e6 == $59.3B) or raw mantissa
-                if numbers_match(claim, calc.result_num, claim_table_scales=claim_table_scales):
-                    return True
-                if abs(r - c_raw) <= max(base_abs, c_raw * 0.002):
-                    return True
+                if claim.unit == "percent":
+                    tol = max(base_abs, c_raw * 0.002)
+                    if abs(r - c_raw) <= tol or (
+                        0.0 < r <= 1.0 and abs((r * 100.0) - c_raw) <= tol
+                    ):
+                        return True
+                elif claim.unit == "bps":
+                    tol = max(0.5, c_raw * 0.002)
+                    if abs(r - c_raw) <= tol or (
+                        0.0 < r <= 50.0 and abs((r * 100.0) - c_raw) <= tol
+                    ):
+                        return True
+                elif claim.unit == "ratio":
+                    if abs(r - c_raw) <= max(base_abs, c_raw * 0.002):
+                        return True
+                else:
+                    # Match either normalized magnitude (e.g. 59300*1e6 == $59.3B) or raw mantissa
+                    if numbers_match(
+                        claim,
+                        calc.result_num,
+                        claim_table_scales=claim_table_scales,
+                        claim_table_currencies=claim_table_currencies,
+                        evidence_table_currencies=calc.label_currencies,
+                        claim_neg_ctx=claim_neg_ctx,
+                        evidence_neg_ctx=calc.label_neg_ctx,
+                        check_sign=check_sign,
+                        check_currency=check_currency,
+                    ):
+                        return True
+                    if abs(r - c_raw) <= max(base_abs, c_raw * 0.002):
+                        return True
 
     # Secondary: allow restating operands from c.expression when citing [C#]
     for expr_num in calc.expr_nums:
-        if numbers_match(claim, expr_num, claim_table_scales=claim_table_scales):
+        if numbers_match(
+            claim,
+            expr_num,
+            claim_table_scales=claim_table_scales,
+            claim_table_currencies=claim_table_currencies,
+            evidence_table_currencies=calc.label_currencies,
+            claim_neg_ctx=claim_neg_ctx,
+            check_sign=check_sign,
+            check_currency=check_currency,
+        ):
             return True
         if (
             calc.label_scale is None
             and calc.label_unit is None
             and claim.unit in {"currency", "none", "percent", "bps", "ratio"}
+            and ((not check_sign) or signs_compatible(claim, expr_num, claim_neg_ctx=claim_neg_ctx))
+            and (
+                (not check_currency)
+                or claim.unit in {"percent", "bps", "ratio"}
+                or currencies_compatible(
+                    claim.currency_code,
+                    expr_num.currency_code,
+                    claim_table_currencies=claim_table_currencies,
+                    evidence_table_currencies=calc.label_currencies,
+                )
+            )
             and abs(abs(expr_num.raw_value) - c_raw) <= max(base_abs, c_raw * 0.002)
         ):
             return True
@@ -623,22 +754,135 @@ def _matches_calc_entry(
     return False
 
 
-def _find_scale_or_unit_conflict(
+def _format_evidence_conflict_token(
+    ev_num: ParsedNumber,
+    entry: _EvidenceNumericEntry,
+    *,
+    include_neg_polarity: bool = False,
+) -> str:
+    hints: list[str] = []
+    if entry.table_scales and not ev_num.has_explicit_scale:
+        hints.append("table unit: " + "/".join(s for s, _ in entry.table_scales))
+    if entry.table_currencies and ev_num.currency_code is None:
+        hints.append("table currency: " + "/".join(entry.table_currencies))
+    if include_neg_polarity and ev_num.raw_value > 0:
+        hints.append("negative polarity")
+    if hints:
+        return f"{ev_num.raw_text} ({'; '.join(hints)})"
+    return ev_num.raw_text
+
+
+def _find_numeric_mismatch_reason(
     claim: ParsedNumber,
     cited_ev_entries: Sequence[_EvidenceNumericEntry],
     cited_calc_entries: Sequence[_CalcNumericEntry],
-) -> tuple[str, str] | None:
-    """Detect whether a failed ``claim`` shares the same mantissa as a cited item of another scale/unit."""
+    *,
+    claim_table_scales: Sequence[tuple[NumberScale, float]] = (),
+    claim_table_currencies: Sequence[str] = (),
+    claim_neg_ctx: bool = False,
+) -> tuple[Literal["currency", "sign", "scale_or_unit"], str, str] | None:
+    """Classify why a failed ``claim`` conflicts with cited evidence/calculations."""
+    # 1. Currency-only mismatch (magnitude, scale, unit, and sign all agree)
+    for entry in cited_ev_entries:
+        for ev_num in entry.numbers:
+            ev_neg_ctx = detect_negative_polarity(entry.text, ev_num.start, ev_num.end)
+            if numbers_match(
+                claim,
+                ev_num,
+                evidence_table_scales=entry.table_scales,
+                claim_table_scales=claim_table_scales,
+                evidence_table_currencies=entry.table_currencies,
+                claim_table_currencies=claim_table_currencies,
+                claim_neg_ctx=claim_neg_ctx,
+                evidence_neg_ctx=ev_neg_ctx,
+                check_sign=True,
+                check_currency=False,
+            ):
+                return "currency", entry.eid, _format_evidence_conflict_token(ev_num, entry)
+
+    for calc in cited_calc_entries:
+        if calc.result_num is not None and _matches_calc_entry(
+            claim,
+            calc,
+            claim_table_scales=claim_table_scales,
+            claim_table_currencies=claim_table_currencies,
+            claim_neg_ctx=claim_neg_ctx,
+            check_sign=True,
+            check_currency=False,
+        ):
+            desc = (
+                f"{calc.result_num.raw_text} ({calc.label})"
+                if calc.label
+                else calc.result_num.raw_text
+            )
+            return "currency", calc.calc_id, desc
+
+    # 2. Sign-only mismatch (magnitude, scale, unit, and currency all agree)
+    for entry in cited_ev_entries:
+        for ev_num in entry.numbers:
+            ev_neg_ctx = detect_negative_polarity(entry.text, ev_num.start, ev_num.end)
+            if numbers_match(
+                claim,
+                ev_num,
+                evidence_table_scales=entry.table_scales,
+                claim_table_scales=claim_table_scales,
+                evidence_table_currencies=entry.table_currencies,
+                claim_table_currencies=claim_table_currencies,
+                claim_neg_ctx=claim_neg_ctx,
+                evidence_neg_ctx=ev_neg_ctx,
+                check_sign=False,
+                check_currency=True,
+            ):
+                return (
+                    "sign",
+                    entry.eid,
+                    _format_evidence_conflict_token(
+                        ev_num,
+                        entry,
+                        include_neg_polarity=ev_neg_ctx,
+                    ),
+                )
+
+    for calc in cited_calc_entries:
+        if calc.result_num is not None and _matches_calc_entry(
+            claim,
+            calc,
+            claim_table_scales=claim_table_scales,
+            claim_table_currencies=claim_table_currencies,
+            claim_neg_ctx=claim_neg_ctx,
+            check_sign=False,
+            check_currency=True,
+        ):
+            desc = (
+                f"{calc.result_num.raw_text} ({calc.label})"
+                if calc.label
+                else calc.result_num.raw_text
+            )
+            return "sign", calc.calc_id, desc
+
+    # 3. Combined currency + sign mismatch (magnitude/scale/unit agree)
+    for entry in cited_ev_entries:
+        for ev_num in entry.numbers:
+            if numbers_match(
+                claim,
+                ev_num,
+                evidence_table_scales=entry.table_scales,
+                claim_table_scales=claim_table_scales,
+                evidence_table_currencies=entry.table_currencies,
+                claim_table_currencies=claim_table_currencies,
+                check_sign=False,
+                check_currency=False,
+            ):
+                return "currency", entry.eid, _format_evidence_conflict_token(ev_num, entry)
+
+    # 4. Scale or unit mismatch (same mantissa)
     c_raw = abs(claim.raw_value)
     tol = max(0.005 if c_raw < 1.0 else 0.05, c_raw * 0.002)
 
     for entry in cited_ev_entries:
         for ev_num in entry.numbers:
             if abs(abs(ev_num.raw_value) - c_raw) <= tol:
-                if entry.table_scales and not ev_num.has_explicit_scale:
-                    scale_names = "/".join(s for s, _ in entry.table_scales)
-                    return entry.eid, f"{ev_num.raw_text} (table unit: {scale_names})"
-                return entry.eid, ev_num.raw_text
+                return "scale_or_unit", entry.eid, _format_evidence_conflict_token(ev_num, entry)
 
     for calc in cited_calc_entries:
         if calc.result_num is not None and abs(abs(calc.result_num.raw_value) - c_raw) <= tol:
@@ -647,7 +891,7 @@ def _find_scale_or_unit_conflict(
                 if calc.label
                 else calc.result_num.raw_text
             )
-            return calc.calc_id, desc
+            return "scale_or_unit", calc.calc_id, desc
 
     return None
 
@@ -693,7 +937,7 @@ def verify_response(
 
     if not abstaining and (evidence_items or calc_records):
         for clause in _segment_answer_clauses(answer):
-            claims = _extract_substantive_numbers(clause.text)
+            cleaned_clause, claims = _extract_substantive_numbers_with_text(clause.text)
             if not claims:
                 continue
 
@@ -717,11 +961,24 @@ def verify_response(
 
             clause_unverified: list[str] = []
             for claim in claims:
+                claim_neg_ctx = detect_negative_polarity(cleaned_clause, claim.start, claim.end)
                 grounded = any(
-                    _matches_evidence_entry(claim, entry, claim_table_scales=clause.table_scales)
+                    _matches_evidence_entry(
+                        claim,
+                        entry,
+                        claim_table_scales=clause.table_scales,
+                        claim_table_currencies=clause.table_currencies,
+                        claim_neg_ctx=claim_neg_ctx,
+                    )
                     for entry in scoped_ev
                 ) or any(
-                    _matches_calc_entry(claim, calc, claim_table_scales=clause.table_scales)
+                    _matches_calc_entry(
+                        claim,
+                        calc,
+                        claim_table_scales=clause.table_scales,
+                        claim_table_currencies=clause.table_currencies,
+                        claim_neg_ctx=claim_neg_ctx,
+                    )
                     for calc in scoped_calc
                 )
                 if grounded:
@@ -737,13 +994,23 @@ def verify_response(
                         for e in all_ev_entries
                         if e.eid not in cited_ev_set
                         and _matches_evidence_entry(
-                            claim, e, claim_table_scales=clause.table_scales
+                            claim,
+                            e,
+                            claim_table_scales=clause.table_scales,
+                            claim_table_currencies=clause.table_currencies,
+                            claim_neg_ctx=claim_neg_ctx,
                         )
                     ] + [
                         c.calc_id
                         for c in all_calc_entries
                         if c.calc_id not in cited_calc_set
-                        and _matches_calc_entry(claim, c, claim_table_scales=clause.table_scales)
+                        and _matches_calc_entry(
+                            claim,
+                            c,
+                            claim_table_scales=clause.table_scales,
+                            claim_table_currencies=clause.table_currencies,
+                            claim_neg_ctx=claim_neg_ctx,
+                        )
                     ]
                     if other_sources:
                         msg = (
@@ -755,12 +1022,25 @@ def verify_response(
                             numeric_issues.append(msg)
                         continue
 
-                    # 2. Check whether claim conflicts in scale/unit with a cited [E#]/[C#] item
-                    conflict = _find_scale_or_unit_conflict(claim, scoped_ev, scoped_calc)
+                    # 2. Check whether claim conflicts in currency, sign, or scale/unit with a cited item
+                    conflict = _find_numeric_mismatch_reason(
+                        claim,
+                        scoped_ev,
+                        scoped_calc,
+                        claim_table_scales=clause.table_scales,
+                        claim_table_currencies=clause.table_currencies,
+                        claim_neg_ctx=claim_neg_ctx,
+                    )
                     if conflict is not None:
-                        conflict_id, conflict_tok = conflict
+                        conflict_kind, conflict_id, conflict_tok = conflict
+                        if conflict_kind == "currency":
+                            prefix = "Currency mismatch"
+                        elif conflict_kind == "sign":
+                            prefix = "Sign mismatch"
+                        else:
+                            prefix = "Scale/unit mismatch"
                         msg = (
-                            f"Scale/unit mismatch in clause citing [{cited_label}]: "
+                            f"{prefix} in clause citing [{cited_label}]: "
                             f"'{claim.raw_text}' conflicts with [{conflict_id}] "
                             f"(found '{conflict_tok}')."
                         )

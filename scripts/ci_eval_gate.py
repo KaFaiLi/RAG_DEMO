@@ -106,6 +106,7 @@ def run_ci_eval(
                         pipeline.reranker.apply_serving_cutoff(
                             hits,
                             top_k=config.reranker.final_top_k,
+                            abstention_score_floor=config.reranker.abstention_score_floor,
                         )
                     )
                     traces.append(trace)
@@ -123,6 +124,7 @@ def run_ci_eval(
                     serving_results=serving_lists,
                     serving_top_k=config.reranker.final_top_k,
                     min_relevance_score=config.reranker.min_relevance_score,
+                    abstention_score_floor=config.reranker.abstention_score_floor,
                 )
                 reports[mode] = report.model_dump(mode="json")
                 if mode == eval_modes[-1]:

@@ -50,6 +50,8 @@ preprocessing:
   dedup_jaccard_threshold: 0.85     # MinHash + LSH near-duplicate threshold
   dedup_num_perm: 128
   dedup_scope: "document"           # "document" | "chunk"
+  dedup_finance_aware: true         # Guard against dropping distinct fiscal periods / numeric tables
+  dedup_numeric_min_jaccard: 0.50   # Min numeric-fingerprint overlap required to drop finance docs
   max_xlsx_rows_per_chunk_block: 45 # Window huge Excel sheets with repeated headers
   max_xlsx_sheets_per_workbook: 40  # Safety cap for 100+ sheet XBRL workbooks
   max_xlsx_columns: 64              # Column cap per sheet (warns when wider sheets are cut)
@@ -187,6 +189,8 @@ reranker:
   max_hydrated_chars: 6000          # Character budget cap when expanding neighbor parent chunks
   enrich_passage_metadata: true     # Prepend structured [Metadata: ...] + contextual_header before scoring
   coarse_score_blend_weight: 0.0    # Optional [0.0-0.5] coarse-score safeguard blend with calibrated rerank score
+  abstention_score_floor: 0.20      # Query-level answerability floor (returns [] if top-1 < floor, decoupled from min_keep_top_k)
+  calibration_path: null            # Optional JSON path to fitted PlattCalibrator parameters
   min_relevance_score: 0.18         # Calibrated [0-1] relevance floor (0.0 disables; 0.18 ~= 1.8/10 LLM)
   score_drop_ratio: 0.65            # Max fractional drop from top-1 calibrated score (0.0 disables)
   min_keep_top_k: 1                 # Minimum hits preserved before floor/elbow cutoff (0 = hard floor)
@@ -209,6 +213,8 @@ agent:
   preview_chars: 750                # Compact progressive-disclosure search snippet length
   use_query_optimizer_in_agent: false  # Avoid redundant LLM rewrite on agent-crafted sub-queries
   routing_mode: "auto"              # "auto" | "fast_rag" | "agentic" | "global_map_reduce"
+  router_agentic_threshold: 0.55    # Calibrated P(agentic) decision threshold for cost-sensitive routing
+  router_llm_uncertainty_margin: 0.18  # Only invoke LLM tie-breaker when top-2 class margin < margin
   enable_verifier: true             # Deterministic citation + numeric grounding gate
   enable_llm_faithfulness_check: false  # Optional fast_llm faithfulness audit + repair turn
   max_repair_attempts: 1

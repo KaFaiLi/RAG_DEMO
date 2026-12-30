@@ -1,7 +1,7 @@
 {
   "dense": {
     "mode": "dense",
-    "timestamp": "2026-12-30T14:08:42.190470Z",
+    "timestamp": "2026-12-30T15:17:11.772153Z",
     "total_queries": 34,
     "answerable_queries": 30,
     "recall_at_k": {
@@ -42,6 +42,7 @@
       "unanswerable_count": 4,
       "unanswerable_rejection_rate": 0.0
     },
+    "calibration": null,
     "channel_diagnostics": {
       "oracle_hr_at_5": 0.9667,
       "oracle_recall_at_5": 0.9444,
@@ -73,7 +74,8 @@
         "passage_hit_rate_at_5": 1.0,
         "passage_recall_at_5": 1.0,
         "passage_mrr": 1.0,
-        "unanswerable_rejection_rate": null
+        "unanswerable_rejection_rate": null,
+        "low_power": true
       },
       "cjk": {
         "tag": "cjk",
@@ -86,7 +88,8 @@
         "passage_hit_rate_at_5": 1.0,
         "passage_recall_at_5": 1.0,
         "passage_mrr": 1.0,
-        "unanswerable_rejection_rate": null
+        "unanswerable_rejection_rate": null,
+        "low_power": true
       },
       "cjk_simplified": {
         "tag": "cjk_simplified",
@@ -99,7 +102,8 @@
         "passage_hit_rate_at_5": 1.0,
         "passage_recall_at_5": 1.0,
         "passage_mrr": 1.0,
-        "unanswerable_rejection_rate": null
+        "unanswerable_rejection_rate": null,
+        "low_power": true
       },
       "cross_page_table": {
         "tag": "cross_page_table",
@@ -112,7 +116,8 @@
         "passage_hit_rate_at_5": 1.0,
         "passage_recall_at_5": 1.0,
         "passage_mrr": 1.0,
-        "unanswerable_rejection_rate": null
+        "unanswerable_rejection_rate": null,
+        "low_power": true
       },
       "cross_script": {
         "tag": "cross_script",
@@ -125,7 +130,8 @@
         "passage_hit_rate_at_5": 1.0,
         "passage_recall_at_5": 1.0,
         "passage_mrr": 1.0,
-        "unanswerable_rejection_rate": null
+        "unanswerable_rejection_rate": null,
+        "low_power": true
       },
       "csv": {
         "tag": "csv",
@@ -138,7 +144,8 @@
         "passage_hit_rate_at_5": 0.6667,
         "passage_recall_at_5": 0.6667,
         "passage_mrr": 0.5556,
-        "unanswerable_rejection_rate": null
+        "unanswerable_rejection_rate": null,
+        "low_power": true
       },
       "eml": {
         "tag": "eml",
@@ -151,7 +158,8 @@
         "passage_hit_rate_at_5": 1.0,
         "passage_recall_at_5": 1.0,
         "passage_mrr": 1.0,
-        "unanswerable_rejection_rate": null
+        "unanswerable_rejection_rate": null,
+        "low_power": true
       },
       "fed": {
         "tag": "fed",
@@ -164,7 +172,8 @@
         "passage_hit_rate_at_5": 0.0,
         "passage_recall_at_5": 0.0,
         "passage_mrr": 0.0,
-        "unanswerable_rejection_rate": null
+        "unanswerable_rejection_rate": null,
+        "low_power": true
       },
       "filtered": {
         "tag": "filtered",
@@ -177,7 +186,8 @@
         "passage_hit_rate_at_5": 1.0,
         "passage_recall_at_5": 1.0,
         "passage_mrr": 1.0,
-        "unanswerable_rejection_rate": null
+        "unanswerable_rejection_rate": null,
+        "low_power": true
       },
       "global": {
         "tag": "global",
@@ -190,7 +200,8 @@
         "passage_hit_rate_at_5": null,
         "passage_recall_at_5": null,
         "passage_mrr": null,
-        "unanswerable_rejection_rate": null
+        "unanswerable_rejection_rate": null,
+        "low_power": true
       },
       "graph": {
         "tag": "graph",
@@ -203,7 +214,8 @@
         "passage_hit_rate_at_5": 1.0,
         "passage_recall_at_5": 1.0,
         "passage_mrr": 1.0,
-        "unanswerable_rejection_rate": null
+        "unanswerable_rejection_rate": null,
+        "low_power": true
       },
       "hkma": {
         "tag": "hkma",
@@ -216,7 +228,8 @@
         "passage_hit_rate_at_5": 0.75,
         "passage_recall_at_5": 0.75,
         "passage_mrr": 0.7708,
-        "unanswerable_rejection_rate": null
+        "unanswerable_rejection_rate": null,
+        "low_power": true
       },
       "md": {
         "tag": "md",
@@ -229,7 +242,8 @@
         "passage_hit_rate_at_5": 0.5,
         "passage_recall_at_5": 0.5,
         "passage_mrr": 0.5,
-        "unanswerable_rejection_rate": null
+        "unanswerable_rejection_rate": null,
+        "low_power": true
       },
       "microsoft": {
         "tag": "microsoft",
@@ -242,7 +256,8 @@
         "passage_hit_rate_at_5": 0.75,
         "passage_recall_at_5": 0.7083,
         "passage_mrr": 0.625,
-        "unanswerable_rejection_rate": null
+        "unanswerable_rejection_rate": null,
+        "low_power": true
       },
       "morphological": {
         "tag": "morphological",
@@ -255,7 +270,8 @@
         "passage_hit_rate_at_5": 0.5,
         "passage_recall_at_5": 0.5,
         "passage_mrr": 0.5834,
-        "unanswerable_rejection_rate": null
+        "unanswerable_rejection_rate": null,
+        "low_power": true
       },
       "multi_doc": {
         "tag": "multi_doc",
@@ -268,7 +284,8 @@
         "passage_hit_rate_at_5": 1.0,
         "passage_recall_at_5": 0.8889,
         "passage_mrr": 0.8333,
-        "unanswerable_rejection_rate": null
+        "unanswerable_rejection_rate": null,
+        "low_power": true
       },
       "multi_hop": {
         "tag": "multi_hop",
@@ -281,7 +298,8 @@
         "passage_hit_rate_at_5": 1.0,
         "passage_recall_at_5": 0.8889,
         "passage_mrr": 0.8333,
-        "unanswerable_rejection_rate": null
+        "unanswerable_rejection_rate": null,
+        "low_power": true
       },
       "multimodal": {
         "tag": "multimodal",
@@ -294,7 +312,8 @@
         "passage_hit_rate_at_5": 0.8333,
         "passage_recall_at_5": 0.8333,
         "passage_mrr": 0.8333,
-        "unanswerable_rejection_rate": null
+        "unanswerable_rejection_rate": null,
+        "low_power": true
       },
       "native_charts": {
         "tag": "native_charts",
@@ -307,7 +326,8 @@
         "passage_hit_rate_at_5": 0.0,
         "passage_recall_at_5": 0.0,
         "passage_mrr": 0.0,
-        "unanswerable_rejection_rate": null
+        "unanswerable_rejection_rate": null,
+        "low_power": true
       },
       "notes": {
         "tag": "notes",
@@ -320,7 +340,8 @@
         "passage_hit_rate_at_5": 1.0,
         "passage_recall_at_5": 1.0,
         "passage_mrr": 1.0,
-        "unanswerable_rejection_rate": null
+        "unanswerable_rejection_rate": null,
+        "low_power": true
       },
       "paraphrase": {
         "tag": "paraphrase",
@@ -333,7 +354,8 @@
         "passage_hit_rate_at_5": 1.0,
         "passage_recall_at_5": 1.0,
         "passage_mrr": 1.0,
-        "unanswerable_rejection_rate": null
+        "unanswerable_rejection_rate": null,
+        "low_power": true
       },
       "passage": {
         "tag": "passage",
@@ -346,7 +368,8 @@
         "passage_hit_rate_at_5": 0.7857,
         "passage_recall_at_5": 0.7738,
         "passage_mrr": 0.756,
-        "unanswerable_rejection_rate": null
+        "unanswerable_rejection_rate": null,
+        "low_power": false
       },
       "pdf": {
         "tag": "pdf",
@@ -359,7 +382,8 @@
         "passage_hit_rate_at_5": 1.0,
         "passage_recall_at_5": 1.0,
         "passage_mrr": 1.0,
-        "unanswerable_rejection_rate": null
+        "unanswerable_rejection_rate": null,
+        "low_power": true
       },
       "pptx": {
         "tag": "pptx",
@@ -372,7 +396,8 @@
         "passage_hit_rate_at_5": 0.5,
         "passage_recall_at_5": 0.5,
         "passage_mrr": 0.5,
-        "unanswerable_rejection_rate": null
+        "unanswerable_rejection_rate": null,
+        "low_power": true
       },
       "regulatory": {
         "tag": "regulatory",
@@ -385,7 +410,8 @@
         "passage_hit_rate_at_5": 1.0,
         "passage_recall_at_5": 1.0,
         "passage_mrr": 1.0,
-        "unanswerable_rejection_rate": null
+        "unanswerable_rejection_rate": null,
+        "low_power": true
       },
       "regulatory_code": {
         "tag": "regulatory_code",
@@ -398,7 +424,8 @@
         "passage_hit_rate_at_5": 1.0,
         "passage_recall_at_5": 1.0,
         "passage_mrr": 1.0,
-        "unanswerable_rejection_rate": null
+        "unanswerable_rejection_rate": null,
+        "low_power": true
       },
       "section_precision": {
         "tag": "section_precision",
@@ -411,7 +438,8 @@
         "passage_hit_rate_at_5": 0.75,
         "passage_recall_at_5": 0.75,
         "passage_mrr": 0.75,
-        "unanswerable_rejection_rate": null
+        "unanswerable_rejection_rate": null,
+        "low_power": true
       },
       "temporal": {
         "tag": "temporal",
@@ -424,7 +452,8 @@
         "passage_hit_rate_at_5": 0.5,
         "passage_recall_at_5": 0.5,
         "passage_mrr": 0.5,
-        "unanswerable_rejection_rate": null
+        "unanswerable_rejection_rate": null,
+        "low_power": true
       },
       "unanswerable": {
         "tag": "unanswerable",
@@ -437,7 +466,8 @@
         "passage_hit_rate_at_5": null,
         "passage_recall_at_5": null,
         "passage_mrr": null,
-        "unanswerable_rejection_rate": 0.0
+        "unanswerable_rejection_rate": 0.0,
+        "low_power": true
       },
       "xlsx": {
         "tag": "xlsx",
@@ -450,7 +480,8 @@
         "passage_hit_rate_at_5": 1.0,
         "passage_recall_at_5": 1.0,
         "passage_mrr": 1.0,
-        "unanswerable_rejection_rate": null
+        "unanswerable_rejection_rate": null,
+        "low_power": true
       }
     },
     "per_query_metrics": [
@@ -1214,7 +1245,7 @@
   },
   "sparse": {
     "mode": "sparse",
-    "timestamp": "2026-12-30T14:08:42.284745Z",
+    "timestamp": "2026-12-30T15:17:11.890729Z",
     "total_queries": 34,
     "answerable_queries": 30,
     "recall_at_k": {
@@ -1255,6 +1286,7 @@
       "unanswerable_count": 4,
       "unanswerable_rejection_rate": 0.0
     },
+    "calibration": null,
     "channel_diagnostics": {
       "oracle_hr_at_5": 1.0,
       "oracle_recall_at_5": 0.9833,
@@ -1286,7 +1318,8 @@
         "passage_hit_rate_at_5": 1.0,
         "passage_recall_at_5": 1.0,
         "passage_mrr": 1.0,
-        "unanswerable_rejection_rate": null
+        "unanswerable_rejection_rate": null,
+        "low_power": true
       },
       "cjk": {
         "tag": "cjk",
@@ -1299,7 +1332,8 @@
         "passage_hit_rate_at_5": 1.0,
         "passage_recall_at_5": 1.0,
         "passage_mrr": 1.0,
-        "unanswerable_rejection_rate": null
+        "unanswerable_rejection_rate": null,
+        "low_power": true
       },
       "cjk_simplified": {
         "tag": "cjk_simplified",
@@ -1312,7 +1346,8 @@
         "passage_hit_rate_at_5": 1.0,
         "passage_recall_at_5": 1.0,
         "passage_mrr": 1.0,
-        "unanswerable_rejection_rate": null
+        "unanswerable_rejection_rate": null,
+        "low_power": true
       },
       "cross_page_table": {
         "tag": "cross_page_table",
@@ -1325,7 +1360,8 @@
         "passage_hit_rate_at_5": 1.0,
         "passage_recall_at_5": 1.0,
         "passage_mrr": 1.0,
-        "unanswerable_rejection_rate": null
+        "unanswerable_rejection_rate": null,
+        "low_power": true
       },
       "cross_script": {
         "tag": "cross_script",
@@ -1338,7 +1374,8 @@
         "passage_hit_rate_at_5": 1.0,
         "passage_recall_at_5": 1.0,
         "passage_mrr": 1.0,
-        "unanswerable_rejection_rate": null
+        "unanswerable_rejection_rate": null,
+        "low_power": true
       },
       "csv": {
         "tag": "csv",
@@ -1351,7 +1388,8 @@
         "passage_hit_rate_at_5": 1.0,
         "passage_recall_at_5": 1.0,
         "passage_mrr": 0.6667,
-        "unanswerable_rejection_rate": null
+        "unanswerable_rejection_rate": null,
+        "low_power": true
       },
       "eml": {
         "tag": "eml",
@@ -1364,7 +1402,8 @@
         "passage_hit_rate_at_5": 1.0,
         "passage_recall_at_5": 1.0,
         "passage_mrr": 1.0,
-        "unanswerable_rejection_rate": null
+        "unanswerable_rejection_rate": null,
+        "low_power": true
       },
       "fed": {
         "tag": "fed",
@@ -1377,7 +1416,8 @@
         "passage_hit_rate_at_5": 1.0,
         "passage_recall_at_5": 1.0,
         "passage_mrr": 1.0,
-        "unanswerable_rejection_rate": null
+        "unanswerable_rejection_rate": null,
+        "low_power": true
       },
       "filtered": {
         "tag": "filtered",
@@ -1390,7 +1430,8 @@
         "passage_hit_rate_at_5": 1.0,
         "passage_recall_at_5": 1.0,
         "passage_mrr": 1.0,
-        "unanswerable_rejection_rate": null
+        "unanswerable_rejection_rate": null,
+        "low_power": true
       },
       "global": {
         "tag": "global",
@@ -1403,7 +1444,8 @@
         "passage_hit_rate_at_5": null,
         "passage_recall_at_5": null,
         "passage_mrr": null,
-        "unanswerable_rejection_rate": null
+        "unanswerable_rejection_rate": null,
+        "low_power": true
       },
       "graph": {
         "tag": "graph",
@@ -1416,7 +1458,8 @@
         "passage_hit_rate_at_5": 1.0,
         "passage_recall_at_5": 1.0,
         "passage_mrr": 1.0,
-        "unanswerable_rejection_rate": null
+        "unanswerable_rejection_rate": null,
+        "low_power": true
       },
       "hkma": {
         "tag": "hkma",
@@ -1429,7 +1472,8 @@
         "passage_hit_rate_at_5": 1.0,
         "passage_recall_at_5": 1.0,
         "passage_mrr": 0.875,
-        "unanswerable_rejection_rate": null
+        "unanswerable_rejection_rate": null,
+        "low_power": true
       },
       "md": {
         "tag": "md",
@@ -1442,7 +1486,8 @@
         "passage_hit_rate_at_5": 1.0,
         "passage_recall_at_5": 1.0,
         "passage_mrr": 1.0,
-        "unanswerable_rejection_rate": null
+        "unanswerable_rejection_rate": null,
+        "low_power": true
       },
       "microsoft": {
         "tag": "microsoft",
@@ -1455,7 +1500,8 @@
         "passage_hit_rate_at_5": 1.0,
         "passage_recall_at_5": 1.0,
         "passage_mrr": 0.9375,
-        "unanswerable_rejection_rate": null
+        "unanswerable_rejection_rate": null,
+        "low_power": true
       },
       "morphological": {
         "tag": "morphological",
@@ -1468,7 +1514,8 @@
         "passage_hit_rate_at_5": 1.0,
         "passage_recall_at_5": 1.0,
         "passage_mrr": 0.75,
-        "unanswerable_rejection_rate": null
+        "unanswerable_rejection_rate": null,
+        "low_power": true
       },
       "multi_doc": {
         "tag": "multi_doc",
@@ -1481,7 +1528,8 @@
         "passage_hit_rate_at_5": 1.0,
         "passage_recall_at_5": 1.0,
         "passage_mrr": 1.0,
-        "unanswerable_rejection_rate": null
+        "unanswerable_rejection_rate": null,
+        "low_power": true
       },
       "multi_hop": {
         "tag": "multi_hop",
@@ -1494,7 +1542,8 @@
         "passage_hit_rate_at_5": 1.0,
         "passage_recall_at_5": 1.0,
         "passage_mrr": 1.0,
-        "unanswerable_rejection_rate": null
+        "unanswerable_rejection_rate": null,
+        "low_power": true
       },
       "multimodal": {
         "tag": "multimodal",
@@ -1507,7 +1556,8 @@
         "passage_hit_rate_at_5": 1.0,
         "passage_recall_at_5": 1.0,
         "passage_mrr": 1.0,
-        "unanswerable_rejection_rate": null
+        "unanswerable_rejection_rate": null,
+        "low_power": true
       },
       "native_charts": {
         "tag": "native_charts",
@@ -1520,7 +1570,8 @@
         "passage_hit_rate_at_5": 1.0,
         "passage_recall_at_5": 1.0,
         "passage_mrr": 1.0,
-        "unanswerable_rejection_rate": null
+        "unanswerable_rejection_rate": null,
+        "low_power": true
       },
       "notes": {
         "tag": "notes",
@@ -1533,7 +1584,8 @@
         "passage_hit_rate_at_5": 1.0,
         "passage_recall_at_5": 1.0,
         "passage_mrr": 1.0,
-        "unanswerable_rejection_rate": null
+        "unanswerable_rejection_rate": null,
+        "low_power": true
       },
       "paraphrase": {
         "tag": "paraphrase",
@@ -1546,7 +1598,8 @@
         "passage_hit_rate_at_5": 1.0,
         "passage_recall_at_5": 1.0,
         "passage_mrr": 1.0,
-        "unanswerable_rejection_rate": null
+        "unanswerable_rejection_rate": null,
+        "low_power": true
       },
       "passage": {
         "tag": "passage",
@@ -1559,7 +1612,8 @@
         "passage_hit_rate_at_5": 1.0,
         "passage_recall_at_5": 1.0,
         "passage_mrr": 0.9464,
-        "unanswerable_rejection_rate": null
+        "unanswerable_rejection_rate": null,
+        "low_power": false
       },
       "pdf": {
         "tag": "pdf",
@@ -1572,7 +1626,8 @@
         "passage_hit_rate_at_5": 1.0,
         "passage_recall_at_5": 1.0,
         "passage_mrr": 1.0,
-        "unanswerable_rejection_rate": null
+        "unanswerable_rejection_rate": null,
+        "low_power": true
       },
       "pptx": {
         "tag": "pptx",
@@ -1585,7 +1640,8 @@
         "passage_hit_rate_at_5": 1.0,
         "passage_recall_at_5": 1.0,
         "passage_mrr": 1.0,
-        "unanswerable_rejection_rate": null
+        "unanswerable_rejection_rate": null,
+        "low_power": true
       },
       "regulatory": {
         "tag": "regulatory",
@@ -1598,7 +1654,8 @@
         "passage_hit_rate_at_5": 1.0,
         "passage_recall_at_5": 1.0,
         "passage_mrr": 1.0,
-        "unanswerable_rejection_rate": null
+        "unanswerable_rejection_rate": null,
+        "low_power": true
       },
       "regulatory_code": {
         "tag": "regulatory_code",
@@ -1611,7 +1668,8 @@
         "passage_hit_rate_at_5": 1.0,
         "passage_recall_at_5": 1.0,
         "passage_mrr": 1.0,
-        "unanswerable_rejection_rate": null
+        "unanswerable_rejection_rate": null,
+        "low_power": true
       },
       "section_precision": {
         "tag": "section_precision",
@@ -1624,7 +1682,8 @@
         "passage_hit_rate_at_5": 1.0,
         "passage_recall_at_5": 1.0,
         "passage_mrr": 1.0,
-        "unanswerable_rejection_rate": null
+        "unanswerable_rejection_rate": null,
+        "low_power": true
       },
       "temporal": {
         "tag": "temporal",
@@ -1637,7 +1696,8 @@
         "passage_hit_rate_at_5": 1.0,
         "passage_recall_at_5": 1.0,
         "passage_mrr": 0.875,
-        "unanswerable_rejection_rate": null
+        "unanswerable_rejection_rate": null,
+        "low_power": true
       },
       "unanswerable": {
         "tag": "unanswerable",
@@ -1650,7 +1710,8 @@
         "passage_hit_rate_at_5": null,
         "passage_recall_at_5": null,
         "passage_mrr": null,
-        "unanswerable_rejection_rate": 0.0
+        "unanswerable_rejection_rate": 0.0,
+        "low_power": true
       },
       "xlsx": {
         "tag": "xlsx",
@@ -1663,7 +1724,8 @@
         "passage_hit_rate_at_5": 1.0,
         "passage_recall_at_5": 1.0,
         "passage_mrr": 1.0,
-        "unanswerable_rejection_rate": null
+        "unanswerable_rejection_rate": null,
+        "low_power": true
       }
     },
     "per_query_metrics": [
@@ -2427,7 +2489,7 @@
   },
   "hybrid": {
     "mode": "hybrid",
-    "timestamp": "2026-12-30T14:08:42.473316Z",
+    "timestamp": "2026-12-30T15:17:12.146517Z",
     "total_queries": 34,
     "answerable_queries": 30,
     "recall_at_k": {
@@ -2468,6 +2530,7 @@
       "unanswerable_count": 4,
       "unanswerable_rejection_rate": 0.0
     },
+    "calibration": null,
     "channel_diagnostics": {
       "oracle_hr_at_5": 1.0,
       "oracle_recall_at_5": 1.0,
@@ -2499,7 +2562,8 @@
         "passage_hit_rate_at_5": 1.0,
         "passage_recall_at_5": 1.0,
         "passage_mrr": 1.0,
-        "unanswerable_rejection_rate": null
+        "unanswerable_rejection_rate": null,
+        "low_power": true
       },
       "cjk": {
         "tag": "cjk",
@@ -2512,7 +2576,8 @@
         "passage_hit_rate_at_5": 1.0,
         "passage_recall_at_5": 1.0,
         "passage_mrr": 1.0,
-        "unanswerable_rejection_rate": null
+        "unanswerable_rejection_rate": null,
+        "low_power": true
       },
       "cjk_simplified": {
         "tag": "cjk_simplified",
@@ -2525,7 +2590,8 @@
         "passage_hit_rate_at_5": 1.0,
         "passage_recall_at_5": 1.0,
         "passage_mrr": 0.5,
-        "unanswerable_rejection_rate": null
+        "unanswerable_rejection_rate": null,
+        "low_power": true
       },
       "cross_page_table": {
         "tag": "cross_page_table",
@@ -2538,7 +2604,8 @@
         "passage_hit_rate_at_5": 1.0,
         "passage_recall_at_5": 1.0,
         "passage_mrr": 1.0,
-        "unanswerable_rejection_rate": null
+        "unanswerable_rejection_rate": null,
+        "low_power": true
       },
       "cross_script": {
         "tag": "cross_script",
@@ -2551,7 +2618,8 @@
         "passage_hit_rate_at_5": 1.0,
         "passage_recall_at_5": 1.0,
         "passage_mrr": 0.5,
-        "unanswerable_rejection_rate": null
+        "unanswerable_rejection_rate": null,
+        "low_power": true
       },
       "csv": {
         "tag": "csv",
@@ -2564,7 +2632,8 @@
         "passage_hit_rate_at_5": 1.0,
         "passage_recall_at_5": 1.0,
         "passage_mrr": 0.8333,
-        "unanswerable_rejection_rate": null
+        "unanswerable_rejection_rate": null,
+        "low_power": true
       },
       "eml": {
         "tag": "eml",
@@ -2577,7 +2646,8 @@
         "passage_hit_rate_at_5": 1.0,
         "passage_recall_at_5": 1.0,
         "passage_mrr": 1.0,
-        "unanswerable_rejection_rate": null
+        "unanswerable_rejection_rate": null,
+        "low_power": true
       },
       "fed": {
         "tag": "fed",
@@ -2590,7 +2660,8 @@
         "passage_hit_rate_at_5": 1.0,
         "passage_recall_at_5": 1.0,
         "passage_mrr": 1.0,
-        "unanswerable_rejection_rate": null
+        "unanswerable_rejection_rate": null,
+        "low_power": true
       },
       "filtered": {
         "tag": "filtered",
@@ -2603,7 +2674,8 @@
         "passage_hit_rate_at_5": 1.0,
         "passage_recall_at_5": 1.0,
         "passage_mrr": 1.0,
-        "unanswerable_rejection_rate": null
+        "unanswerable_rejection_rate": null,
+        "low_power": true
       },
       "global": {
         "tag": "global",
@@ -2616,7 +2688,8 @@
         "passage_hit_rate_at_5": null,
         "passage_recall_at_5": null,
         "passage_mrr": null,
-        "unanswerable_rejection_rate": null
+        "unanswerable_rejection_rate": null,
+        "low_power": true
       },
       "graph": {
         "tag": "graph",
@@ -2629,7 +2702,8 @@
         "passage_hit_rate_at_5": 1.0,
         "passage_recall_at_5": 1.0,
         "passage_mrr": 1.0,
-        "unanswerable_rejection_rate": null
+        "unanswerable_rejection_rate": null,
+        "low_power": true
       },
       "hkma": {
         "tag": "hkma",
@@ -2642,7 +2716,8 @@
         "passage_hit_rate_at_5": 0.875,
         "passage_recall_at_5": 0.875,
         "passage_mrr": 0.75,
-        "unanswerable_rejection_rate": null
+        "unanswerable_rejection_rate": null,
+        "low_power": true
       },
       "md": {
         "tag": "md",
@@ -2655,7 +2730,8 @@
         "passage_hit_rate_at_5": 0.75,
         "passage_recall_at_5": 0.75,
         "passage_mrr": 0.75,
-        "unanswerable_rejection_rate": null
+        "unanswerable_rejection_rate": null,
+        "low_power": true
       },
       "microsoft": {
         "tag": "microsoft",
@@ -2668,7 +2744,8 @@
         "passage_hit_rate_at_5": 0.875,
         "passage_recall_at_5": 0.875,
         "passage_mrr": 0.875,
-        "unanswerable_rejection_rate": null
+        "unanswerable_rejection_rate": null,
+        "low_power": true
       },
       "morphological": {
         "tag": "morphological",
@@ -2681,7 +2758,8 @@
         "passage_hit_rate_at_5": 1.0,
         "passage_recall_at_5": 1.0,
         "passage_mrr": 0.75,
-        "unanswerable_rejection_rate": null
+        "unanswerable_rejection_rate": null,
+        "low_power": true
       },
       "multi_doc": {
         "tag": "multi_doc",
@@ -2694,7 +2772,8 @@
         "passage_hit_rate_at_5": 1.0,
         "passage_recall_at_5": 1.0,
         "passage_mrr": 1.0,
-        "unanswerable_rejection_rate": null
+        "unanswerable_rejection_rate": null,
+        "low_power": true
       },
       "multi_hop": {
         "tag": "multi_hop",
@@ -2707,7 +2786,8 @@
         "passage_hit_rate_at_5": 1.0,
         "passage_recall_at_5": 1.0,
         "passage_mrr": 1.0,
-        "unanswerable_rejection_rate": null
+        "unanswerable_rejection_rate": null,
+        "low_power": true
       },
       "multimodal": {
         "tag": "multimodal",
@@ -2720,7 +2800,8 @@
         "passage_hit_rate_at_5": 0.8333,
         "passage_recall_at_5": 0.8333,
         "passage_mrr": 0.8333,
-        "unanswerable_rejection_rate": null
+        "unanswerable_rejection_rate": null,
+        "low_power": true
       },
       "native_charts": {
         "tag": "native_charts",
@@ -2733,7 +2814,8 @@
         "passage_hit_rate_at_5": 0.0,
         "passage_recall_at_5": 0.0,
         "passage_mrr": 0.0,
-        "unanswerable_rejection_rate": null
+        "unanswerable_rejection_rate": null,
+        "low_power": true
       },
       "notes": {
         "tag": "notes",
@@ -2746,7 +2828,8 @@
         "passage_hit_rate_at_5": 1.0,
         "passage_recall_at_5": 1.0,
         "passage_mrr": 1.0,
-        "unanswerable_rejection_rate": null
+        "unanswerable_rejection_rate": null,
+        "low_power": true
       },
       "paraphrase": {
         "tag": "paraphrase",
@@ -2759,7 +2842,8 @@
         "passage_hit_rate_at_5": 1.0,
         "passage_recall_at_5": 1.0,
         "passage_mrr": 1.0,
-        "unanswerable_rejection_rate": null
+        "unanswerable_rejection_rate": null,
+        "low_power": true
       },
       "passage": {
         "tag": "passage",
@@ -2772,7 +2856,8 @@
         "passage_hit_rate_at_5": 0.8929,
         "passage_recall_at_5": 0.8929,
         "passage_mrr": 0.8571,
-        "unanswerable_rejection_rate": null
+        "unanswerable_rejection_rate": null,
+        "low_power": false
       },
       "pdf": {
         "tag": "pdf",
@@ -2785,7 +2870,8 @@
         "passage_hit_rate_at_5": 1.0,
         "passage_recall_at_5": 1.0,
         "passage_mrr": 1.0,
-        "unanswerable_rejection_rate": null
+        "unanswerable_rejection_rate": null,
+        "low_power": true
       },
       "pptx": {
         "tag": "pptx",
@@ -2798,7 +2884,8 @@
         "passage_hit_rate_at_5": 0.5,
         "passage_recall_at_5": 0.5,
         "passage_mrr": 0.5,
-        "unanswerable_rejection_rate": null
+        "unanswerable_rejection_rate": null,
+        "low_power": true
       },
       "regulatory": {
         "tag": "regulatory",
@@ -2811,7 +2898,8 @@
         "passage_hit_rate_at_5": 1.0,
         "passage_recall_at_5": 1.0,
         "passage_mrr": 1.0,
-        "unanswerable_rejection_rate": null
+        "unanswerable_rejection_rate": null,
+        "low_power": true
       },
       "regulatory_code": {
         "tag": "regulatory_code",
@@ -2824,7 +2912,8 @@
         "passage_hit_rate_at_5": 1.0,
         "passage_recall_at_5": 1.0,
         "passage_mrr": 1.0,
-        "unanswerable_rejection_rate": null
+        "unanswerable_rejection_rate": null,
+        "low_power": true
       },
       "section_precision": {
         "tag": "section_precision",
@@ -2837,7 +2926,8 @@
         "passage_hit_rate_at_5": 0.75,
         "passage_recall_at_5": 0.75,
         "passage_mrr": 0.75,
-        "unanswerable_rejection_rate": null
+        "unanswerable_rejection_rate": null,
+        "low_power": true
       },
       "temporal": {
         "tag": "temporal",
@@ -2850,7 +2940,8 @@
         "passage_hit_rate_at_5": 0.75,
         "passage_recall_at_5": 0.75,
         "passage_mrr": 0.75,
-        "unanswerable_rejection_rate": null
+        "unanswerable_rejection_rate": null,
+        "low_power": true
       },
       "unanswerable": {
         "tag": "unanswerable",
@@ -2863,7 +2954,8 @@
         "passage_hit_rate_at_5": null,
         "passage_recall_at_5": null,
         "passage_mrr": null,
-        "unanswerable_rejection_rate": 0.0
+        "unanswerable_rejection_rate": 0.0,
+        "low_power": true
       },
       "xlsx": {
         "tag": "xlsx",
@@ -2876,7 +2968,8 @@
         "passage_hit_rate_at_5": 1.0,
         "passage_recall_at_5": 1.0,
         "passage_mrr": 1.0,
-        "unanswerable_rejection_rate": null
+        "unanswerable_rejection_rate": null,
+        "low_power": true
       }
     },
     "per_query_metrics": [
@@ -3640,7 +3733,7 @@
   },
   "hybrid_rerank": {
     "mode": "hybrid_rerank",
-    "timestamp": "2026-12-30T14:08:42.887845Z",
+    "timestamp": "2026-12-30T15:17:12.713956Z",
     "total_queries": 34,
     "answerable_queries": 30,
     "recall_at_k": {
@@ -3657,7 +3750,7 @@
     },
     "mrr": 0.9833,
     "ndcg_at_10": 0.9672,
-    "context_precision_at_5": 0.3839,
+    "context_precision_at_5": 0.4944,
     "passage_query_count": 28,
     "passage_hit_rate_at_k": {
       "PHR@1": 0.9286,
@@ -3674,12 +3767,100 @@
     "passage_mrr": 0.9464,
     "cutoff_summary": {
       "serving_top_k": 5,
-      "context_precision_at_5": 0.3839,
-      "cutoff_doc_recall_loss": 0.0,
-      "cutoff_passage_recall_loss": 0.0,
-      "avg_returned_after_cutoff": 3.83,
+      "context_precision_at_5": 0.4944,
+      "cutoff_doc_recall_loss": 0.0333,
+      "cutoff_passage_recall_loss": 0.0357,
+      "avg_returned_after_cutoff": 2.8,
       "unanswerable_count": 4,
-      "unanswerable_rejection_rate": 0.0
+      "unanswerable_rejection_rate": 0.5
+    },
+    "calibration": {
+      "ece": 0.1404162048192771,
+      "brier_score": 0.10258820699819277,
+      "hit_auroc": 0.9282051282051282,
+      "hit_pr_auc": 0.8144038018776338,
+      "answerability_auroc": 0.975,
+      "optimal_abstention_threshold": 0.36077000000000004,
+      "n_scored_hits": 166,
+      "risk_coverage_curve": [
+        {
+          "threshold": 0.0,
+          "coverage": 1.0,
+          "answerable_recall": 1.0,
+          "unanswerable_rejection": 0.0,
+          "selective_risk": 0.11764705882352941
+        },
+        {
+          "threshold": 0.1,
+          "coverage": 1.0,
+          "answerable_recall": 1.0,
+          "unanswerable_rejection": 0.0,
+          "selective_risk": 0.11764705882352941
+        },
+        {
+          "threshold": 0.2,
+          "coverage": 0.9411764705882353,
+          "answerable_recall": 1.0,
+          "unanswerable_rejection": 0.5,
+          "selective_risk": 0.0625
+        },
+        {
+          "threshold": 0.3,
+          "coverage": 0.8529411764705882,
+          "answerable_recall": 0.9333333333333333,
+          "unanswerable_rejection": 0.75,
+          "selective_risk": 0.034482758620689655
+        },
+        {
+          "threshold": 0.4,
+          "coverage": 0.7941176470588235,
+          "answerable_recall": 0.9,
+          "unanswerable_rejection": 1.0,
+          "selective_risk": 0.0
+        },
+        {
+          "threshold": 0.5,
+          "coverage": 0.7647058823529411,
+          "answerable_recall": 0.8666666666666667,
+          "unanswerable_rejection": 1.0,
+          "selective_risk": 0.0
+        },
+        {
+          "threshold": 0.6,
+          "coverage": 0.6764705882352942,
+          "answerable_recall": 0.7666666666666667,
+          "unanswerable_rejection": 1.0,
+          "selective_risk": 0.0
+        },
+        {
+          "threshold": 0.7,
+          "coverage": 0.47058823529411764,
+          "answerable_recall": 0.5333333333333333,
+          "unanswerable_rejection": 1.0,
+          "selective_risk": 0.0
+        },
+        {
+          "threshold": 0.8,
+          "coverage": 0.2647058823529412,
+          "answerable_recall": 0.3,
+          "unanswerable_rejection": 1.0,
+          "selective_risk": 0.0
+        },
+        {
+          "threshold": 0.9,
+          "coverage": 0.0,
+          "answerable_recall": 0.0,
+          "unanswerable_rejection": 1.0,
+          "selective_risk": 0.0
+        },
+        {
+          "threshold": 1.0,
+          "coverage": 0.0,
+          "answerable_recall": 0.0,
+          "unanswerable_rejection": 1.0,
+          "selective_risk": 0.0
+        }
+      ]
     },
     "channel_diagnostics": {
       "oracle_hr_at_5": 1.0,
@@ -3708,11 +3889,12 @@
         "recall_at_5": 1.0,
         "mrr": 1.0,
         "ndcg_at_10": 1.0,
-        "context_precision_at_5": 0.6,
+        "context_precision_at_5": 0.6666,
         "passage_hit_rate_at_5": 1.0,
         "passage_recall_at_5": 1.0,
         "passage_mrr": 1.0,
-        "unanswerable_rejection_rate": null
+        "unanswerable_rejection_rate": null,
+        "low_power": true
       },
       "cjk": {
         "tag": "cjk",
@@ -3725,7 +3907,8 @@
         "passage_hit_rate_at_5": 1.0,
         "passage_recall_at_5": 1.0,
         "passage_mrr": 1.0,
-        "unanswerable_rejection_rate": null
+        "unanswerable_rejection_rate": null,
+        "low_power": true
       },
       "cjk_simplified": {
         "tag": "cjk_simplified",
@@ -3738,7 +3921,8 @@
         "passage_hit_rate_at_5": 1.0,
         "passage_recall_at_5": 1.0,
         "passage_mrr": 1.0,
-        "unanswerable_rejection_rate": null
+        "unanswerable_rejection_rate": null,
+        "low_power": true
       },
       "cross_page_table": {
         "tag": "cross_page_table",
@@ -3747,11 +3931,12 @@
         "recall_at_5": 1.0,
         "mrr": 1.0,
         "ndcg_at_10": 1.0,
-        "context_precision_at_5": 0.25,
+        "context_precision_at_5": 0.3333,
         "passage_hit_rate_at_5": 1.0,
         "passage_recall_at_5": 1.0,
         "passage_mrr": 1.0,
-        "unanswerable_rejection_rate": null
+        "unanswerable_rejection_rate": null,
+        "low_power": true
       },
       "cross_script": {
         "tag": "cross_script",
@@ -3764,7 +3949,8 @@
         "passage_hit_rate_at_5": 1.0,
         "passage_recall_at_5": 1.0,
         "passage_mrr": 1.0,
-        "unanswerable_rejection_rate": null
+        "unanswerable_rejection_rate": null,
+        "low_power": true
       },
       "csv": {
         "tag": "csv",
@@ -3773,11 +3959,12 @@
         "recall_at_5": 1.0,
         "mrr": 0.8333,
         "ndcg_at_10": 0.877,
-        "context_precision_at_5": 0.2167,
+        "context_precision_at_5": 0.1944,
         "passage_hit_rate_at_5": 1.0,
         "passage_recall_at_5": 1.0,
         "passage_mrr": 0.8333,
-        "unanswerable_rejection_rate": null
+        "unanswerable_rejection_rate": null,
+        "low_power": true
       },
       "eml": {
         "tag": "eml",
@@ -3790,7 +3977,8 @@
         "passage_hit_rate_at_5": 1.0,
         "passage_recall_at_5": 1.0,
         "passage_mrr": 1.0,
-        "unanswerable_rejection_rate": null
+        "unanswerable_rejection_rate": null,
+        "low_power": true
       },
       "fed": {
         "tag": "fed",
@@ -3799,11 +3987,12 @@
         "recall_at_5": 1.0,
         "mrr": 1.0,
         "ndcg_at_10": 1.0,
-        "context_precision_at_5": 0.25,
+        "context_precision_at_5": 0.3333,
         "passage_hit_rate_at_5": 1.0,
         "passage_recall_at_5": 1.0,
         "passage_mrr": 1.0,
-        "unanswerable_rejection_rate": null
+        "unanswerable_rejection_rate": null,
+        "low_power": true
       },
       "filtered": {
         "tag": "filtered",
@@ -3816,7 +4005,8 @@
         "passage_hit_rate_at_5": 1.0,
         "passage_recall_at_5": 1.0,
         "passage_mrr": 1.0,
-        "unanswerable_rejection_rate": null
+        "unanswerable_rejection_rate": null,
+        "low_power": true
       },
       "global": {
         "tag": "global",
@@ -3825,11 +4015,12 @@
         "recall_at_5": 0.5,
         "mrr": 1.0,
         "ndcg_at_10": 0.8066,
-        "context_precision_at_5": 0.2,
+        "context_precision_at_5": 0.3333,
         "passage_hit_rate_at_5": null,
         "passage_recall_at_5": null,
         "passage_mrr": null,
-        "unanswerable_rejection_rate": null
+        "unanswerable_rejection_rate": null,
+        "low_power": true
       },
       "graph": {
         "tag": "graph",
@@ -3838,11 +4029,12 @@
         "recall_at_5": 1.0,
         "mrr": 1.0,
         "ndcg_at_10": 1.0,
-        "context_precision_at_5": 0.5834,
+        "context_precision_at_5": 0.75,
         "passage_hit_rate_at_5": 1.0,
         "passage_recall_at_5": 1.0,
         "passage_mrr": 1.0,
-        "unanswerable_rejection_rate": null
+        "unanswerable_rejection_rate": null,
+        "low_power": true
       },
       "hkma": {
         "tag": "hkma",
@@ -3851,11 +4043,12 @@
         "recall_at_5": 1.0,
         "mrr": 0.9375,
         "ndcg_at_10": 0.9518,
-        "context_precision_at_5": 0.4979,
+        "context_precision_at_5": 0.5625,
         "passage_hit_rate_at_5": 1.0,
         "passage_recall_at_5": 1.0,
         "passage_mrr": 0.9375,
-        "unanswerable_rejection_rate": null
+        "unanswerable_rejection_rate": null,
+        "low_power": true
       },
       "md": {
         "tag": "md",
@@ -3864,11 +4057,12 @@
         "recall_at_5": 1.0,
         "mrr": 1.0,
         "ndcg_at_10": 1.0,
-        "context_precision_at_5": 0.4875,
+        "context_precision_at_5": 0.5083,
         "passage_hit_rate_at_5": 1.0,
         "passage_recall_at_5": 1.0,
         "passage_mrr": 1.0,
-        "unanswerable_rejection_rate": null
+        "unanswerable_rejection_rate": null,
+        "low_power": true
       },
       "microsoft": {
         "tag": "microsoft",
@@ -3877,11 +4071,12 @@
         "recall_at_5": 1.0,
         "mrr": 1.0,
         "ndcg_at_10": 0.9671,
-        "context_precision_at_5": 0.3167,
+        "context_precision_at_5": 0.4479,
         "passage_hit_rate_at_5": 1.0,
         "passage_recall_at_5": 1.0,
         "passage_mrr": 1.0,
-        "unanswerable_rejection_rate": null
+        "unanswerable_rejection_rate": null,
+        "low_power": true
       },
       "morphological": {
         "tag": "morphological",
@@ -3890,11 +4085,12 @@
         "recall_at_5": 1.0,
         "mrr": 0.75,
         "ndcg_at_10": 0.8155,
-        "context_precision_at_5": 0.2,
+        "context_precision_at_5": 0.1666,
         "passage_hit_rate_at_5": 1.0,
         "passage_recall_at_5": 1.0,
         "passage_mrr": 0.75,
-        "unanswerable_rejection_rate": null
+        "unanswerable_rejection_rate": null,
+        "low_power": true
       },
       "multi_doc": {
         "tag": "multi_doc",
@@ -3903,11 +4099,12 @@
         "recall_at_5": 1.0,
         "mrr": 1.0,
         "ndcg_at_10": 0.8949,
-        "context_precision_at_5": 0.6417,
+        "context_precision_at_5": 0.7667,
         "passage_hit_rate_at_5": 1.0,
         "passage_recall_at_5": 1.0,
         "passage_mrr": 1.0,
-        "unanswerable_rejection_rate": null
+        "unanswerable_rejection_rate": null,
+        "low_power": true
       },
       "multi_hop": {
         "tag": "multi_hop",
@@ -3916,11 +4113,12 @@
         "recall_at_5": 1.0,
         "mrr": 1.0,
         "ndcg_at_10": 0.9068,
-        "context_precision_at_5": 0.5889,
+        "context_precision_at_5": 0.7556,
         "passage_hit_rate_at_5": 1.0,
         "passage_recall_at_5": 1.0,
         "passage_mrr": 1.0,
-        "unanswerable_rejection_rate": null
+        "unanswerable_rejection_rate": null,
+        "low_power": true
       },
       "multimodal": {
         "tag": "multimodal",
@@ -3929,11 +4127,12 @@
         "recall_at_5": 1.0,
         "mrr": 1.0,
         "ndcg_at_10": 1.0,
-        "context_precision_at_5": 0.1972,
+        "context_precision_at_5": 0.3528,
         "passage_hit_rate_at_5": 0.8333,
         "passage_recall_at_5": 0.8333,
         "passage_mrr": 0.8333,
-        "unanswerable_rejection_rate": null
+        "unanswerable_rejection_rate": null,
+        "low_power": true
       },
       "native_charts": {
         "tag": "native_charts",
@@ -3946,7 +4145,8 @@
         "passage_hit_rate_at_5": 0.0,
         "passage_recall_at_5": 0.0,
         "passage_mrr": 0.0,
-        "unanswerable_rejection_rate": null
+        "unanswerable_rejection_rate": null,
+        "low_power": true
       },
       "notes": {
         "tag": "notes",
@@ -3955,11 +4155,12 @@
         "recall_at_5": 1.0,
         "mrr": 1.0,
         "ndcg_at_10": 1.0,
-        "context_precision_at_5": 0.2,
+        "context_precision_at_5": 0.3333,
         "passage_hit_rate_at_5": 1.0,
         "passage_recall_at_5": 1.0,
         "passage_mrr": 1.0,
-        "unanswerable_rejection_rate": null
+        "unanswerable_rejection_rate": null,
+        "low_power": true
       },
       "paraphrase": {
         "tag": "paraphrase",
@@ -3968,11 +4169,12 @@
         "recall_at_5": 1.0,
         "mrr": 1.0,
         "ndcg_at_10": 1.0,
-        "context_precision_at_5": 0.2,
+        "context_precision_at_5": 0.3333,
         "passage_hit_rate_at_5": 1.0,
         "passage_recall_at_5": 1.0,
         "passage_mrr": 1.0,
-        "unanswerable_rejection_rate": null
+        "unanswerable_rejection_rate": null,
+        "low_power": true
       },
       "passage": {
         "tag": "passage",
@@ -3981,11 +4183,12 @@
         "recall_at_5": 1.0,
         "mrr": 0.9821,
         "ndcg_at_10": 0.9768,
-        "context_precision_at_5": 0.3756,
+        "context_precision_at_5": 0.4893,
         "passage_hit_rate_at_5": 0.9643,
         "passage_recall_at_5": 0.9643,
         "passage_mrr": 0.9464,
-        "unanswerable_rejection_rate": null
+        "unanswerable_rejection_rate": null,
+        "low_power": false
       },
       "pdf": {
         "tag": "pdf",
@@ -3994,11 +4197,12 @@
         "recall_at_5": 1.0,
         "mrr": 1.0,
         "ndcg_at_10": 1.0,
-        "context_precision_at_5": 0.2167,
+        "context_precision_at_5": 0.3055,
         "passage_hit_rate_at_5": 1.0,
         "passage_recall_at_5": 1.0,
         "passage_mrr": 1.0,
-        "unanswerable_rejection_rate": null
+        "unanswerable_rejection_rate": null,
+        "low_power": true
       },
       "pptx": {
         "tag": "pptx",
@@ -4007,11 +4211,12 @@
         "recall_at_5": 1.0,
         "mrr": 1.0,
         "ndcg_at_10": 1.0,
-        "context_precision_at_5": 0.1,
+        "context_precision_at_5": 0.1666,
         "passage_hit_rate_at_5": 0.5,
         "passage_recall_at_5": 0.5,
         "passage_mrr": 0.5,
-        "unanswerable_rejection_rate": null
+        "unanswerable_rejection_rate": null,
+        "low_power": true
       },
       "regulatory": {
         "tag": "regulatory",
@@ -4020,11 +4225,12 @@
         "recall_at_5": 0.8333,
         "mrr": 1.0,
         "ndcg_at_10": 0.8886,
-        "context_precision_at_5": 0.4444,
+        "context_precision_at_5": 0.5444,
         "passage_hit_rate_at_5": 1.0,
         "passage_recall_at_5": 1.0,
         "passage_mrr": 1.0,
-        "unanswerable_rejection_rate": null
+        "unanswerable_rejection_rate": null,
+        "low_power": true
       },
       "regulatory_code": {
         "tag": "regulatory_code",
@@ -4033,11 +4239,12 @@
         "recall_at_5": 1.0,
         "mrr": 1.0,
         "ndcg_at_10": 1.0,
-        "context_precision_at_5": 0.25,
+        "context_precision_at_5": 0.5,
         "passage_hit_rate_at_5": 1.0,
         "passage_recall_at_5": 1.0,
         "passage_mrr": 1.0,
-        "unanswerable_rejection_rate": null
+        "unanswerable_rejection_rate": null,
+        "low_power": true
       },
       "section_precision": {
         "tag": "section_precision",
@@ -4046,11 +4253,12 @@
         "recall_at_5": 1.0,
         "mrr": 1.0,
         "ndcg_at_10": 1.0,
-        "context_precision_at_5": 0.2583,
+        "context_precision_at_5": 0.625,
         "passage_hit_rate_at_5": 1.0,
         "passage_recall_at_5": 1.0,
         "passage_mrr": 1.0,
-        "unanswerable_rejection_rate": null
+        "unanswerable_rejection_rate": null,
+        "low_power": true
       },
       "temporal": {
         "tag": "temporal",
@@ -4059,11 +4267,12 @@
         "recall_at_5": 1.0,
         "mrr": 1.0,
         "ndcg_at_10": 1.0,
-        "context_precision_at_5": 0.2875,
+        "context_precision_at_5": 0.55,
         "passage_hit_rate_at_5": 1.0,
         "passage_recall_at_5": 1.0,
         "passage_mrr": 1.0,
-        "unanswerable_rejection_rate": null
+        "unanswerable_rejection_rate": null,
+        "low_power": true
       },
       "unanswerable": {
         "tag": "unanswerable",
@@ -4076,7 +4285,8 @@
         "passage_hit_rate_at_5": null,
         "passage_recall_at_5": null,
         "passage_mrr": null,
-        "unanswerable_rejection_rate": 0.0
+        "unanswerable_rejection_rate": 0.5,
+        "low_power": true
       },
       "xlsx": {
         "tag": "xlsx",
@@ -4085,11 +4295,12 @@
         "recall_at_5": 1.0,
         "mrr": 1.0,
         "ndcg_at_10": 1.0,
-        "context_precision_at_5": 0.2666,
+        "context_precision_at_5": 0.6,
         "passage_hit_rate_at_5": 1.0,
         "passage_recall_at_5": 1.0,
         "passage_mrr": 1.0,
-        "unanswerable_rejection_rate": null
+        "unanswerable_rejection_rate": null,
+        "low_power": true
       }
     },
     "per_query_metrics": [
@@ -4188,13 +4399,13 @@
         "recall_at_5": 1.0,
         "mrr": 1.0,
         "ndcg_at_10": 1.0,
-        "context_precision_at_5": 0.2,
+        "context_precision_at_5": 0.3333,
         "passage_hr_at_5": 1.0,
         "passage_recall_at_5": 1.0,
         "passage_mrr": 1.0,
         "serving_hit_at_k": 1.0,
         "serving_passage_hit_at_k": 1.0,
-        "serving_returned_count": 5,
+        "serving_returned_count": 3,
         "unanswerable_rejected": null,
         "unanswerable": false,
         "tags": [
@@ -4210,13 +4421,13 @@
         "recall_at_5": 1.0,
         "mrr": 1.0,
         "ndcg_at_10": 1.0,
-        "context_precision_at_5": 0.25,
+        "context_precision_at_5": 0.3333,
         "passage_hr_at_5": 1.0,
         "passage_recall_at_5": 1.0,
         "passage_mrr": 1.0,
         "serving_hit_at_k": 1.0,
         "serving_passage_hit_at_k": 1.0,
-        "serving_returned_count": 4,
+        "serving_returned_count": 3,
         "unanswerable_rejected": null,
         "unanswerable": false,
         "tags": [
@@ -4342,13 +4553,13 @@
         "recall_at_5": 1.0,
         "mrr": 1.0,
         "ndcg_at_10": 1.0,
-        "context_precision_at_5": 0.25,
+        "context_precision_at_5": 0.5,
         "passage_hr_at_5": 1.0,
         "passage_recall_at_5": 1.0,
         "passage_mrr": 1.0,
         "serving_hit_at_k": 1.0,
         "serving_passage_hit_at_k": 1.0,
-        "serving_returned_count": 4,
+        "serving_returned_count": 2,
         "unanswerable_rejected": null,
         "unanswerable": false,
         "tags": [
@@ -4387,13 +4598,13 @@
         "recall_at_5": 1.0,
         "mrr": 1.0,
         "ndcg_at_10": 1.0,
-        "context_precision_at_5": 0.25,
+        "context_precision_at_5": 0.5,
         "passage_hr_at_5": 1.0,
         "passage_recall_at_5": 1.0,
         "passage_mrr": 1.0,
         "serving_hit_at_k": 1.0,
         "serving_passage_hit_at_k": 1.0,
-        "serving_returned_count": 4,
+        "serving_returned_count": 2,
         "unanswerable_rejected": null,
         "unanswerable": false,
         "tags": [
@@ -4410,13 +4621,13 @@
         "recall_at_5": 1.0,
         "mrr": 1.0,
         "ndcg_at_10": 1.0,
-        "context_precision_at_5": 0.2,
+        "context_precision_at_5": 1.0,
         "passage_hr_at_5": 1.0,
         "passage_recall_at_5": 1.0,
         "passage_mrr": 1.0,
         "serving_hit_at_k": 1.0,
         "serving_passage_hit_at_k": 1.0,
-        "serving_returned_count": 5,
+        "serving_returned_count": 1,
         "unanswerable_rejected": null,
         "unanswerable": false,
         "tags": [
@@ -4433,13 +4644,13 @@
         "recall_at_5": 1.0,
         "mrr": 1.0,
         "ndcg_at_10": 1.0,
-        "context_precision_at_5": 0.3333,
+        "context_precision_at_5": 0.5,
         "passage_hr_at_5": 1.0,
         "passage_recall_at_5": 1.0,
         "passage_mrr": 1.0,
         "serving_hit_at_k": 1.0,
         "serving_passage_hit_at_k": 1.0,
-        "serving_returned_count": 3,
+        "serving_returned_count": 2,
         "unanswerable_rejected": null,
         "unanswerable": false,
         "tags": [
@@ -4456,13 +4667,13 @@
         "recall_at_5": 1.0,
         "mrr": 1.0,
         "ndcg_at_10": 1.0,
-        "context_precision_at_5": 0.6667,
+        "context_precision_at_5": 1.0,
         "passage_hr_at_5": 1.0,
         "passage_recall_at_5": 1.0,
         "passage_mrr": 1.0,
         "serving_hit_at_k": 1.0,
         "serving_passage_hit_at_k": 1.0,
-        "serving_returned_count": 3,
+        "serving_returned_count": 2,
         "unanswerable_rejected": null,
         "unanswerable": false,
         "tags": [
@@ -4479,13 +4690,13 @@
         "recall_at_5": 1.0,
         "mrr": 1.0,
         "ndcg_at_10": 0.9839,
-        "context_precision_at_5": 0.5,
+        "context_precision_at_5": 0.6667,
         "passage_hr_at_5": 1.0,
         "passage_recall_at_5": 1.0,
         "passage_mrr": 1.0,
         "serving_hit_at_k": 1.0,
         "serving_passage_hit_at_k": 1.0,
-        "serving_returned_count": 4,
+        "serving_returned_count": 3,
         "unanswerable_rejected": null,
         "unanswerable": false,
         "tags": [
@@ -4525,13 +4736,13 @@
         "recall_at_5": 1.0,
         "mrr": 1.0,
         "ndcg_at_10": 1.0,
-        "context_precision_at_5": 0.2,
+        "context_precision_at_5": 0.3333,
         "passage_hr_at_5": 1.0,
         "passage_recall_at_5": 1.0,
         "passage_mrr": 1.0,
         "serving_hit_at_k": 1.0,
         "serving_passage_hit_at_k": 1.0,
-        "serving_returned_count": 5,
+        "serving_returned_count": 3,
         "unanswerable_rejected": null,
         "unanswerable": false,
         "tags": [
@@ -4570,13 +4781,13 @@
         "recall_at_5": 1.0,
         "mrr": 0.5,
         "ndcg_at_10": 0.6309,
-        "context_precision_at_5": 0.2,
+        "context_precision_at_5": 0.0,
         "passage_hr_at_5": 1.0,
         "passage_recall_at_5": 1.0,
         "passage_mrr": 0.5,
-        "serving_hit_at_k": 1.0,
-        "serving_passage_hit_at_k": 1.0,
-        "serving_returned_count": 5,
+        "serving_hit_at_k": 0.0,
+        "serving_passage_hit_at_k": 0.0,
+        "serving_returned_count": 1,
         "unanswerable_rejected": null,
         "unanswerable": false,
         "tags": [
@@ -4593,13 +4804,13 @@
         "recall_at_5": 1.0,
         "mrr": 1.0,
         "ndcg_at_10": 1.0,
-        "context_precision_at_5": 0.2,
+        "context_precision_at_5": 0.25,
         "passage_hr_at_5": 1.0,
         "passage_recall_at_5": 1.0,
         "passage_mrr": 1.0,
         "serving_hit_at_k": 1.0,
         "serving_passage_hit_at_k": 1.0,
-        "serving_returned_count": 5,
+        "serving_returned_count": 4,
         "unanswerable_rejected": null,
         "unanswerable": false,
         "tags": [
@@ -4615,13 +4826,13 @@
         "recall_at_5": 1.0,
         "mrr": 1.0,
         "ndcg_at_10": 1.0,
-        "context_precision_at_5": 0.25,
+        "context_precision_at_5": 0.3333,
         "passage_hr_at_5": 1.0,
         "passage_recall_at_5": 1.0,
         "passage_mrr": 1.0,
         "serving_hit_at_k": 1.0,
         "serving_passage_hit_at_k": 1.0,
-        "serving_returned_count": 4,
+        "serving_returned_count": 3,
         "unanswerable_rejected": null,
         "unanswerable": false,
         "tags": [
@@ -4660,13 +4871,13 @@
         "recall_at_5": 1.0,
         "mrr": 1.0,
         "ndcg_at_10": 1.0,
-        "context_precision_at_5": 0.3333,
+        "context_precision_at_5": 1.0,
         "passage_hr_at_5": 1.0,
         "passage_recall_at_5": 1.0,
         "passage_mrr": 1.0,
         "serving_hit_at_k": 1.0,
         "serving_passage_hit_at_k": 1.0,
-        "serving_returned_count": 3,
+        "serving_returned_count": 1,
         "unanswerable_rejected": null,
         "unanswerable": false,
         "tags": [
@@ -4688,7 +4899,7 @@
         "passage_mrr": 0.0,
         "serving_hit_at_k": 1.0,
         "serving_passage_hit_at_k": 0.0,
-        "serving_returned_count": 5,
+        "serving_returned_count": 4,
         "unanswerable_rejected": null,
         "unanswerable": false,
         "tags": [
@@ -4705,13 +4916,13 @@
         "recall_at_5": 1.0,
         "mrr": 1.0,
         "ndcg_at_10": 1.0,
-        "context_precision_at_5": 0.2,
+        "context_precision_at_5": 0.3333,
         "passage_hr_at_5": 1.0,
         "passage_recall_at_5": 1.0,
         "passage_mrr": 1.0,
         "serving_hit_at_k": 1.0,
         "serving_passage_hit_at_k": 1.0,
-        "serving_returned_count": 5,
+        "serving_returned_count": 3,
         "unanswerable_rejected": null,
         "unanswerable": false,
         "tags": [
@@ -4728,13 +4939,13 @@
         "recall_at_5": 0.5,
         "mrr": 1.0,
         "ndcg_at_10": 0.8066,
-        "context_precision_at_5": 0.2,
+        "context_precision_at_5": 0.3333,
         "passage_hr_at_5": null,
         "passage_recall_at_5": null,
         "passage_mrr": null,
         "serving_hit_at_k": 1.0,
         "serving_passage_hit_at_k": null,
-        "serving_returned_count": 5,
+        "serving_returned_count": 3,
         "unanswerable_rejected": null,
         "unanswerable": false,
         "tags": [
@@ -4749,13 +4960,13 @@
         "recall_at_5": 1.0,
         "mrr": 1.0,
         "ndcg_at_10": 1.0,
-        "context_precision_at_5": 0.2,
+        "context_precision_at_5": 0.3333,
         "passage_hr_at_5": 1.0,
         "passage_recall_at_5": 1.0,
         "passage_mrr": 1.0,
         "serving_hit_at_k": 1.0,
         "serving_passage_hit_at_k": 1.0,
-        "serving_returned_count": 5,
+        "serving_returned_count": 3,
         "unanswerable_rejected": null,
         "unanswerable": false,
         "tags": [
@@ -4777,7 +4988,7 @@
         "passage_mrr": null,
         "serving_hit_at_k": null,
         "serving_passage_hit_at_k": null,
-        "serving_returned_count": 5,
+        "serving_returned_count": 2,
         "unanswerable_rejected": false,
         "unanswerable": true,
         "tags": [
@@ -4797,8 +5008,8 @@
         "passage_mrr": null,
         "serving_hit_at_k": null,
         "serving_passage_hit_at_k": null,
-        "serving_returned_count": 5,
-        "unanswerable_rejected": false,
+        "serving_returned_count": 0,
+        "unanswerable_rejected": true,
         "unanswerable": true,
         "tags": [
           "unanswerable"
@@ -4817,7 +5028,7 @@
         "passage_mrr": null,
         "serving_hit_at_k": null,
         "serving_passage_hit_at_k": null,
-        "serving_returned_count": 4,
+        "serving_returned_count": 2,
         "unanswerable_rejected": false,
         "unanswerable": true,
         "tags": [
@@ -4837,8 +5048,8 @@
         "passage_mrr": null,
         "serving_hit_at_k": null,
         "serving_passage_hit_at_k": null,
-        "serving_returned_count": 3,
-        "unanswerable_rejected": false,
+        "serving_returned_count": 0,
+        "unanswerable_rejected": true,
         "unanswerable": true,
         "tags": [
           "unanswerable"
@@ -4848,12 +5059,12 @@
     "bad_case_count": 0,
     "passage_bad_case_count": 1,
     "multi_doc_incomplete_count": 1,
-    "unanswerable_false_positive_count": 4,
+    "unanswerable_false_positive_count": 2,
     "avg_latency_ms": 0.0
   },
   "hybrid_graph_rerank": {
     "mode": "hybrid_graph_rerank",
-    "timestamp": "2026-12-30T14:08:43.669112Z",
+    "timestamp": "2026-12-30T15:17:13.862552Z",
     "total_queries": 34,
     "answerable_queries": 30,
     "recall_at_k": {
@@ -4870,7 +5081,7 @@
     },
     "mrr": 0.9667,
     "ndcg_at_10": 0.9494,
-    "context_precision_at_5": 0.325,
+    "context_precision_at_5": 0.4944,
     "passage_query_count": 28,
     "passage_hit_rate_at_k": {
       "PHR@1": 0.8571,
@@ -4887,12 +5098,100 @@
     "passage_mrr": 0.9107,
     "cutoff_summary": {
       "serving_top_k": 5,
-      "context_precision_at_5": 0.325,
-      "cutoff_doc_recall_loss": 0.0,
-      "cutoff_passage_recall_loss": 0.0,
-      "avg_returned_after_cutoff": 4.1,
+      "context_precision_at_5": 0.4944,
+      "cutoff_doc_recall_loss": 0.0333,
+      "cutoff_passage_recall_loss": 0.0357,
+      "avg_returned_after_cutoff": 2.83,
       "unanswerable_count": 4,
-      "unanswerable_rejection_rate": 0.0
+      "unanswerable_rejection_rate": 0.5
+    },
+    "calibration": {
+      "ece": 0.1534984337349398,
+      "brier_score": 0.10535508925903614,
+      "hit_auroc": 0.9307692307692308,
+      "hit_pr_auc": 0.8074013698843199,
+      "answerability_auroc": 0.975,
+      "optimal_abstention_threshold": 0.37277000000000005,
+      "n_scored_hits": 166,
+      "risk_coverage_curve": [
+        {
+          "threshold": 0.0,
+          "coverage": 1.0,
+          "answerable_recall": 1.0,
+          "unanswerable_rejection": 0.0,
+          "selective_risk": 0.11764705882352941
+        },
+        {
+          "threshold": 0.1,
+          "coverage": 1.0,
+          "answerable_recall": 1.0,
+          "unanswerable_rejection": 0.0,
+          "selective_risk": 0.11764705882352941
+        },
+        {
+          "threshold": 0.2,
+          "coverage": 0.9411764705882353,
+          "answerable_recall": 1.0,
+          "unanswerable_rejection": 0.5,
+          "selective_risk": 0.0625
+        },
+        {
+          "threshold": 0.3,
+          "coverage": 0.8529411764705882,
+          "answerable_recall": 0.9333333333333333,
+          "unanswerable_rejection": 0.75,
+          "selective_risk": 0.034482758620689655
+        },
+        {
+          "threshold": 0.4,
+          "coverage": 0.7941176470588235,
+          "answerable_recall": 0.9,
+          "unanswerable_rejection": 1.0,
+          "selective_risk": 0.0
+        },
+        {
+          "threshold": 0.5,
+          "coverage": 0.7941176470588235,
+          "answerable_recall": 0.9,
+          "unanswerable_rejection": 1.0,
+          "selective_risk": 0.0
+        },
+        {
+          "threshold": 0.6,
+          "coverage": 0.6764705882352942,
+          "answerable_recall": 0.7666666666666667,
+          "unanswerable_rejection": 1.0,
+          "selective_risk": 0.0
+        },
+        {
+          "threshold": 0.7,
+          "coverage": 0.5588235294117647,
+          "answerable_recall": 0.6333333333333333,
+          "unanswerable_rejection": 1.0,
+          "selective_risk": 0.0
+        },
+        {
+          "threshold": 0.8,
+          "coverage": 0.29411764705882354,
+          "answerable_recall": 0.3333333333333333,
+          "unanswerable_rejection": 1.0,
+          "selective_risk": 0.0
+        },
+        {
+          "threshold": 0.9,
+          "coverage": 0.058823529411764705,
+          "answerable_recall": 0.06666666666666667,
+          "unanswerable_rejection": 1.0,
+          "selective_risk": 0.0
+        },
+        {
+          "threshold": 1.0,
+          "coverage": 0.0,
+          "answerable_recall": 0.0,
+          "unanswerable_rejection": 1.0,
+          "selective_risk": 0.0
+        }
+      ]
     },
     "channel_diagnostics": {
       "oracle_hr_at_5": 1.0,
@@ -4921,11 +5220,12 @@
         "recall_at_5": 1.0,
         "mrr": 1.0,
         "ndcg_at_10": 1.0,
-        "context_precision_at_5": 0.2666,
+        "context_precision_at_5": 0.625,
         "passage_hit_rate_at_5": 1.0,
         "passage_recall_at_5": 1.0,
         "passage_mrr": 1.0,
-        "unanswerable_rejection_rate": null
+        "unanswerable_rejection_rate": null,
+        "low_power": true
       },
       "cjk": {
         "tag": "cjk",
@@ -4938,7 +5238,8 @@
         "passage_hit_rate_at_5": 1.0,
         "passage_recall_at_5": 1.0,
         "passage_mrr": 1.0,
-        "unanswerable_rejection_rate": null
+        "unanswerable_rejection_rate": null,
+        "low_power": true
       },
       "cjk_simplified": {
         "tag": "cjk_simplified",
@@ -4947,11 +5248,12 @@
         "recall_at_5": 1.0,
         "mrr": 1.0,
         "ndcg_at_10": 1.0,
-        "context_precision_at_5": 0.5,
+        "context_precision_at_5": 1.0,
         "passage_hit_rate_at_5": 1.0,
         "passage_recall_at_5": 1.0,
         "passage_mrr": 1.0,
-        "unanswerable_rejection_rate": null
+        "unanswerable_rejection_rate": null,
+        "low_power": true
       },
       "cross_page_table": {
         "tag": "cross_page_table",
@@ -4960,14 +5262,43 @@
         "recall_at_5": 1.0,
         "mrr": 1.0,
         "ndcg_at_10": 1.0,
-        "context_precision_at_5": 0.25,
+        "context_precision_at_5": 0.3333,
         "passage_hit_rate_at_5": 1.0,
         "passage_recall_at_5": 1.0,
         "passage_mrr": 1.0,
-        "unanswerable_rejection_rate": null
+        "unanswerable_rejection_rate": null,
+        "low_power": true
       },
       "cross_script": {
         "tag": "cross_script",
+        "query_count": 1,
+        "hit_rate_at_5": 1.0,
+        "recall_at_5": 1.0,
+        "mrr": 1.0,
+        "ndcg_at_10": 1.0,
+        "context_precision_at_5": 1.0,
+        "passage_hit_rate_at_5": 1.0,
+        "passage_recall_at_5": 1.0,
+        "passage_mrr": 1.0,
+        "unanswerable_rejection_rate": null,
+        "low_power": true
+      },
+      "csv": {
+        "tag": "csv",
+        "query_count": 3,
+        "hit_rate_at_5": 1.0,
+        "recall_at_5": 1.0,
+        "mrr": 0.8333,
+        "ndcg_at_10": 0.877,
+        "context_precision_at_5": 0.1667,
+        "passage_hit_rate_at_5": 1.0,
+        "passage_recall_at_5": 1.0,
+        "passage_mrr": 0.8333,
+        "unanswerable_rejection_rate": null,
+        "low_power": true
+      },
+      "eml": {
+        "tag": "eml",
         "query_count": 1,
         "hit_rate_at_5": 1.0,
         "recall_at_5": 1.0,
@@ -4977,33 +5308,8 @@
         "passage_hit_rate_at_5": 1.0,
         "passage_recall_at_5": 1.0,
         "passage_mrr": 1.0,
-        "unanswerable_rejection_rate": null
-      },
-      "csv": {
-        "tag": "csv",
-        "query_count": 3,
-        "hit_rate_at_5": 1.0,
-        "recall_at_5": 1.0,
-        "mrr": 0.8333,
-        "ndcg_at_10": 0.877,
-        "context_precision_at_5": 0.2167,
-        "passage_hit_rate_at_5": 1.0,
-        "passage_recall_at_5": 1.0,
-        "passage_mrr": 0.8333,
-        "unanswerable_rejection_rate": null
-      },
-      "eml": {
-        "tag": "eml",
-        "query_count": 1,
-        "hit_rate_at_5": 1.0,
-        "recall_at_5": 1.0,
-        "mrr": 1.0,
-        "ndcg_at_10": 1.0,
-        "context_precision_at_5": 0.25,
-        "passage_hit_rate_at_5": 1.0,
-        "passage_recall_at_5": 1.0,
-        "passage_mrr": 1.0,
-        "unanswerable_rejection_rate": null
+        "unanswerable_rejection_rate": null,
+        "low_power": true
       },
       "fed": {
         "tag": "fed",
@@ -5012,11 +5318,12 @@
         "recall_at_5": 1.0,
         "mrr": 1.0,
         "ndcg_at_10": 1.0,
-        "context_precision_at_5": 0.25,
+        "context_precision_at_5": 0.3333,
         "passage_hit_rate_at_5": 1.0,
         "passage_recall_at_5": 1.0,
         "passage_mrr": 1.0,
-        "unanswerable_rejection_rate": null
+        "unanswerable_rejection_rate": null,
+        "low_power": true
       },
       "filtered": {
         "tag": "filtered",
@@ -5025,11 +5332,12 @@
         "recall_at_5": 1.0,
         "mrr": 0.75,
         "ndcg_at_10": 0.8155,
-        "context_precision_at_5": 0.375,
+        "context_precision_at_5": 0.4166,
         "passage_hit_rate_at_5": 1.0,
         "passage_recall_at_5": 1.0,
         "passage_mrr": 0.75,
-        "unanswerable_rejection_rate": null
+        "unanswerable_rejection_rate": null,
+        "low_power": true
       },
       "global": {
         "tag": "global",
@@ -5038,11 +5346,12 @@
         "recall_at_5": 0.5,
         "mrr": 1.0,
         "ndcg_at_10": 0.8066,
-        "context_precision_at_5": 0.2,
+        "context_precision_at_5": 0.3333,
         "passage_hit_rate_at_5": null,
         "passage_recall_at_5": null,
         "passage_mrr": null,
-        "unanswerable_rejection_rate": null
+        "unanswerable_rejection_rate": null,
+        "low_power": true
       },
       "graph": {
         "tag": "graph",
@@ -5051,11 +5360,12 @@
         "recall_at_5": 1.0,
         "mrr": 1.0,
         "ndcg_at_10": 1.0,
-        "context_precision_at_5": 0.4583,
+        "context_precision_at_5": 0.75,
         "passage_hit_rate_at_5": 1.0,
         "passage_recall_at_5": 1.0,
         "passage_mrr": 1.0,
-        "unanswerable_rejection_rate": null
+        "unanswerable_rejection_rate": null,
+        "low_power": true
       },
       "hkma": {
         "tag": "hkma",
@@ -5064,11 +5374,12 @@
         "recall_at_5": 1.0,
         "mrr": 0.9375,
         "ndcg_at_10": 0.9518,
-        "context_precision_at_5": 0.4021,
+        "context_precision_at_5": 0.5521,
         "passage_hit_rate_at_5": 1.0,
         "passage_recall_at_5": 1.0,
         "passage_mrr": 0.9375,
-        "unanswerable_rejection_rate": null
+        "unanswerable_rejection_rate": null,
+        "low_power": true
       },
       "md": {
         "tag": "md",
@@ -5077,11 +5388,12 @@
         "recall_at_5": 1.0,
         "mrr": 1.0,
         "ndcg_at_10": 1.0,
-        "context_precision_at_5": 0.2792,
+        "context_precision_at_5": 0.5083,
         "passage_hit_rate_at_5": 1.0,
         "passage_recall_at_5": 1.0,
         "passage_mrr": 1.0,
-        "unanswerable_rejection_rate": null
+        "unanswerable_rejection_rate": null,
+        "low_power": true
       },
       "microsoft": {
         "tag": "microsoft",
@@ -5090,11 +5402,12 @@
         "recall_at_5": 1.0,
         "mrr": 0.9375,
         "ndcg_at_10": 0.9002,
-        "context_precision_at_5": 0.3063,
+        "context_precision_at_5": 0.4479,
         "passage_hit_rate_at_5": 1.0,
         "passage_recall_at_5": 1.0,
         "passage_mrr": 0.875,
-        "unanswerable_rejection_rate": null
+        "unanswerable_rejection_rate": null,
+        "low_power": true
       },
       "morphological": {
         "tag": "morphological",
@@ -5103,11 +5416,12 @@
         "recall_at_5": 1.0,
         "mrr": 0.75,
         "ndcg_at_10": 0.8155,
-        "context_precision_at_5": 0.2,
+        "context_precision_at_5": 0.125,
         "passage_hit_rate_at_5": 1.0,
         "passage_recall_at_5": 1.0,
         "passage_mrr": 0.75,
-        "unanswerable_rejection_rate": null
+        "unanswerable_rejection_rate": null,
+        "low_power": true
       },
       "multi_doc": {
         "tag": "multi_doc",
@@ -5116,11 +5430,12 @@
         "recall_at_5": 1.0,
         "mrr": 1.0,
         "ndcg_at_10": 0.8949,
-        "context_precision_at_5": 0.6167,
+        "context_precision_at_5": 0.7667,
         "passage_hit_rate_at_5": 1.0,
         "passage_recall_at_5": 1.0,
         "passage_mrr": 1.0,
-        "unanswerable_rejection_rate": null
+        "unanswerable_rejection_rate": null,
+        "low_power": true
       },
       "multi_hop": {
         "tag": "multi_hop",
@@ -5129,11 +5444,12 @@
         "recall_at_5": 1.0,
         "mrr": 1.0,
         "ndcg_at_10": 0.9068,
-        "context_precision_at_5": 0.5556,
+        "context_precision_at_5": 0.7556,
         "passage_hit_rate_at_5": 1.0,
         "passage_recall_at_5": 1.0,
         "passage_mrr": 1.0,
-        "unanswerable_rejection_rate": null
+        "unanswerable_rejection_rate": null,
+        "low_power": true
       },
       "multimodal": {
         "tag": "multimodal",
@@ -5142,11 +5458,12 @@
         "recall_at_5": 1.0,
         "mrr": 1.0,
         "ndcg_at_10": 1.0,
-        "context_precision_at_5": 0.1972,
+        "context_precision_at_5": 0.3805,
         "passage_hit_rate_at_5": 0.8333,
         "passage_recall_at_5": 0.8333,
         "passage_mrr": 0.8333,
-        "unanswerable_rejection_rate": null
+        "unanswerable_rejection_rate": null,
+        "low_power": true
       },
       "native_charts": {
         "tag": "native_charts",
@@ -5159,7 +5476,8 @@
         "passage_hit_rate_at_5": 0.0,
         "passage_recall_at_5": 0.0,
         "passage_mrr": 0.0,
-        "unanswerable_rejection_rate": null
+        "unanswerable_rejection_rate": null,
+        "low_power": true
       },
       "notes": {
         "tag": "notes",
@@ -5168,11 +5486,12 @@
         "recall_at_5": 1.0,
         "mrr": 1.0,
         "ndcg_at_10": 1.0,
-        "context_precision_at_5": 0.2,
+        "context_precision_at_5": 0.5,
         "passage_hit_rate_at_5": 1.0,
         "passage_recall_at_5": 1.0,
         "passage_mrr": 1.0,
-        "unanswerable_rejection_rate": null
+        "unanswerable_rejection_rate": null,
+        "low_power": true
       },
       "paraphrase": {
         "tag": "paraphrase",
@@ -5181,11 +5500,12 @@
         "recall_at_5": 1.0,
         "mrr": 1.0,
         "ndcg_at_10": 1.0,
-        "context_precision_at_5": 0.2,
+        "context_precision_at_5": 0.3333,
         "passage_hit_rate_at_5": 1.0,
         "passage_recall_at_5": 1.0,
         "passage_mrr": 1.0,
-        "unanswerable_rejection_rate": null
+        "unanswerable_rejection_rate": null,
+        "low_power": true
       },
       "passage": {
         "tag": "passage",
@@ -5194,11 +5514,12 @@
         "recall_at_5": 1.0,
         "mrr": 0.9643,
         "ndcg_at_10": 0.9577,
-        "context_precision_at_5": 0.3125,
+        "context_precision_at_5": 0.4893,
         "passage_hit_rate_at_5": 0.9643,
         "passage_recall_at_5": 0.9643,
         "passage_mrr": 0.9107,
-        "unanswerable_rejection_rate": null
+        "unanswerable_rejection_rate": null,
+        "low_power": false
       },
       "pdf": {
         "tag": "pdf",
@@ -5207,11 +5528,12 @@
         "recall_at_5": 1.0,
         "mrr": 1.0,
         "ndcg_at_10": 1.0,
-        "context_precision_at_5": 0.2167,
+        "context_precision_at_5": 0.3055,
         "passage_hit_rate_at_5": 1.0,
         "passage_recall_at_5": 1.0,
         "passage_mrr": 1.0,
-        "unanswerable_rejection_rate": null
+        "unanswerable_rejection_rate": null,
+        "low_power": true
       },
       "pptx": {
         "tag": "pptx",
@@ -5220,11 +5542,12 @@
         "recall_at_5": 1.0,
         "mrr": 1.0,
         "ndcg_at_10": 1.0,
-        "context_precision_at_5": 0.1,
+        "context_precision_at_5": 0.25,
         "passage_hit_rate_at_5": 0.5,
         "passage_recall_at_5": 0.5,
         "passage_mrr": 0.5,
-        "unanswerable_rejection_rate": null
+        "unanswerable_rejection_rate": null,
+        "low_power": true
       },
       "regulatory": {
         "tag": "regulatory",
@@ -5233,11 +5556,12 @@
         "recall_at_5": 0.8333,
         "mrr": 1.0,
         "ndcg_at_10": 0.8886,
-        "context_precision_at_5": 0.4444,
+        "context_precision_at_5": 0.5444,
         "passage_hit_rate_at_5": 1.0,
         "passage_recall_at_5": 1.0,
         "passage_mrr": 1.0,
-        "unanswerable_rejection_rate": null
+        "unanswerable_rejection_rate": null,
+        "low_power": true
       },
       "regulatory_code": {
         "tag": "regulatory_code",
@@ -5246,11 +5570,12 @@
         "recall_at_5": 1.0,
         "mrr": 1.0,
         "ndcg_at_10": 1.0,
-        "context_precision_at_5": 0.25,
+        "context_precision_at_5": 0.5,
         "passage_hit_rate_at_5": 1.0,
         "passage_recall_at_5": 1.0,
         "passage_mrr": 1.0,
-        "unanswerable_rejection_rate": null
+        "unanswerable_rejection_rate": null,
+        "low_power": true
       },
       "section_precision": {
         "tag": "section_precision",
@@ -5259,11 +5584,12 @@
         "recall_at_5": 1.0,
         "mrr": 1.0,
         "ndcg_at_10": 1.0,
-        "context_precision_at_5": 0.2583,
+        "context_precision_at_5": 0.625,
         "passage_hit_rate_at_5": 1.0,
         "passage_recall_at_5": 1.0,
         "passage_mrr": 1.0,
-        "unanswerable_rejection_rate": null
+        "unanswerable_rejection_rate": null,
+        "low_power": true
       },
       "temporal": {
         "tag": "temporal",
@@ -5272,11 +5598,12 @@
         "recall_at_5": 1.0,
         "mrr": 1.0,
         "ndcg_at_10": 0.9585,
-        "context_precision_at_5": 0.2875,
+        "context_precision_at_5": 0.55,
         "passage_hit_rate_at_5": 1.0,
         "passage_recall_at_5": 1.0,
         "passage_mrr": 0.875,
-        "unanswerable_rejection_rate": null
+        "unanswerable_rejection_rate": null,
+        "low_power": true
       },
       "unanswerable": {
         "tag": "unanswerable",
@@ -5289,7 +5616,8 @@
         "passage_hit_rate_at_5": null,
         "passage_recall_at_5": null,
         "passage_mrr": null,
-        "unanswerable_rejection_rate": 0.0
+        "unanswerable_rejection_rate": 0.5,
+        "low_power": true
       },
       "xlsx": {
         "tag": "xlsx",
@@ -5298,11 +5626,12 @@
         "recall_at_5": 1.0,
         "mrr": 1.0,
         "ndcg_at_10": 1.0,
-        "context_precision_at_5": 0.2666,
+        "context_precision_at_5": 0.6,
         "passage_hit_rate_at_5": 1.0,
         "passage_recall_at_5": 1.0,
         "passage_mrr": 1.0,
-        "unanswerable_rejection_rate": null
+        "unanswerable_rejection_rate": null,
+        "low_power": true
       }
     },
     "per_query_metrics": [
@@ -5357,13 +5686,13 @@
         "recall_at_5": 1.0,
         "mrr": 1.0,
         "ndcg_at_10": 1.0,
-        "context_precision_at_5": 0.3333,
+        "context_precision_at_5": 1.0,
         "passage_hr_at_5": 1.0,
         "passage_recall_at_5": 1.0,
         "passage_mrr": 1.0,
         "serving_hit_at_k": 1.0,
         "serving_passage_hit_at_k": 1.0,
-        "serving_returned_count": 3,
+        "serving_returned_count": 1,
         "unanswerable_rejected": null,
         "unanswerable": false,
         "tags": [
@@ -5379,13 +5708,13 @@
         "recall_at_5": 1.0,
         "mrr": 1.0,
         "ndcg_at_10": 1.0,
-        "context_precision_at_5": 0.3333,
+        "context_precision_at_5": 0.5,
         "passage_hr_at_5": 1.0,
         "passage_recall_at_5": 1.0,
         "passage_mrr": 1.0,
         "serving_hit_at_k": 1.0,
         "serving_passage_hit_at_k": 1.0,
-        "serving_returned_count": 3,
+        "serving_returned_count": 2,
         "unanswerable_rejected": null,
         "unanswerable": false,
         "tags": [
@@ -5401,13 +5730,13 @@
         "recall_at_5": 1.0,
         "mrr": 1.0,
         "ndcg_at_10": 1.0,
-        "context_precision_at_5": 0.2,
+        "context_precision_at_5": 0.25,
         "passage_hr_at_5": 1.0,
         "passage_recall_at_5": 1.0,
         "passage_mrr": 1.0,
         "serving_hit_at_k": 1.0,
         "serving_passage_hit_at_k": 1.0,
-        "serving_returned_count": 5,
+        "serving_returned_count": 4,
         "unanswerable_rejected": null,
         "unanswerable": false,
         "tags": [
@@ -5423,13 +5752,13 @@
         "recall_at_5": 1.0,
         "mrr": 1.0,
         "ndcg_at_10": 1.0,
-        "context_precision_at_5": 0.25,
+        "context_precision_at_5": 0.3333,
         "passage_hr_at_5": 1.0,
         "passage_recall_at_5": 1.0,
         "passage_mrr": 1.0,
         "serving_hit_at_k": 1.0,
         "serving_passage_hit_at_k": 1.0,
-        "serving_returned_count": 4,
+        "serving_returned_count": 3,
         "unanswerable_rejected": null,
         "unanswerable": false,
         "tags": [
@@ -5445,13 +5774,13 @@
         "recall_at_5": 1.0,
         "mrr": 1.0,
         "ndcg_at_10": 1.0,
-        "context_precision_at_5": 0.25,
+        "context_precision_at_5": 0.5,
         "passage_hr_at_5": 1.0,
         "passage_recall_at_5": 1.0,
         "passage_mrr": 1.0,
         "serving_hit_at_k": 1.0,
         "serving_passage_hit_at_k": 1.0,
-        "serving_returned_count": 4,
+        "serving_returned_count": 2,
         "unanswerable_rejected": null,
         "unanswerable": false,
         "tags": [
@@ -5510,13 +5839,13 @@
         "recall_at_5": 1.0,
         "mrr": 0.5,
         "ndcg_at_10": 0.6309,
-        "context_precision_at_5": 0.25,
+        "context_precision_at_5": 0.3333,
         "passage_hr_at_5": 1.0,
         "passage_recall_at_5": 1.0,
         "passage_mrr": 0.5,
         "serving_hit_at_k": 1.0,
         "serving_passage_hit_at_k": 1.0,
-        "serving_returned_count": 4,
+        "serving_returned_count": 3,
         "unanswerable_rejected": null,
         "unanswerable": false,
         "tags": [
@@ -5532,13 +5861,13 @@
         "recall_at_5": 1.0,
         "mrr": 1.0,
         "ndcg_at_10": 1.0,
-        "context_precision_at_5": 0.5,
+        "context_precision_at_5": 1.0,
         "passage_hr_at_5": 1.0,
         "passage_recall_at_5": 1.0,
         "passage_mrr": 1.0,
         "serving_hit_at_k": 1.0,
         "serving_passage_hit_at_k": 1.0,
-        "serving_returned_count": 2,
+        "serving_returned_count": 1,
         "unanswerable_rejected": null,
         "unanswerable": false,
         "tags": [
@@ -5555,13 +5884,13 @@
         "recall_at_5": 1.0,
         "mrr": 1.0,
         "ndcg_at_10": 1.0,
-        "context_precision_at_5": 0.25,
+        "context_precision_at_5": 0.5,
         "passage_hr_at_5": 1.0,
         "passage_recall_at_5": 1.0,
         "passage_mrr": 1.0,
         "serving_hit_at_k": 1.0,
         "serving_passage_hit_at_k": 1.0,
-        "serving_returned_count": 4,
+        "serving_returned_count": 2,
         "unanswerable_rejected": null,
         "unanswerable": false,
         "tags": [
@@ -5600,13 +5929,13 @@
         "recall_at_5": 1.0,
         "mrr": 1.0,
         "ndcg_at_10": 1.0,
-        "context_precision_at_5": 0.25,
+        "context_precision_at_5": 0.5,
         "passage_hr_at_5": 1.0,
         "passage_recall_at_5": 1.0,
         "passage_mrr": 1.0,
         "serving_hit_at_k": 1.0,
         "serving_passage_hit_at_k": 1.0,
-        "serving_returned_count": 4,
+        "serving_returned_count": 2,
         "unanswerable_rejected": null,
         "unanswerable": false,
         "tags": [
@@ -5623,13 +5952,13 @@
         "recall_at_5": 1.0,
         "mrr": 1.0,
         "ndcg_at_10": 1.0,
-        "context_precision_at_5": 0.2,
+        "context_precision_at_5": 1.0,
         "passage_hr_at_5": 1.0,
         "passage_recall_at_5": 1.0,
         "passage_mrr": 1.0,
         "serving_hit_at_k": 1.0,
         "serving_passage_hit_at_k": 1.0,
-        "serving_returned_count": 5,
+        "serving_returned_count": 1,
         "unanswerable_rejected": null,
         "unanswerable": false,
         "tags": [
@@ -5646,13 +5975,13 @@
         "recall_at_5": 1.0,
         "mrr": 1.0,
         "ndcg_at_10": 1.0,
-        "context_precision_at_5": 0.3333,
+        "context_precision_at_5": 0.5,
         "passage_hr_at_5": 1.0,
         "passage_recall_at_5": 1.0,
         "passage_mrr": 1.0,
         "serving_hit_at_k": 1.0,
         "serving_passage_hit_at_k": 1.0,
-        "serving_returned_count": 3,
+        "serving_returned_count": 2,
         "unanswerable_rejected": null,
         "unanswerable": false,
         "tags": [
@@ -5669,13 +5998,13 @@
         "recall_at_5": 1.0,
         "mrr": 1.0,
         "ndcg_at_10": 1.0,
-        "context_precision_at_5": 0.6667,
+        "context_precision_at_5": 1.0,
         "passage_hr_at_5": 1.0,
         "passage_recall_at_5": 1.0,
         "passage_mrr": 1.0,
         "serving_hit_at_k": 1.0,
         "serving_passage_hit_at_k": 1.0,
-        "serving_returned_count": 3,
+        "serving_returned_count": 2,
         "unanswerable_rejected": null,
         "unanswerable": false,
         "tags": [
@@ -5692,13 +6021,13 @@
         "recall_at_5": 1.0,
         "mrr": 1.0,
         "ndcg_at_10": 0.9839,
-        "context_precision_at_5": 0.4,
+        "context_precision_at_5": 0.6667,
         "passage_hr_at_5": 1.0,
         "passage_recall_at_5": 1.0,
         "passage_mrr": 1.0,
         "serving_hit_at_k": 1.0,
         "serving_passage_hit_at_k": 1.0,
-        "serving_returned_count": 5,
+        "serving_returned_count": 3,
         "unanswerable_rejected": null,
         "unanswerable": false,
         "tags": [
@@ -5738,13 +6067,13 @@
         "recall_at_5": 1.0,
         "mrr": 1.0,
         "ndcg_at_10": 1.0,
-        "context_precision_at_5": 0.2,
+        "context_precision_at_5": 0.25,
         "passage_hr_at_5": 1.0,
         "passage_recall_at_5": 1.0,
         "passage_mrr": 1.0,
         "serving_hit_at_k": 1.0,
         "serving_passage_hit_at_k": 1.0,
-        "serving_returned_count": 5,
+        "serving_returned_count": 4,
         "unanswerable_rejected": null,
         "unanswerable": false,
         "tags": [
@@ -5783,13 +6112,13 @@
         "recall_at_5": 1.0,
         "mrr": 0.5,
         "ndcg_at_10": 0.6309,
-        "context_precision_at_5": 0.2,
+        "context_precision_at_5": 0.0,
         "passage_hr_at_5": 1.0,
         "passage_recall_at_5": 1.0,
         "passage_mrr": 0.5,
-        "serving_hit_at_k": 1.0,
-        "serving_passage_hit_at_k": 1.0,
-        "serving_returned_count": 5,
+        "serving_hit_at_k": 0.0,
+        "serving_passage_hit_at_k": 0.0,
+        "serving_returned_count": 1,
         "unanswerable_rejected": null,
         "unanswerable": false,
         "tags": [
@@ -5806,13 +6135,13 @@
         "recall_at_5": 1.0,
         "mrr": 1.0,
         "ndcg_at_10": 1.0,
-        "context_precision_at_5": 0.2,
+        "context_precision_at_5": 0.25,
         "passage_hr_at_5": 1.0,
         "passage_recall_at_5": 1.0,
         "passage_mrr": 1.0,
         "serving_hit_at_k": 1.0,
         "serving_passage_hit_at_k": 1.0,
-        "serving_returned_count": 5,
+        "serving_returned_count": 4,
         "unanswerable_rejected": null,
         "unanswerable": false,
         "tags": [
@@ -5828,13 +6157,13 @@
         "recall_at_5": 1.0,
         "mrr": 1.0,
         "ndcg_at_10": 1.0,
-        "context_precision_at_5": 0.25,
+        "context_precision_at_5": 0.3333,
         "passage_hr_at_5": 1.0,
         "passage_recall_at_5": 1.0,
         "passage_mrr": 1.0,
         "serving_hit_at_k": 1.0,
         "serving_passage_hit_at_k": 1.0,
-        "serving_returned_count": 4,
+        "serving_returned_count": 3,
         "unanswerable_rejected": null,
         "unanswerable": false,
         "tags": [
@@ -5873,13 +6202,13 @@
         "recall_at_5": 1.0,
         "mrr": 1.0,
         "ndcg_at_10": 1.0,
-        "context_precision_at_5": 0.3333,
+        "context_precision_at_5": 1.0,
         "passage_hr_at_5": 1.0,
         "passage_recall_at_5": 1.0,
         "passage_mrr": 1.0,
         "serving_hit_at_k": 1.0,
         "serving_passage_hit_at_k": 1.0,
-        "serving_returned_count": 3,
+        "serving_returned_count": 1,
         "unanswerable_rejected": null,
         "unanswerable": false,
         "tags": [
@@ -5901,7 +6230,7 @@
         "passage_mrr": 0.0,
         "serving_hit_at_k": 1.0,
         "serving_passage_hit_at_k": 0.0,
-        "serving_returned_count": 5,
+        "serving_returned_count": 4,
         "unanswerable_rejected": null,
         "unanswerable": false,
         "tags": [
@@ -5918,13 +6247,13 @@
         "recall_at_5": 1.0,
         "mrr": 1.0,
         "ndcg_at_10": 1.0,
-        "context_precision_at_5": 0.2,
+        "context_precision_at_5": 0.5,
         "passage_hr_at_5": 1.0,
         "passage_recall_at_5": 1.0,
         "passage_mrr": 1.0,
         "serving_hit_at_k": 1.0,
         "serving_passage_hit_at_k": 1.0,
-        "serving_returned_count": 5,
+        "serving_returned_count": 2,
         "unanswerable_rejected": null,
         "unanswerable": false,
         "tags": [
@@ -5941,13 +6270,13 @@
         "recall_at_5": 0.5,
         "mrr": 1.0,
         "ndcg_at_10": 0.8066,
-        "context_precision_at_5": 0.2,
+        "context_precision_at_5": 0.3333,
         "passage_hr_at_5": null,
         "passage_recall_at_5": null,
         "passage_mrr": null,
         "serving_hit_at_k": 1.0,
         "serving_passage_hit_at_k": null,
-        "serving_returned_count": 5,
+        "serving_returned_count": 3,
         "unanswerable_rejected": null,
         "unanswerable": false,
         "tags": [
@@ -5962,13 +6291,13 @@
         "recall_at_5": 1.0,
         "mrr": 1.0,
         "ndcg_at_10": 1.0,
-        "context_precision_at_5": 0.2,
+        "context_precision_at_5": 0.3333,
         "passage_hr_at_5": 1.0,
         "passage_recall_at_5": 1.0,
         "passage_mrr": 1.0,
         "serving_hit_at_k": 1.0,
         "serving_passage_hit_at_k": 1.0,
-        "serving_returned_count": 5,
+        "serving_returned_count": 3,
         "unanswerable_rejected": null,
         "unanswerable": false,
         "tags": [
@@ -5990,7 +6319,7 @@
         "passage_mrr": null,
         "serving_hit_at_k": null,
         "serving_passage_hit_at_k": null,
-        "serving_returned_count": 5,
+        "serving_returned_count": 2,
         "unanswerable_rejected": false,
         "unanswerable": true,
         "tags": [
@@ -6010,8 +6339,8 @@
         "passage_mrr": null,
         "serving_hit_at_k": null,
         "serving_passage_hit_at_k": null,
-        "serving_returned_count": 5,
-        "unanswerable_rejected": false,
+        "serving_returned_count": 0,
+        "unanswerable_rejected": true,
         "unanswerable": true,
         "tags": [
           "unanswerable"
@@ -6030,7 +6359,7 @@
         "passage_mrr": null,
         "serving_hit_at_k": null,
         "serving_passage_hit_at_k": null,
-        "serving_returned_count": 5,
+        "serving_returned_count": 2,
         "unanswerable_rejected": false,
         "unanswerable": true,
         "tags": [
@@ -6050,8 +6379,8 @@
         "passage_mrr": null,
         "serving_hit_at_k": null,
         "serving_passage_hit_at_k": null,
-        "serving_returned_count": 5,
-        "unanswerable_rejected": false,
+        "serving_returned_count": 0,
+        "unanswerable_rejected": true,
         "unanswerable": true,
         "tags": [
           "unanswerable"
@@ -6061,7 +6390,7 @@
     "bad_case_count": 0,
     "passage_bad_case_count": 1,
     "multi_doc_incomplete_count": 1,
-    "unanswerable_false_positive_count": 4,
+    "unanswerable_false_positive_count": 2,
     "avg_latency_ms": 0.0
   }
 }

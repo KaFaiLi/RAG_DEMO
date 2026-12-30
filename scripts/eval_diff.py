@@ -8,7 +8,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from src.evaluation.metrics import paired_bootstrap_ci
+from src.evaluation.metrics import benjamini_hochberg_adjust, paired_bootstrap_ci
 from src.schemas import BootstrapCI
 
 
@@ -42,6 +42,7 @@ class ModeDiff:
     pmrr: float | None = None
     pmrr_delta: float | None = None
     channel_diagnostics: dict[str, Any] = field(default_factory=dict)
+    calibration: dict[str, Any] = field(default_factory=dict)
     bootstrap_cis: dict[str, BootstrapCI] = field(default_factory=dict)
     slice_metrics: dict[str, dict[str, Any]] = field(default_factory=dict)
     regressions: list[str] = field(default_factory=list)
@@ -247,6 +248,8 @@ def compare_eval_reports(
         slices = dict(raw_slices) if isinstance(raw_slices, dict) else {}
         raw_cd = cur.get("channel_diagnostics")
         cd = dict(raw_cd) if isinstance(raw_cd, dict) else {}
+        raw_cal = cur.get("calibration")
+        cal = dict(raw_cal) if isinstance(raw_cal, dict) else {}
         mode_diffs.append(
             ModeDiff(
                 mode=mode,
@@ -277,11 +280,27 @@ def compare_eval_reports(
                 pmrr=pmrr,
                 pmrr_delta=d_pmrr,
                 channel_diagnostics=cd,
+                calibration=cal,
                 bootstrap_cis=boot_cis,
                 slice_metrics=slices,
                 regressions=mode_regs,
             )
         )
+
+    fdr_entries: list[tuple[int, str, float]] = []
+    for m_idx, m_diff in enumerate(mode_diffs):
+        for metric_key, ci in m_diff.bootstrap_cis.items():
+            fdr_entries.append((m_idx, metric_key, ci.p_value))
+    if fdr_entries:
+        q_vals = benjamini_hochberg_adjust([p for _, _, p in fdr_entries])
+        for (m_idx, metric_key, _), q_val in zip(fdr_entries, q_vals, strict=True):
+            old_ci = mode_diffs[m_idx].bootstrap_cis[metric_key]
+            mode_diffs[m_idx].bootstrap_cis[metric_key] = old_ci.model_copy(
+                update={
+                    "p_value_fdr": round(q_val, 4),
+                    "significant_fdr": (q_val < 0.05 and old_ci.significant),
+                }
+            )
 
     return EvalDiffResult(
         passed=len(all_regressions) == 0,
@@ -310,8 +329,14 @@ def _fmt_opt_cell(val: float | None, delta: float | None) -> str:
 def _fmt_ci_cell(ci: BootstrapCI | None) -> str:
     if ci is None:
         return "—"
-    star = "*" if ci.significant else ""
-    return f"{ci.mean_delta:+.3f} [{ci.ci_low:+.3f}, {ci.ci_high:+.3f}]{star}"
+    if ci.significant_fdr:
+        star = "**"
+    elif ci.significant:
+        star = "*"
+    else:
+        star = ""
+    low_n = " (low-N)" if ci.underpowered else ""
+    return f"{ci.mean_delta:+.3f} [{ci.ci_low:+.3f}, {ci.ci_high:+.3f}]{star}{low_n}"
 
 
 def format_eval_diff_markdown(
@@ -394,6 +419,38 @@ def format_eval_diff_markdown(
             ]
         )
 
+    if diff.mode_diffs and diff.mode_diffs[-1].calibration:
+        fm = diff.mode_diffs[-1]
+        cal = fm.calibration
+        hit_auroc = f"{float(cal['hit_auroc']):.3f}" if cal.get("hit_auroc") is not None else "—"
+        hit_pr_auc = f"{float(cal['hit_pr_auc']):.3f}" if cal.get("hit_pr_auc") is not None else "—"
+        ans_auroc = (
+            f"{float(cal['answerability_auroc']):.3f}"
+            if cal.get("answerability_auroc") is not None
+            else "—"
+        )
+        opt_tau = (
+            f"{float(cal['optimal_abstention_threshold']):.3f}"
+            if cal.get("optimal_abstention_threshold") is not None
+            else "—"
+        )
+        lines.extend(
+            [
+                "",
+                f"#### Calibration & Abstention Diagnostics (`{fm.mode}`)",
+                "",
+                "| ECE | Brier | Hit AUROC | Hit PR-AUC | Answerability AUROC | Optimal τ | Scored Hits |",
+                "| :---: | :---: | :---: | :---: | :---: | :---: | :---: |",
+                f"| {float(cal.get('ece', 0.0)):.3f} "
+                f"| {float(cal.get('brier_score', 0.0)):.3f} "
+                f"| {hit_auroc} "
+                f"| {hit_pr_auc} "
+                f"| {ans_auroc} "
+                f"| {opt_tau} "
+                f"| {int(cal.get('n_scored_hits', 0))} |",
+            ]
+        )
+
     if any(m.bootstrap_cis for m in diff.mode_diffs):
         ci_metrics = ["HR@5", "R@5", "MRR", "NDCG@10"]
         if any("PHR@5" in m.bootstrap_cis for m in diff.mode_diffs):
@@ -401,7 +458,8 @@ def format_eval_diff_markdown(
         lines.extend(
             [
                 "",
-                f"#### Paired Bootstrap 95% CIs (n_boot={diff.n_boot}, seed={diff.seed}; `*` = 95% CI excludes 0)",
+                f"#### Paired Bootstrap 95% CIs (n_boot={diff.n_boot}, seed={diff.seed}; "
+                "`*` = 95% CI excludes 0; `**` = BH-FDR q < 0.05; `low-N` = N < 15)",
                 "",
                 "| Mode | " + " | ".join(ci_metrics) + " |",
                 "| :--- | " + " | ".join([":---:"] * len(ci_metrics)) + " |",
@@ -418,7 +476,7 @@ def format_eval_diff_markdown(
         lines.extend(
             [
                 "",
-                f"#### Slice Breakdown (`{final_mode.mode}`)",
+                f"#### Slice Breakdown (`{final_mode.mode}`; `low-N` = underpowered, N < 15)",
                 "",
                 "| Slice | N | HR@5 | R@5 | MRR | NDCG@10 | PHR@5 | PR@5 | P-MRR |",
                 "| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |",
@@ -426,6 +484,9 @@ def format_eval_diff_markdown(
         )
         for tag in sorted(final_mode.slice_metrics):
             sl = final_mode.slice_metrics[tag]
+            q_cnt = int(sl.get("query_count", 0))
+            is_low_power = bool(sl.get("low_power")) or q_cnt < 15
+            n_cell = f"{q_cnt} (low-N)" if is_low_power else str(q_cnt)
             phr5_s = (
                 f"{float(sl['passage_hit_rate_at_5']):.3f}"
                 if sl.get("passage_hit_rate_at_5") is not None
@@ -438,7 +499,7 @@ def format_eval_diff_markdown(
             )
             pmrr_s = f"{float(sl['passage_mrr']):.3f}" if sl.get("passage_mrr") is not None else "—"
             lines.append(
-                f"| `{tag}` | {int(sl.get('query_count', 0))} "
+                f"| `{tag}` | {n_cell} "
                 f"| {float(sl.get('hit_rate_at_5', 0.0)):.3f} "
                 f"| {float(sl.get('recall_at_5', 0.0)):.3f} "
                 f"| {float(sl.get('mrr', 0.0)):.3f} "
@@ -596,6 +657,17 @@ def compare_agent_eval_reports(
         if baseline
         else {}
     )
+    if cis:
+        ci_keys = list(cis.keys())
+        q_vals = benjamini_hochberg_adjust([cis[k].p_value for k in ci_keys])
+        for k, q_val in zip(ci_keys, q_vals, strict=True):
+            old_ci = cis[k]
+            cis[k] = old_ci.model_copy(
+                update={
+                    "p_value_fdr": round(q_val, 4),
+                    "significant_fdr": (q_val < 0.05 and old_ci.significant),
+                }
+            )
     regressions: list[str] = []
     if baseline:
         for label, delta in (
@@ -708,7 +780,8 @@ def format_agent_eval_diff_markdown(
         lines.extend(
             [
                 "",
-                f"#### Paired Bootstrap 95% CIs (n_boot={diff.n_boot}, seed={diff.seed})",
+                f"#### Paired Bootstrap 95% CIs (n_boot={diff.n_boot}, seed={diff.seed}; "
+                "`*` = 95% CI excludes 0; `**` = BH-FDR q < 0.05; `low-N` = N < 15)",
                 "",
                 "| " + " | ".join(cols) + " |",
                 "| " + " | ".join([":---:"] * len(cols)) + " |",

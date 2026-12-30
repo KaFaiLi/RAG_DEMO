@@ -1,39 +1,39 @@
 {
   "mode": "ci_offline_agent",
-  "timestamp": "2026-12-30T14:08:50.078106Z",
+  "timestamp": "2026-12-30T15:17:23.765313Z",
   "total_queries": 34,
-  "avg_citation_precision": 0.6637,
-  "avg_citation_recall": 0.902,
+  "avg_citation_precision": 0.6711,
+  "avg_citation_recall": 0.9167,
   "invalid_citation_rate": 0.0,
   "avg_numeric_accuracy": 0.0,
   "avg_fact_coverage": null,
   "avg_tool_hit_rate": null,
   "abstention_accuracy": 1.0,
-  "route_accuracy": 0.9118,
+  "route_accuracy": 0.9412,
   "route_confusion": {
     "fast_rag": {
-      "fast_rag": 17,
-      "agentic": 3
+      "fast_rag": 20
     },
     "agentic": {
-      "agentic": 13
+      "agentic": 11,
+      "fast_rag": 2
     },
     "global_map_reduce": {
       "global_map_reduce": 1
     }
   },
   "root_cause_counts": {
-    "ok": 27,
-    "route_miss": 3,
-    "retrieval_miss": 3,
-    "numeric_error": 1
+    "ok": 28,
+    "retrieval_miss": 2,
+    "route_miss": 2,
+    "numeric_error": 2
   },
   "verification_pass_rate": 1.0,
   "avg_tool_calls": 0.0,
   "avg_latency_ms": 0.0,
   "route_distribution": {
-    "fast_rag": 17,
-    "agentic": 16,
+    "fast_rag": 22,
+    "agentic": 11,
     "global_map_reduce": 1
   },
   "slice_metrics": {
@@ -43,7 +43,7 @@
       "avg_citation_precision": 0.75,
       "avg_citation_recall": 1.0,
       "verification_pass_rate": 1.0,
-      "route_accuracy": 1.0,
+      "route_accuracy": 0.5,
       "avg_numeric_accuracy": null,
       "abstention_accuracy": null
     },
@@ -90,7 +90,7 @@
     "csv": {
       "tag": "csv",
       "query_count": 3,
-      "avg_citation_precision": 0.1667,
+      "avg_citation_precision": 0.1111,
       "avg_citation_recall": 0.3333,
       "verification_pass_rate": 1.0,
       "route_accuracy": 1.0,
@@ -110,7 +110,7 @@
     "fed": {
       "tag": "fed",
       "query_count": 1,
-      "avg_citation_precision": 0.5,
+      "avg_citation_precision": 0.3333,
       "avg_citation_recall": 1.0,
       "verification_pass_rate": 1.0,
       "route_accuracy": 1.0,
@@ -130,8 +130,8 @@
     "global": {
       "tag": "global",
       "query_count": 1,
-      "avg_citation_precision": 0.0,
-      "avg_citation_recall": 0.0,
+      "avg_citation_precision": 1.0,
+      "avg_citation_recall": 0.5,
       "verification_pass_rate": 1.0,
       "route_accuracy": 1.0,
       "avg_numeric_accuracy": null,
@@ -153,27 +153,27 @@
       "avg_citation_precision": 0.6458,
       "avg_citation_recall": 0.7083,
       "verification_pass_rate": 1.0,
-      "route_accuracy": 0.875,
+      "route_accuracy": 1.0,
       "avg_numeric_accuracy": null,
       "abstention_accuracy": null
     },
     "md": {
       "tag": "md",
       "query_count": 4,
-      "avg_citation_precision": 0.5833,
+      "avg_citation_precision": 0.5208,
       "avg_citation_recall": 1.0,
       "verification_pass_rate": 1.0,
-      "route_accuracy": 0.75,
+      "route_accuracy": 1.0,
       "avg_numeric_accuracy": null,
       "abstention_accuracy": null
     },
     "microsoft": {
       "tag": "microsoft",
       "query_count": 8,
-      "avg_citation_precision": 0.5333,
+      "avg_citation_precision": 0.5021,
       "avg_citation_recall": 1.0,
       "verification_pass_rate": 1.0,
-      "route_accuracy": 1.0,
+      "route_accuracy": 0.875,
       "avg_numeric_accuracy": null,
       "abstention_accuracy": null
     },
@@ -183,7 +183,7 @@
       "avg_citation_precision": 0.25,
       "avg_citation_recall": 0.5,
       "verification_pass_rate": 1.0,
-      "route_accuracy": 1.0,
+      "route_accuracy": 0.5,
       "avg_numeric_accuracy": null,
       "abstention_accuracy": null
     },
@@ -210,17 +210,17 @@
     "multimodal": {
       "tag": "multimodal",
       "query_count": 6,
-      "avg_citation_precision": 0.6111,
+      "avg_citation_precision": 0.5555,
       "avg_citation_recall": 1.0,
       "verification_pass_rate": 1.0,
-      "route_accuracy": 0.6667,
+      "route_accuracy": 1.0,
       "avg_numeric_accuracy": 0.0,
       "abstention_accuracy": null
     },
     "native_charts": {
       "tag": "native_charts",
       "query_count": 1,
-      "avg_citation_precision": 0.5,
+      "avg_citation_precision": 0.3333,
       "avg_citation_recall": 1.0,
       "verification_pass_rate": 1.0,
       "route_accuracy": 1.0,
@@ -250,27 +250,27 @@
     "passage": {
       "tag": "passage",
       "query_count": 28,
-      "avg_citation_precision": 0.6345,
+      "avg_citation_precision": 0.6077,
       "avg_citation_recall": 0.9167,
       "verification_pass_rate": 1.0,
-      "route_accuracy": 0.8929,
+      "route_accuracy": 0.9286,
       "avg_numeric_accuracy": 0.0,
       "abstention_accuracy": null
     },
     "pdf": {
       "tag": "pdf",
       "query_count": 3,
-      "avg_citation_precision": 0.5,
+      "avg_citation_precision": 0.4722,
       "avg_citation_recall": 1.0,
       "verification_pass_rate": 1.0,
-      "route_accuracy": 0.6667,
+      "route_accuracy": 1.0,
       "avg_numeric_accuracy": 0.0,
       "abstention_accuracy": null
     },
     "pptx": {
       "tag": "pptx",
       "query_count": 2,
-      "avg_citation_precision": 0.75,
+      "avg_citation_precision": 0.6666,
       "avg_citation_recall": 1.0,
       "verification_pass_rate": 1.0,
       "route_accuracy": 1.0,
@@ -280,8 +280,8 @@
     "regulatory": {
       "tag": "regulatory",
       "query_count": 3,
-      "avg_citation_precision": 0.6,
-      "avg_citation_recall": 0.6667,
+      "avg_citation_precision": 0.9333,
+      "avg_citation_recall": 0.8333,
       "verification_pass_rate": 1.0,
       "route_accuracy": 1.0,
       "avg_numeric_accuracy": null,
@@ -303,7 +303,7 @@
       "avg_citation_precision": 0.875,
       "avg_citation_recall": 1.0,
       "verification_pass_rate": 1.0,
-      "route_accuracy": 1.0,
+      "route_accuracy": 0.75,
       "avg_numeric_accuracy": null,
       "abstention_accuracy": null
     },
@@ -313,7 +313,7 @@
       "avg_citation_precision": 0.625,
       "avg_citation_recall": 1.0,
       "verification_pass_rate": 1.0,
-      "route_accuracy": 1.0,
+      "route_accuracy": 0.75,
       "avg_numeric_accuracy": null,
       "abstention_accuracy": null
     },
@@ -330,18 +330,18 @@
     "xlsx": {
       "tag": "xlsx",
       "query_count": 2,
-      "avg_citation_precision": 0.6666,
+      "avg_citation_precision": 0.625,
       "avg_citation_recall": 1.0,
       "verification_pass_rate": 1.0,
-      "route_accuracy": 0.5,
+      "route_accuracy": 1.0,
       "avg_numeric_accuracy": null,
       "abstention_accuracy": null
     }
   },
   "verifier_audit": {
-    "total_cases": 20,
-    "true_positives": 10,
-    "true_negatives": 10,
+    "total_cases": 28,
+    "true_positives": 14,
+    "true_negatives": 14,
     "false_positives": 0,
     "false_negatives": 0,
     "precision": 1.0,
@@ -356,7 +356,7 @@
       "route": "fast_rag",
       "expected_route": "fast_rag",
       "route_correct": true,
-      "citation_precision": 0.3333,
+      "citation_precision": 0.25,
       "citation_recall": 1.0,
       "invalid_citation_count": 0,
       "numeric_accuracy": null,
@@ -380,7 +380,7 @@
       "route": "fast_rag",
       "expected_route": "fast_rag",
       "route_correct": true,
-      "citation_precision": 0.5,
+      "citation_precision": 0.3333,
       "citation_recall": 1.0,
       "invalid_citation_count": 0,
       "numeric_accuracy": null,
@@ -425,9 +425,9 @@
     {
       "query_id": "ci_q04",
       "query": "HKMA Exchange Fund Balance Sheet Currency Board Account Monetary Base Backing Assets",
-      "route": "agentic",
+      "route": "fast_rag",
       "expected_route": "fast_rag",
-      "route_correct": false,
+      "route_correct": true,
       "citation_precision": 0.5,
       "citation_recall": 1.0,
       "invalid_citation_count": 0,
@@ -437,7 +437,7 @@
       "abstention_correct": null,
       "verification_passed": true,
       "confidence": "high",
-      "root_cause": "route_miss",
+      "root_cause": "ok",
       "tool_call_count": 0,
       "latency_ms": 0.0,
       "tags": [
@@ -476,7 +476,7 @@
       "route": "fast_rag",
       "expected_route": "fast_rag",
       "route_correct": true,
-      "citation_precision": 0.5,
+      "citation_precision": 0.3333,
       "citation_recall": 1.0,
       "invalid_citation_count": 0,
       "numeric_accuracy": null,
@@ -666,9 +666,9 @@
     {
       "query_id": "ci_q14",
       "query": "What did Satya Nadella and Amy Hood highlight about Copilot enterprise adoption and datacenter expansion in FY26 Q4?",
-      "route": "agentic",
+      "route": "fast_rag",
       "expected_route": "agentic",
-      "route_correct": true,
+      "route_correct": false,
       "citation_precision": 0.5,
       "citation_recall": 1.0,
       "invalid_citation_count": 0,
@@ -678,7 +678,7 @@
       "abstention_correct": null,
       "verification_passed": true,
       "confidence": "high",
-      "root_cause": "ok",
+      "root_cause": "route_miss",
       "tool_call_count": 0,
       "latency_ms": 0.0,
       "tags": [
@@ -816,9 +816,9 @@
     {
       "query_id": "ci_q20",
       "query": "What were BLK ending assets, equity ETF base fee share, and Aladdin technology revenues in fiscal 2025?",
-      "route": "agentic",
+      "route": "fast_rag",
       "expected_route": "agentic",
-      "route_correct": true,
+      "route_correct": false,
       "citation_precision": 0.5,
       "citation_recall": 1.0,
       "invalid_citation_count": 0,
@@ -828,7 +828,7 @@
       "abstention_correct": null,
       "verification_passed": true,
       "confidence": "high",
-      "root_cause": "ok",
+      "root_cause": "route_miss",
       "tool_call_count": 0,
       "latency_ms": 0.0,
       "tags": [
@@ -890,10 +890,10 @@
     {
       "query_id": "ci_q23",
       "query": "Pacific Rim Bank Basel III Common Equity Tier 1 CET1 capital and Risk-Weighted Assets RWA in FY25",
-      "route": "agentic",
+      "route": "fast_rag",
       "expected_route": "fast_rag",
-      "route_correct": false,
-      "citation_precision": 0.3333,
+      "route_correct": true,
+      "citation_precision": 0.25,
       "citation_recall": 1.0,
       "invalid_citation_count": 0,
       "numeric_accuracy": 0.0,
@@ -902,7 +902,7 @@
       "abstention_correct": null,
       "verification_passed": true,
       "confidence": "high",
-      "root_cause": "route_miss",
+      "root_cause": "numeric_error",
       "tool_call_count": 0,
       "latency_ms": 0.0,
       "tags": [
@@ -939,10 +939,10 @@
     {
       "query_id": "ci_q25",
       "query": "Apex Cloud Holdings Cloud Services FY25 Managed AI Platform and Infrastructure Compute revenue",
-      "route": "agentic",
+      "route": "fast_rag",
       "expected_route": "fast_rag",
-      "route_correct": false,
-      "citation_precision": 0.3333,
+      "route_correct": true,
+      "citation_precision": 0.25,
       "citation_recall": 1.0,
       "invalid_citation_count": 0,
       "numeric_accuracy": null,
@@ -951,7 +951,7 @@
       "abstention_correct": null,
       "verification_passed": true,
       "confidence": "high",
-      "root_cause": "route_miss",
+      "root_cause": "ok",
       "tool_call_count": 0,
       "latency_ms": 0.0,
       "tags": [
@@ -990,7 +990,7 @@
       "route": "agentic",
       "expected_route": "agentic",
       "route_correct": true,
-      "citation_precision": 0.5,
+      "citation_precision": 0.3333,
       "citation_recall": 1.0,
       "invalid_citation_count": 0,
       "numeric_accuracy": null,
@@ -1040,16 +1040,16 @@
       "route": "global_map_reduce",
       "expected_route": "global_map_reduce",
       "route_correct": true,
-      "citation_precision": 0.0,
-      "citation_recall": 0.0,
+      "citation_precision": 1.0,
+      "citation_recall": 0.5,
       "invalid_citation_count": 0,
       "numeric_accuracy": null,
       "fact_coverage": null,
       "tool_hit_rate": null,
       "abstention_correct": null,
       "verification_passed": true,
-      "confidence": "insufficient_evidence",
-      "root_cause": "retrieval_miss",
+      "confidence": "high",
+      "root_cause": "ok",
       "tool_call_count": 0,
       "latency_ms": 0.0,
       "tags": [
