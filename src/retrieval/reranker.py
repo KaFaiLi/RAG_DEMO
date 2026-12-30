@@ -347,6 +347,62 @@ class RerankerPipeline:
             kept.append(item)
         return kept
 
+    def apply_serving_cutoff(
+        self,
+        results: list[RetrievalResult],
+        *,
+        top_k: int | None = None,
+        min_relevance_score: float | None = None,
+        score_drop_ratio: float | None = None,
+        min_keep_top_k: int | None = None,
+    ) -> list[RetrievalResult]:
+        """Apply production serving ``top_k`` + calibrated floor/elbow cutoff to hydrated hits.
+
+        Enables dual-cut evaluation (measuring coarse Recall@100 and serving-cut precision /
+        cutoff recall loss / unanswerable rejection) without double-invoking the reranker.
+        """
+        final_k = top_k if top_k is not None else self.config.final_top_k
+        sliced = list(results[: max(0, final_k)])
+        if not sliced:
+            return []
+
+        abs_floor = (
+            self.config.min_relevance_score if min_relevance_score is None else min_relevance_score
+        )
+        drop_ratio = self.config.score_drop_ratio if score_drop_ratio is None else score_drop_ratio
+        min_keep = self.config.min_keep_top_k if min_keep_top_k is None else min_keep_top_k
+        if abs_floor <= 0.0 and drop_ratio <= 0.0:
+            return sliced
+
+        calibrated_vals = [
+            float(r.stage_scores["rerank_calibrated_score"])
+            for r in sliced
+            if "rerank_calibrated_score" in r.stage_scores
+        ]
+        if not calibrated_vals:
+            return sliced
+
+        top1_norm = max(calibrated_vals, default=0.0)
+        rel_floor = (
+            top1_norm * (1.0 - drop_ratio) if (drop_ratio > 0.0 and top1_norm > 0.0) else 0.0
+        )
+
+        kept: list[RetrievalResult] = []
+        for hit in sliced:
+            if len(kept) < min_keep:
+                kept.append(hit)
+                continue
+            cal = hit.stage_scores.get("rerank_calibrated_score")
+            if cal is None:
+                break
+            cal_f = float(cal)
+            if abs_floor > 0.0 and cal_f < abs_floor:
+                continue
+            if rel_floor > 0.0 and cal_f < rel_floor:
+                continue
+            kept.append(hit)
+        return kept
+
     def rerank_and_hydrate(
         self,
         query: str,
@@ -355,6 +411,7 @@ class RerankerPipeline:
         max_chunks_per_doc: int | None = None,
         apply_rerank: bool | None = None,
         apply_relevance_cutoff: bool | None = None,
+        per_doc_cap_dropped_sink: list[str] | None = None,
     ) -> tuple[list[RetrievalResult], float]:
         """Rerank coarse hits, enforce per-doc caps, prune distractors, and hydrate parent text."""
         t0 = time.perf_counter()
@@ -415,6 +472,8 @@ class RerankerPipeline:
             if pid and pid in seen_parents:
                 continue
             if per_doc_cap > 0 and doc_counts.get(did, 0) >= per_doc_cap:
+                if per_doc_cap_dropped_sink is not None and did not in per_doc_cap_dropped_sink:
+                    per_doc_cap_dropped_sink.append(did)
                 continue
             if pid:
                 seen_parents.add(pid)

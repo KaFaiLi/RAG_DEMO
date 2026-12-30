@@ -1980,19 +1980,36 @@ class EnterpriseRAGPipeline:
         )
         effective_rerank = should_rerank and self.config.reranker.provider != "none"
         trace.rerank_applied = effective_rerank
+        if record_stage_traces:
+            trace.coarse_parent_ids = list(
+                dict.fromkeys(str(c["parent_id"]) for c in candidates if c.get("parent_id"))
+            )
         if effective_rerank:
             shortlist, _ = self.reranker._select_rerank_candidates(candidates)
             trace.pre_rerank_doc_ids = list(dict.fromkeys(str(c["doc_id"]) for c in shortlist))
+            if record_stage_traces:
+                trace.pre_rerank_parent_ids = list(
+                    dict.fromkeys(str(c["parent_id"]) for c in shortlist if c.get("parent_id"))
+                )
         else:
             trace.pre_rerank_doc_ids = list(trace.rrf_doc_ids)
+            if record_stage_traces:
+                trace.pre_rerank_parent_ids = list(trace.coarse_parent_ids)
+        dropped_docs: list[str] = []
         results, rerank_ms = self.reranker.rerank_and_hydrate(
             query=rewritten,
             candidates=candidates,
             top_k=top_k,
             apply_rerank=should_rerank,
+            per_doc_cap_dropped_sink=dropped_docs if record_stage_traces else None,
         )
         trace.rerank_top10 = [r.doc_id for r in results[:10]]
         trace.rerank_doc_ids = list(dict.fromkeys(r.doc_id for r in results))
+        if record_stage_traces:
+            trace.rerank_parent_ids = list(
+                dict.fromkeys(r.parent_id for r in results if r.parent_id)
+            )
+            trace.per_doc_cap_dropped_doc_ids = dropped_docs
         trace.timings_ms["rerank_ms"] = rerank_ms
         trace.timings_ms["total_ms"] = round((time.perf_counter() - t0) * 1000, 2)
         return results, trace
@@ -2095,11 +2112,22 @@ class EnterpriseRAGPipeline:
         )
         effective_rerank = should_rerank and self.config.reranker.provider != "none"
         trace.rerank_applied = effective_rerank
+        if record_stage_traces:
+            trace.coarse_parent_ids = list(
+                dict.fromkeys(str(c["parent_id"]) for c in candidates if c.get("parent_id"))
+            )
         if effective_rerank:
             shortlist, _ = self.reranker._select_rerank_candidates(candidates)
             trace.pre_rerank_doc_ids = list(dict.fromkeys(str(c["doc_id"]) for c in shortlist))
+            if record_stage_traces:
+                trace.pre_rerank_parent_ids = list(
+                    dict.fromkeys(str(c["parent_id"]) for c in shortlist if c.get("parent_id"))
+                )
         else:
             trace.pre_rerank_doc_ids = list(trace.rrf_doc_ids)
+            if record_stage_traces:
+                trace.pre_rerank_parent_ids = list(trace.coarse_parent_ids)
+        dropped_docs: list[str] = []
         results, rerank_ms = await asyncio.to_thread(
             self.reranker.rerank_and_hydrate,
             rewritten,
@@ -2107,9 +2135,16 @@ class EnterpriseRAGPipeline:
             top_k,
             None,
             should_rerank,
+            None,
+            dropped_docs if record_stage_traces else None,
         )
         trace.rerank_top10 = [r.doc_id for r in results[:10]]
         trace.rerank_doc_ids = list(dict.fromkeys(r.doc_id for r in results))
+        if record_stage_traces:
+            trace.rerank_parent_ids = list(
+                dict.fromkeys(r.parent_id for r in results if r.parent_id)
+            )
+            trace.per_doc_cap_dropped_doc_ids = dropped_docs
         trace.timings_ms["rerank_ms"] = rerank_ms
         trace.timings_ms["total_ms"] = round((time.perf_counter() - t0) * 1000, 2)
         return results, trace

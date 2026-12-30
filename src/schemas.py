@@ -287,6 +287,13 @@ class SearchTrace(BaseModel):
     rrf_doc_ids: list[str] = Field(default_factory=list)
     pre_rerank_doc_ids: list[str] = Field(default_factory=list)
     rerank_doc_ids: list[str] = Field(default_factory=list)
+    coarse_parent_ids: list[str] = Field(default_factory=list)
+    pre_rerank_parent_ids: list[str] = Field(default_factory=list)
+    rerank_parent_ids: list[str] = Field(default_factory=list)
+    per_doc_cap_dropped_doc_ids: list[str] = Field(default_factory=list)
+    auto_filter_applied: dict[str, Any] = Field(default_factory=dict)
+    auto_filter_fallback: bool = False
+    effective_weights: dict[str, float] = Field(default_factory=dict)
     rerank_applied: bool = False
     timings_ms: dict[str, float] = Field(default_factory=dict)
 
@@ -329,6 +336,24 @@ class ExpectedNumber(BaseModel):
     abs_tol: float = Field(default=0.05, ge=0.0)
 
 
+GenerationRoute = Literal["fast_rag", "agentic", "global_map_reduce"]
+BadCaseFailureType = Literal[
+    "doc_miss",
+    "passage_miss",
+    "multi_doc_incomplete",
+    "unanswerable_false_positive",
+]
+AgentRootCause = Literal[
+    "ok",
+    "retrieval_miss",
+    "route_miss",
+    "tool_miss",
+    "numeric_error",
+    "citation_error",
+    "abstention_error",
+]
+
+
 class GoldenQuery(BaseModel):
     """Offline evaluation item grounded in the indexed corpus."""
 
@@ -343,15 +368,19 @@ class GoldenQuery(BaseModel):
     expected_answer_facts: list[str] = Field(default_factory=list)
     expected_numbers: list[float | str | ExpectedNumber] = Field(default_factory=list)
     expected_tools: list[str] = Field(default_factory=list)
+    expected_route: GenerationRoute | None = None
     unanswerable: bool = False
 
 
 class BadCaseRecord(BaseModel):
-    """Failed query (Hit Rate@5 == 0) written to data/eval/bad_cases.jsonl."""
+    """Failed query (doc miss, passage miss, incomplete multi-hop, or false positive)."""
 
     query_id: str
     raw_query: str
     expected_doc_ids: list[str]
+    failure_type: BadCaseFailureType = "doc_miss"
+    missing_doc_ids: list[str] = Field(default_factory=list)
+    missing_passages: list[str] = Field(default_factory=list)
     tags: list[str] = Field(default_factory=list)
     rewritten_query: str | None = None
     dense_top10: list[str] = Field(default_factory=list)
@@ -361,6 +390,7 @@ class BadCaseRecord(BaseModel):
     rerank_top10: list[str] = Field(default_factory=list)
     stage_ranks: dict[str, int | None] = Field(default_factory=dict)
     failure_stage: str = "unknown"
+    passage_stage_attribution: str | None = None
 
 
 class QueryEvalMetrics(BaseModel):
@@ -372,9 +402,15 @@ class QueryEvalMetrics(BaseModel):
     recall_at_5: float
     mrr: float
     ndcg_at_10: float
+    context_precision_at_5: float = 0.0
     passage_hr_at_5: float | None = None
     passage_recall_at_5: float | None = None
     passage_mrr: float | None = None
+    serving_hit_at_k: float | None = None
+    serving_passage_hit_at_k: float | None = None
+    serving_returned_count: int | None = None
+    unanswerable_rejected: bool | None = None
+    unanswerable: bool = False
     tags: list[str] = Field(default_factory=list)
 
 
@@ -387,9 +423,11 @@ class SliceMetrics(BaseModel):
     recall_at_5: float
     mrr: float
     ndcg_at_10: float
+    context_precision_at_5: float = 0.0
     passage_hit_rate_at_5: float | None = None
     passage_recall_at_5: float | None = None
     passage_mrr: float | None = None
+    unanswerable_rejection_rate: float | None = None
 
 
 class BootstrapCI(BaseModel):
@@ -404,23 +442,56 @@ class BootstrapCI(BaseModel):
     significant: bool = False
 
 
+class CutoffEvalSummary(BaseModel):
+    """Serving-cut relevance threshold & distractor rejection telemetry."""
+
+    serving_top_k: int = 5
+    context_precision_at_5: float = 0.0
+    cutoff_doc_recall_loss: float = 0.0
+    cutoff_passage_recall_loss: float | None = None
+    avg_returned_after_cutoff: float = 0.0
+    unanswerable_count: int = 0
+    unanswerable_rejection_rate: float | None = None
+
+
+class ChannelDiagnostics(BaseModel):
+    """Oracle recall ceiling, per-channel unique contribution, and fusion/reranker regret."""
+
+    oracle_hr_at_5: float = 0.0
+    oracle_recall_at_5: float = 0.0
+    oracle_recall_at_100: float = 0.0
+    unique_hits_top10: dict[str, int] = Field(default_factory=dict)
+    unique_hits_coarse: dict[str, int] = Field(default_factory=dict)
+    fusion_regret_count: int = 0
+    pre_rerank_cap_regret_count: int = 0
+    reranker_regret_count: int = 0
+    per_doc_cap_regret_count: int = 0
+
+
 class EvalReport(BaseModel):
     """Aggregated offline evaluation metrics for a retrieval configuration."""
 
     mode: str
     timestamp: datetime = Field(default_factory=lambda: datetime.now(UTC))
     total_queries: int
+    answerable_queries: int | None = None
     recall_at_k: dict[str, float]
     hit_rate_at_k: dict[str, float]
     mrr: float
     ndcg_at_10: float
+    context_precision_at_5: float = 0.0
     passage_query_count: int = 0
     passage_hit_rate_at_k: dict[str, float] = Field(default_factory=dict)
     passage_recall_at_k: dict[str, float] = Field(default_factory=dict)
     passage_mrr: float | None = None
+    cutoff_summary: CutoffEvalSummary | None = None
+    channel_diagnostics: ChannelDiagnostics | None = None
     slice_metrics: dict[str, SliceMetrics] = Field(default_factory=dict)
     per_query_metrics: list[QueryEvalMetrics] = Field(default_factory=list)
     bad_case_count: int
+    passage_bad_case_count: int = 0
+    multi_doc_incomplete_count: int = 0
+    unanswerable_false_positive_count: int = 0
     avg_latency_ms: float = 0.0
 
 
@@ -534,9 +605,6 @@ class GraphContext(BaseModel):
     communities: list[GraphCommunity] = Field(default_factory=list)
 
 
-GenerationRoute = Literal["fast_rag", "agentic", "global_map_reduce"]
-
-
 class RouteDecision(BaseModel):
     """Adaptive routing decision selecting the optimal generation strategy."""
 
@@ -622,6 +690,8 @@ class AgentEvalItemResult(BaseModel):
     query_id: str
     query: str
     route: GenerationRoute
+    expected_route: GenerationRoute | None = None
+    route_correct: bool | None = None
     citation_precision: float = 0.0
     citation_recall: float = 0.0
     invalid_citation_count: int = 0
@@ -631,8 +701,37 @@ class AgentEvalItemResult(BaseModel):
     abstention_correct: bool | None = None
     verification_passed: bool = True
     confidence: Literal["high", "medium", "insufficient_evidence"] = "medium"
+    root_cause: AgentRootCause = "ok"
     tool_call_count: int = 0
     latency_ms: float = 0.0
+    tags: list[str] = Field(default_factory=list)
+
+
+class AgentSliceMetrics(BaseModel):
+    """Per-tag stratified generation & agentic metrics."""
+
+    tag: str
+    query_count: int
+    avg_citation_precision: float = 0.0
+    avg_citation_recall: float = 0.0
+    verification_pass_rate: float = 0.0
+    route_accuracy: float | None = None
+    avg_numeric_accuracy: float | None = None
+    abstention_accuracy: float | None = None
+
+
+class VerifierAuditMetrics(BaseModel):
+    """Deterministic precision/recall benchmark for the grounding verifier."""
+
+    total_cases: int = 0
+    true_positives: int = 0
+    true_negatives: int = 0
+    false_positives: int = 0
+    false_negatives: int = 0
+    precision: float = 1.0
+    recall: float = 1.0
+    f1: float = 1.0
+    failed_case_ids: list[str] = Field(default_factory=list)
 
 
 class AgentEvalReport(BaseModel):
@@ -648,8 +747,13 @@ class AgentEvalReport(BaseModel):
     avg_fact_coverage: float | None = None
     avg_tool_hit_rate: float | None = None
     abstention_accuracy: float | None = None
+    route_accuracy: float | None = None
+    route_confusion: dict[str, dict[str, int]] = Field(default_factory=dict)
+    root_cause_counts: dict[str, int] = Field(default_factory=dict)
     verification_pass_rate: float = 0.0
     avg_tool_calls: float = 0.0
     avg_latency_ms: float = 0.0
     route_distribution: dict[str, int] = Field(default_factory=dict)
+    slice_metrics: dict[str, AgentSliceMetrics] = Field(default_factory=dict)
+    verifier_audit: VerifierAuditMetrics | None = None
     items: list[AgentEvalItemResult] = Field(default_factory=list)

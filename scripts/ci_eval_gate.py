@@ -85,6 +85,7 @@ def run_ci_eval(
             for mode in eval_modes:
                 ranked_lists: list[list[str]] = []
                 results_lists: list[list[RetrievalResult]] = []
+                serving_lists: list[list[RetrievalResult]] = []
                 traces = []
                 latencies: list[float] = []
                 for gq in queries:
@@ -101,6 +102,12 @@ def run_ci_eval(
                     latencies.append((time.perf_counter() - t0) * 1000)
                     ranked_lists.append([h.doc_id for h in hits])
                     results_lists.append(hits)
+                    serving_lists.append(
+                        pipeline.reranker.apply_serving_cutoff(
+                            hits,
+                            top_k=config.reranker.final_top_k,
+                        )
+                    )
                     traces.append(trace)
 
                 report, bad_cases = compute_eval_report(
@@ -113,6 +120,9 @@ def run_ci_eval(
                     ndcg_k=config.evaluation.ndcg_k,
                     latencies_ms=latencies,
                     ranked_results=results_lists,
+                    serving_results=serving_lists,
+                    serving_top_k=config.reranker.final_top_k,
+                    min_relevance_score=config.reranker.min_relevance_score,
                 )
                 reports[mode] = report.model_dump(mode="json")
                 if mode == eval_modes[-1]:

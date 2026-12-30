@@ -5,14 +5,20 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
-from src.agent.verifier import is_abstention_answer
+from pydantic import BaseModel, Field
+
+from src.agent.evidence import EvidenceLedger
+from src.agent.verifier import is_abstention_answer, verify_response
 from src.numeric import SCALE_MULTIPLIERS, ParsedNumber, extract_parsed_numbers
 from src.schemas import (
     AgentEvalItemResult,
     AgentEvalReport,
+    AgentRootCause,
+    AgentSliceMetrics,
     AnalystResponse,
     ExpectedNumber,
     GoldenQuery,
+    VerifierAuditMetrics,
 )
 
 
@@ -134,10 +140,35 @@ def score_agent_item(
             response.answer
         )
 
+    route_correct: bool | None = None
+    if golden.expected_route is not None:
+        route_correct = response.trace.route == golden.expected_route
+
+    consulted_docs = set(response.trace.doc_ids_consulted)
+    root_cause: AgentRootCause = "ok"
+    if golden.unanswerable and abstention_ok is False:
+        root_cause = "abstention_error"
+    elif route_correct is False:
+        root_cause = "route_miss"
+    elif not golden.unanswerable and expected_docs and not (consulted_docs & expected_docs):
+        root_cause = "retrieval_miss"
+    elif tool_hit is not None and tool_hit < 1.0:
+        root_cause = "tool_miss"
+    elif (
+        len(response.verification.invalid_eids) > 0
+        or (not golden.unanswerable and expected_docs and cite_rec == 0.0)
+        or not response.verification.passed
+    ):
+        root_cause = "citation_error"
+    elif numeric_acc is not None and numeric_acc < 1.0:
+        root_cause = "numeric_error"
+
     return AgentEvalItemResult(
         query_id=golden.query_id,
         query=golden.query,
         route=response.trace.route,
+        expected_route=golden.expected_route,
+        route_correct=route_correct,
         citation_precision=round(cite_prec, 4),
         citation_recall=round(cite_rec, 4),
         invalid_citation_count=len(response.verification.invalid_eids),
@@ -147,8 +178,84 @@ def score_agent_item(
         abstention_correct=abstention_ok,
         verification_passed=response.verification.passed,
         confidence=response.confidence,
+        root_cause=root_cause,
         tool_call_count=len(response.trace.tool_calls),
         latency_ms=round(response.trace.timings_ms.get("total_ms", 0.0), 2),
+        tags=list(golden.tags),
+    )
+
+
+class VerifierTestCase(BaseModel):
+    """Curated deterministic test case for auditing ``verify_response`` precision/recall."""
+
+    case_id: str
+    category: str = "general"
+    expected_passed: bool
+    answer: str
+    evidence: list[dict[str, str]] = Field(default_factory=list)
+    calculations: list[dict[str, str]] = Field(default_factory=list)
+
+
+def load_verifier_cases(path: str | Path) -> list[VerifierTestCase]:
+    """Load curated verifier audit cases from a JSONL file."""
+    cases: list[VerifierTestCase] = []
+    for line in Path(path).read_text(encoding="utf-8").splitlines():
+        s = line.strip()
+        if s:
+            cases.append(VerifierTestCase.model_validate_json(s))
+    return cases
+
+
+def evaluate_verifier_suite(cases: list[VerifierTestCase]) -> VerifierAuditMetrics:
+    """Measure deterministic precision/recall/F1 of ``verify_response`` on catching bad drafts.
+
+    Positive class = invalid/ungrounded draft (``expected_passed=False`` -> verifier should fail).
+    """
+    tp = tn = fp = fn = 0
+    failed_ids: list[str] = []
+
+    for case in cases:
+        ledger = EvidenceLedger()
+        for ev in case.evidence:
+            ledger.register_custom(
+                doc_id=ev.get("doc_id", "doc"),
+                citation=ev.get("citation", "[doc]"),
+                excerpt=ev.get("excerpt", ""),
+                source_tool="verifier_audit",
+            )
+        for calc in case.calculations:
+            ledger.register_calculation(
+                expression=calc.get("expression", "0"),
+                result=calc.get("result", "0"),
+                label=calc.get("label", ""),
+            )
+        report = verify_response(case.answer, ledger, is_mock=True, enable_llm_check=False)
+        pred_bad = not report.passed
+        actual_bad = not case.expected_passed
+        if actual_bad and pred_bad:
+            tp += 1
+        elif not actual_bad and not pred_bad:
+            tn += 1
+        elif not actual_bad and pred_bad:
+            fp += 1
+            failed_ids.append(case.case_id)
+        else:
+            fn += 1
+            failed_ids.append(case.case_id)
+
+    prec = tp / (tp + fp) if (tp + fp) > 0 else 1.0
+    rec = tp / (tp + fn) if (tp + fn) > 0 else 1.0
+    f1 = (2.0 * prec * rec / (prec + rec)) if (prec + rec) > 0 else 0.0
+    return VerifierAuditMetrics(
+        total_cases=len(cases),
+        true_positives=tp,
+        true_negatives=tn,
+        false_positives=fp,
+        false_negatives=fn,
+        precision=round(prec, 4),
+        recall=round(rec, 4),
+        f1=round(f1, 4),
+        failed_case_ids=failed_ids,
     )
 
 
@@ -156,10 +263,12 @@ def compute_agent_eval_report(
     mode: str,
     queries: list[GoldenQuery],
     responses: list[AnalystResponse],
+    *,
+    verifier_audit: VerifierAuditMetrics | None = None,
 ) -> AgentEvalReport:
-    """Aggregate generation & agentic metrics across all golden queries."""
+    """Aggregate generation, routing, slice, root-cause & verifier metrics across golden queries."""
     if not queries:
-        return AgentEvalReport(mode=mode, total_queries=0)
+        return AgentEvalReport(mode=mode, total_queries=0, verifier_audit=verifier_audit)
 
     items = [score_agent_item(q, r) for q, r in zip(queries, responses, strict=True)]
     n = len(items)
@@ -168,12 +277,43 @@ def compute_agent_eval_report(
         present = [v for v in vals if v is not None]
         return round(sum(present) / len(present), 4) if present else None
 
-    abst_vals = [it.abstention_correct for it in items if it.abstention_correct is not None]
-    abst_acc = round(sum(1.0 for ok in abst_vals if ok) / len(abst_vals), 4) if abst_vals else None
+    def _avg_bool_opt(vals: list[bool | None]) -> float | None:
+        present = [v for v in vals if v is not None]
+        return round(sum(1.0 for ok in present if ok) / len(present), 4) if present else None
+
+    abst_acc = _avg_bool_opt([it.abstention_correct for it in items])
+    route_acc = _avg_bool_opt([it.route_correct for it in items])
 
     route_dist: dict[str, int] = {}
+    route_conf: dict[str, dict[str, int]] = {}
+    root_counts: dict[str, int] = {}
+    tag_buckets: dict[str, list[AgentEvalItemResult]] = {}
+
     for it in items:
         route_dist[it.route] = route_dist.get(it.route, 0) + 1
+        root_counts[it.root_cause] = root_counts.get(it.root_cause, 0) + 1
+        if it.expected_route is not None:
+            row = route_conf.setdefault(it.expected_route, {})
+            row[it.route] = row.get(it.route, 0) + 1
+        for tag in it.tags:
+            tag_buckets.setdefault(tag, []).append(it)
+
+    slice_metrics: dict[str, AgentSliceMetrics] = {}
+    for tag in sorted(tag_buckets):
+        bucket = tag_buckets[tag]
+        cnt = len(bucket)
+        slice_metrics[tag] = AgentSliceMetrics(
+            tag=tag,
+            query_count=cnt,
+            avg_citation_precision=round(sum(b.citation_precision for b in bucket) / cnt, 4),
+            avg_citation_recall=round(sum(b.citation_recall for b in bucket) / cnt, 4),
+            verification_pass_rate=round(
+                sum(1.0 for b in bucket if b.verification_passed) / cnt, 4
+            ),
+            route_accuracy=_avg_bool_opt([b.route_correct for b in bucket]),
+            avg_numeric_accuracy=_avg_opt([b.numeric_accuracy for b in bucket]),
+            abstention_accuracy=_avg_bool_opt([b.abstention_correct for b in bucket]),
+        )
 
     return AgentEvalReport(
         mode=mode,
@@ -187,10 +327,15 @@ def compute_agent_eval_report(
         avg_fact_coverage=_avg_opt([it.fact_coverage for it in items]),
         avg_tool_hit_rate=_avg_opt([it.tool_hit_rate for it in items]),
         abstention_accuracy=abst_acc,
+        route_accuracy=route_acc,
+        route_confusion=route_conf,
+        root_cause_counts=root_counts,
         verification_pass_rate=round(sum(1.0 for it in items if it.verification_passed) / n, 4),
         avg_tool_calls=round(sum(it.tool_call_count for it in items) / n, 2),
         avg_latency_ms=round(sum(it.latency_ms for it in items) / n, 2),
         route_distribution=route_dist,
+        slice_metrics=slice_metrics,
+        verifier_audit=verifier_audit,
         items=items,
     )
 
