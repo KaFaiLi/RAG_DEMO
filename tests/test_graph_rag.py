@@ -10,7 +10,7 @@ import pytest
 from langchain_core.runnables import RunnableLambda
 from src.agent.rag_agent import build_rag_tools
 from src.cache import EmbeddingCache
-from src.config import AppConfig, GraphConfig, load_config
+from src.config import AppConfig, GraphConfig, RerankerConfig, load_config
 from src.embedding.embedder import CachedBatchEmbedder
 from src.evaluation.metrics import attribute_failure_stage
 from src.graph.canonicalizer import EntityCanonicalizer, make_entity_id, make_relation_id
@@ -26,8 +26,9 @@ from src.graph.store import SQLiteGraphStore
 from src.indexing.parent_store import ParentStore
 from src.llm_factory import DeterministicMockEmbeddings
 from src.pipeline import EnterpriseRAGPipeline
-from src.retrieval.graph_search import GraphSearcher
+from src.retrieval.graph_search import GraphSearcher, select_focused_passage_window
 from src.retrieval.hybrid_search import fuse_hybrid_and_graph
+from src.retrieval.reranker import RerankerPipeline
 from src.schemas import (
     DocumentMetadata,
     GraphEntity,
@@ -878,3 +879,162 @@ def test_sqlite_graph_store_tx_rollback_and_large_frontier_chunking(tmp_path: Pa
         assert store.get_graph_stats() == before_stats
     finally:
         store.close()
+
+
+def test_select_focused_passage_window_prose_table_citation_and_length_cap() -> None:
+    """Verify focused windowing preserves citations & table headers while eliminating parent length bias."""
+    # 1. Short text returns unchanged
+    short = "Concise parent chunk under budget."
+    assert select_focused_passage_window(short, "concise", max_chars=200) == short
+
+    # 2. Late-parent paragraph hit preserves leading [citation] header and fits <= max_chars
+    filler_paras = [
+        f"Background governance paragraph {i}: routine administrative disclosure covering "
+        "standard internal control procedures across regional treasury branches."
+        for i in range(14)
+    ]
+    late_parent = (
+        "[Microsoft FY26 Q4 | Page 7]\n"
+        + "\n\n".join(filler_paras)
+        + "\n\n### Azure AI Foundry Update\n\n"
+        "Microsoft Azure AI Foundry revenue accelerated to $71.4B in FY26 Q4 with 39% YoY growth."
+    )
+    assert len(late_parent) > 2200
+    focused_prose = select_focused_passage_window(
+        late_parent,
+        query="Azure AI Foundry revenue FY26 Q4",
+        anchor_terms=["Microsoft"],
+        max_chars=900,
+    )
+    assert len(focused_prose) <= 900
+    assert focused_prose.startswith("[Microsoft FY26 Q4 | Page 7]\n")
+    assert "$71.4B" in focused_prose
+
+    # 3. Bottom-of-table row hit keeps Markdown header + separator + target row within max_chars
+    rows = [
+        f"| Regional Branch Division {i:02d} | ${1_200 + i * 37:,} | ${1_350 + i * 41:,} |"
+        for i in range(42)
+    ]
+    big_table = (
+        "| Segment | FY25 ($M) | FY26 ($M) |\n"
+        "|---|---|---|\n"
+        + "\n".join(rows)
+        + "\n| Total Consolidated Net Revenue | $245,122 | $281,724 |"
+    )
+    assert len(big_table) > 2000
+    focused_table = select_focused_passage_window(
+        big_table,
+        query="Total Consolidated Net Revenue FY26",
+        max_chars=800,
+    )
+    assert len(focused_table) <= 800
+    assert "| Segment | FY25 ($M) | FY26 ($M) |" in focused_table
+    assert "|---|---|---|" in focused_table
+    assert "$281,724" in focused_table
+
+    # 4. Anchor-only bridge match (query lacks bridge term, anchor_terms supplies it)
+    bridge_parent = (
+        "\n\n".join(filler_paras)
+        + "\n\nHKMA SPM LM-2 mandates a 100% minimum Liquidity Coverage Ratio HQLA buffer."
+    )
+    focused_bridge = select_focused_passage_window(
+        bridge_parent,
+        query="Apex Holdings counterparty profile",
+        anchor_terms=["HKMA SPM LM-2", "Liquidity Coverage Ratio"],
+        max_chars=800,
+    )
+    assert len(focused_bridge) <= 800
+    assert "Liquidity Coverage Ratio" in focused_bridge
+
+
+def test_graph_search_local_length_alignment_and_full_parent_hydration(tmp_path: Path) -> None:
+    """Verify GraphSearcher emits ~child-sized focused windows while ParentStore hydrates full parents."""
+    graph_store = SQLiteGraphStore(tmp_path / "graph_align.db")
+    parent_store = ParentStore(tmp_path / "parents_align.db")
+    try:
+        filler = "\n\n".join(
+            f"Section {i}: Historical regulatory preamble summarizing general committee charters "
+            "and periodic filing calendars without specific liquidity thresholds."
+            for i in range(16)
+        )
+        full_text = (
+            "[HKMA SPM LM-2 | Section 4]\n"
+            + filler
+            + "\n\nHKMA SPM LM-2 enforces a strict 100% Liquidity Coverage Ratio HQLA buffer "
+            "verified daily under stressed cash-outflow scenarios."
+        )
+        assert len(full_text) > 2400
+
+        doc = _make_doc(
+            "doc_lm2_long",
+            "HKMA SPM LM-2 Full Guidance",
+            full_text,
+            company="HKMA",
+        )
+        pchunk = _make_parent(doc, 0, full_text)
+        parent_store.upsert_documents([doc])
+        parent_store.upsert_parents([pchunk])
+
+        lm2 = GraphEntity(
+            entity_id="regulation:hkma_spm_lm_2",
+            name="HKMA SPM LM-2",
+            entity_type="REGULATION",
+            aliases=["hkma spm lm-2", "lm-2"],
+        )
+        lcr = GraphEntity(
+            entity_id="financial_metric:liquidity_coverage_ratio",
+            name="Liquidity Coverage Ratio",
+            entity_type="FINANCIAL_METRIC",
+            aliases=["liquidity coverage ratio", "lcr"],
+        )
+        graph_store.upsert_document_graph(
+            doc.doc_id,
+            [lm2, lcr],
+            [
+                GraphMention(
+                    entity_id=lm2.entity_id, doc_id=doc.doc_id, parent_id=pchunk.parent_id
+                ),
+                GraphMention(
+                    entity_id=lcr.entity_id, doc_id=doc.doc_id, parent_id=pchunk.parent_id
+                ),
+            ],
+            [
+                GraphRelation(
+                    relation_id=make_relation_id(lm2.entity_id, "GOVERNS", lcr.entity_id),
+                    source_id=lm2.entity_id,
+                    target_id=lcr.entity_id,
+                    relation_type="GOVERNS",
+                    weight=1.5,
+                    doc_ids=[doc.doc_id],
+                    parent_ids=[pchunk.parent_id],
+                )
+            ],
+        )
+
+        searcher = GraphSearcher(
+            config=GraphConfig(
+                enabled=True,
+                enable_entity_embeddings=False,
+                local_window_chars=900,
+            ),
+            graph_store=graph_store,
+            parent_store=parent_store,
+        )
+        cands, _, _ = searcher.search_local("HKMA SPM LM-2 Liquidity Coverage Ratio HQLA buffer")
+        assert len(cands) == 1
+        # child_text is aligned to <= local_window_chars AND captures the late-parent target fact
+        assert len(cands[0]["child_text"]) <= 900
+        assert "100% Liquidity Coverage Ratio HQLA buffer" in cands[0]["child_text"]
+        assert cands[0]["child_text"].startswith("[HKMA SPM LM-2 | Section 4]\n")
+
+        # Downstream reranker still hydrates the complete ~2,400+ char ParentChunk from ParentStore!
+        reranker = RerankerPipeline(
+            RerankerConfig(enabled=True, provider="lexical", final_top_k=3),
+            parent_store=parent_store,
+        )
+        hydrated, _ = reranker.rerank_and_hydrate("HKMA SPM LM-2 Liquidity Coverage Ratio", cands)
+        assert len(hydrated) == 1
+        assert hydrated[0].parent_text == full_text
+    finally:
+        graph_store.close()
+        parent_store.close()

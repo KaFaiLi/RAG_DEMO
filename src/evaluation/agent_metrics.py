@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import re
+from dataclasses import dataclass
 from pathlib import Path
 
 from src.agent.verifier import is_abstention_answer
@@ -11,38 +12,216 @@ from src.schemas import (
     AgentEvalItemResult,
     AgentEvalReport,
     AnalystResponse,
+    ExpectedNumber,
     GoldenQuery,
+    NumberScale,
+    NumberUnit,
 )
 
-_NUM_RE = re.compile(r"(?<![A-Za-z0-9_])(?:\$|US\$|HK\$|£|€)?-?\d{1,3}(?:,\d{3})*(?:\.\d+)?%?")
+SCALE_MULTIPLIERS: dict[NumberScale, float] = {
+    "raw": 1.0,
+    "thousand": 1e3,
+    "ten_thousand": 1e4,
+    "million": 1e6,
+    "hundred_million": 1e8,
+    "billion": 1e9,
+    "trillion": 1e12,
+}
+
+_CURRENCY_PREFIX_PATTERN = (
+    r"(?:US\$|HK\$|S\$|C\$|A\$|NT\$|"
+    r"(?:USD|HKD|EUR|GBP|CNY|RMB)\s+|"
+    r"\$|£|€|¥)"
+)
+_NUMBER_BODY_PATTERN = r"(?:\d{1,3}(?:,\d{3})+(?:\.\d+)?|\d+(?:\.\d+)?)"
+_ATTACHED_SUFFIX_PATTERN = (
+    r"(?:%|bps|bp|bn|bln|bil|mn|mln|mil|tn|tril|MM|mm|"
+    r"萬億|万亿|萬|万|億|亿|兆|[bBmMtTkKx])(?![A-Za-z0-9_])"
+)
+_SPACED_SUFFIX_PATTERN = (
+    r"\s+(?:percentage\s+points?|basis\s+points?|percent|pct|pp|bps|bp|"
+    r"trillions?|billions?|millions?|thousands?|bn|bln|bil|mn|mln|mil|tn|tril|MM|"
+    r"萬億|万亿|萬|万|億|亿|兆|[BMTK])(?![A-Za-z0-9_])"
+)
+
+_PARSED_NUM_RE = re.compile(
+    rf"(?P<acct>\(\s*(?P<acur>{_CURRENCY_PREFIX_PATTERN})\s*(?P<anum>{_NUMBER_BODY_PATTERN})"
+    rf"(?P<asuf>{_ATTACHED_SUFFIX_PATTERN}|{_SPACED_SUFFIX_PATTERN})?\s*\))"
+    rf"|"
+    rf"(?<![A-Za-z0-9_])"
+    rf"(?P<sign1>[-−])?\s*(?P<cur>{_CURRENCY_PREFIX_PATTERN})?(?P<sign2>[-−])?"
+    rf"(?P<num>{_NUMBER_BODY_PATTERN})"
+    rf"(?P<suf>{_ATTACHED_SUFFIX_PATTERN}|{_SPACED_SUFFIX_PATTERN})?"
+    rf"(?![A-Za-z0-9_])"
+)
 
 
-def _extract_answer_floats(text: str) -> list[float]:
-    out: list[float] = []
-    for match in _NUM_RE.finditer(text or ""):
-        cleaned = (
-            match.group(0)
-            .replace(",", "")
-            .replace("$", "")
-            .replace("US", "")
-            .replace("HK", "")
-            .replace("£", "")
-            .replace("€", "")
-            .replace("%", "")
-            .strip()
-        )
+@dataclass(frozen=True)
+class ParsedNumber:
+    """Scale- and unit-aware numeric token extracted from financial text."""
+
+    raw_text: str
+    raw_value: float
+    scale: NumberScale
+    multiplier: float
+    normalized_value: float
+    unit: NumberUnit
+    has_explicit_scale: bool
+
+
+def _classify_suffix(suffix: str | None) -> tuple[NumberScale, float, NumberUnit | None]:
+    if not suffix:
+        return "raw", 1.0, None
+    s = suffix.strip()
+    low = s.lower()
+
+    if low in {"%", "percent", "pct", "pp", "percentage point", "percentage points"}:
+        return "raw", 1.0, "percent"
+    if low in {"bps", "bp", "basis point", "basis points"}:
+        return "raw", 1.0, "bps"
+    if low == "x":
+        return "raw", 1.0, "ratio"
+    if low in {"k", "thousand", "thousands"}:
+        return "thousand", 1e3, None
+    if low in {"m", "mm", "mn", "mln", "mil", "million", "millions"}:
+        return "million", 1e6, None
+    if low in {"b", "bn", "bln", "bil", "billion", "billions"}:
+        return "billion", 1e9, None
+    if low in {"t", "tn", "tril", "trillion", "trillions"} or s in {"兆", "萬億", "万亿"}:
+        return "trillion", 1e12, None
+    if s in {"萬", "万"}:
+        return "ten_thousand", 1e4, None
+    if s in {"億", "亿"}:
+        return "hundred_million", 1e8, None
+    return "raw", 1.0, None
+
+
+def extract_parsed_numbers(text: str) -> list[ParsedNumber]:
+    """Extract numbers along with currency, percent/bps unit, and K/M/B/T/CJK scale."""
+    out: list[ParsedNumber] = []
+    for match in _PARSED_NUM_RE.finditer(text or ""):
+        if match.group("acct") is not None:
+            raw_num = match.group("anum")
+            cur = match.group("acur")
+            suf = match.group("asuf")
+            is_negative = True
+        else:
+            raw_num = match.group("num")
+            cur = match.group("cur")
+            suf = match.group("suf")
+            is_negative = bool(match.group("sign1") or match.group("sign2"))
+
         try:
-            out.append(float(cleaned))
+            val = float(raw_num.replace(",", ""))
         except ValueError:
             continue
+        if is_negative:
+            val = -abs(val)
+
+        scale, mult, suf_unit = _classify_suffix(suf)
+        if suf_unit is not None:
+            unit: NumberUnit = suf_unit
+        elif cur:
+            unit = "currency"
+        else:
+            unit = "none"
+
+        out.append(
+            ParsedNumber(
+                raw_text=match.group(0),
+                raw_value=val,
+                scale=scale,
+                multiplier=mult,
+                normalized_value=val * mult,
+                unit=unit,
+                has_explicit_scale=(mult != 1.0),
+            )
+        )
     return out
+
+
+def parse_expected_number(spec: float | str | ExpectedNumber) -> ExpectedNumber:
+    """Parse a float, numeric string (e.g. ``'$59.3B'``, ``'250 bps'``), or ``ExpectedNumber``."""
+    if isinstance(spec, ExpectedNumber):
+        return spec
+    if isinstance(spec, (int, float)):
+        return ExpectedNumber(value=float(spec))
+    parsed = extract_parsed_numbers(spec)
+    if len(parsed) != 1:
+        raise ValueError(f"Expected exactly one numeric value in {spec!r}, found {len(parsed)}")
+    tok = parsed[0]
+    return ExpectedNumber(
+        value=tok.raw_value,
+        scale=tok.scale if tok.has_explicit_scale else None,
+        unit=tok.unit if tok.unit != "none" else None,
+    )
+
+
+def match_expected_number(
+    target: float | str | ExpectedNumber,
+    candidates: list[ParsedNumber],
+) -> bool:
+    """Return True if any parsed answer number matches ``target`` with scale & unit consistency."""
+    if not candidates:
+        return False
+
+    # Bare float: supports both base-unit matching (59_300_000_000.0 vs "$59.3B")
+    # and legacy unitless mantissa matching (90.0 vs "$90.0 billion") when < 1e5.
+    if isinstance(target, (int, float)) and not isinstance(target, bool):
+        t_val = float(target)
+        base_abs_tol = 0.005 if abs(t_val) < 1.0 else 0.05
+        tol = max(base_abs_tol, abs(t_val) * 0.005)
+        for cand in candidates:
+            if abs(cand.normalized_value - t_val) <= tol:
+                return True
+            if (
+                abs(t_val) < 1e5
+                and cand.has_explicit_scale
+                and cand.unit != "bps"
+                and abs(cand.raw_value - t_val) <= tol
+            ):
+                return True
+        return False
+
+    exp = parse_expected_number(target)
+    scale_mult = SCALE_MULTIPLIERS[exp.scale or "raw"]
+    target_norm = exp.value * scale_mult
+    base_abs_tol = 0.005 if abs(exp.value) < 1.0 else exp.abs_tol
+    tol = max(base_abs_tol * scale_mult, abs(target_norm) * exp.rel_tol)
+
+    for cand in candidates:
+        if exp.unit == "percent":
+            if cand.unit == "bps":
+                if abs((cand.raw_value / 100.0) - exp.value) <= tol:
+                    return True
+                continue
+            if cand.unit not in {"percent", "none"} or cand.has_explicit_scale:
+                continue
+        elif exp.unit == "bps":
+            if cand.unit == "percent":
+                if abs((cand.raw_value * 100.0) - exp.value) <= tol:
+                    return True
+                continue
+            if cand.unit not in {"bps", "none"} or cand.has_explicit_scale:
+                continue
+        elif exp.unit == "currency":
+            if cand.unit in {"percent", "bps", "ratio"}:
+                continue
+        elif exp.unit == "ratio" and (
+            cand.unit not in {"ratio", "none"} or cand.has_explicit_scale
+        ):
+            continue
+
+        if abs(cand.normalized_value - target_norm) <= tol:
+            return True
+    return False
 
 
 def score_agent_item(
     golden: GoldenQuery,
     response: AnalystResponse,
 ) -> AgentEvalItemResult:
-    """Compute per-query citation, numeric, fact, trajectory, and abstention scores."""
+    """Compute per-query citation, scale-aware numeric, fact, trajectory, and abstention scores."""
     expected_docs = set(golden.expected_doc_ids)
     cited_docs = {c.doc_id for c in response.citations if c.doc_id}
 
@@ -55,12 +234,10 @@ def score_agent_item(
 
     numeric_acc: float | None = None
     if golden.expected_numbers:
-        found_vals = _extract_answer_floats(response.answer)
-        matched_nums = 0
-        for target in golden.expected_numbers:
-            tol = max(0.05, abs(target) * 0.005)
-            if any(abs(v - target) <= tol for v in found_vals):
-                matched_nums += 1
+        parsed_vals = extract_parsed_numbers(response.answer)
+        matched_nums = sum(
+            1 for target in golden.expected_numbers if match_expected_number(target, parsed_vals)
+        )
         numeric_acc = matched_nums / len(golden.expected_numbers)
 
     fact_cov: float | None = None

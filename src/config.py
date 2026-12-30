@@ -194,6 +194,7 @@ class VectorStoreConfig(BaseModel):
     bm25_k1: float = 1.5
     bm25_b: float = 0.75
     bm25_title_boost: float = 1.5
+    bm25_query_stem_weight: float = Field(default=0.55, ge=0.0, le=1.0)
     bm25_avg_doc_len_drift_threshold: float = 0.25
     store_bm25_in_parent_store: bool = True
     sqlite_vacuum_after_reset: bool = False
@@ -204,14 +205,19 @@ class RerankerConfig(BaseModel):
     provider: Literal["azure_llm", "cross_encoder", "lexical", "none"] = "azure_llm"
     model_name: str = "gpt-4o-mini"
     candidate_limit: int = 20
+    max_passage_chars: int = Field(default=2400, ge=100)
     pre_rerank_max_chunks_per_doc: int = 4
     final_top_k: int = 5
     max_chunks_per_doc: int = 2
     neighbor_window: int = 0
+    min_relevance_score: float = Field(default=0.0, ge=0.0, le=1.0)
+    score_drop_ratio: float = Field(default=0.0, ge=0.0, lt=1.0)
+    min_keep_top_k: int = Field(default=1, ge=0)
 
 
 class QueryOptimizerConfig(BaseModel):
     enable_rewriting: bool = True
+    preserve_raw_query: bool = True
     enable_hyde: bool = False
     enable_multi_query: bool = False
     multi_query_count: int = 3
@@ -256,6 +262,7 @@ class GraphConfig(BaseModel):
     max_subgraph_edges: int = 40
     graph_coarse_top_k: int = 50
     graph_rrf_weight: float = 0.6
+    local_window_chars: int = Field(default=1000, ge=200)
     community_resolutions: list[float] = Field(default_factory=lambda: [1.0, 2.0])
     community_min_size: int = 3
     global_top_communities: int = 6
@@ -268,6 +275,8 @@ class EvaluationConfig(BaseModel):
     recall_ks: list[int] = Field(default_factory=lambda: [5, 10, 50, 100])
     hit_rate_ks: list[int] = Field(default_factory=lambda: [1, 3, 5, 10])
     ndcg_k: int = 10
+    bootstrap_resamples: int = 1000
+    bootstrap_seed: int = 42
 
 
 class AppConfig(BaseModel):

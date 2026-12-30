@@ -21,6 +21,7 @@ from scripts.eval_diff import compare_eval_reports, format_eval_diff_markdown
 from src.config import PROJECT_ROOT, load_config
 from src.evaluation.metrics import compute_eval_report, load_golden_dataset
 from src.pipeline import EnterpriseRAGPipeline
+from src.schemas import RetrievalResult
 
 DEFAULT_MODES = ["dense", "sparse", "hybrid", "hybrid_rerank", "hybrid_graph_rerank"]
 
@@ -83,6 +84,7 @@ def run_ci_eval(
 
             for mode in eval_modes:
                 ranked_lists: list[list[str]] = []
+                results_lists: list[list[RetrievalResult]] = []
                 traces = []
                 latencies: list[float] = []
                 for gq in queries:
@@ -98,6 +100,7 @@ def run_ci_eval(
                     )
                     latencies.append((time.perf_counter() - t0) * 1000)
                     ranked_lists.append([h.doc_id for h in hits])
+                    results_lists.append(hits)
                     traces.append(trace)
 
                 report, bad_cases = compute_eval_report(
@@ -109,6 +112,7 @@ def run_ci_eval(
                     hit_rate_ks=config.evaluation.hit_rate_ks,
                     ndcg_k=config.evaluation.ndcg_k,
                     latencies_ms=latencies,
+                    ranked_results=results_lists,
                 )
                 reports[mode] = report.model_dump(mode="json")
                 if mode == eval_modes[-1]:
@@ -166,11 +170,14 @@ def main(argv: list[str] | None = None) -> int:
     if args.baseline.exists():
         baseline = json.loads(args.baseline.read_text(encoding="utf-8"))
 
+    eval_cfg = load_config().evaluation
     diff = compare_eval_reports(
         current,
         baseline,
         tolerance=args.tolerance,
         bad_case_details=bad_cases,
+        n_boot=eval_cfg.bootstrap_resamples,
+        seed=eval_cfg.bootstrap_seed,
     )
     md = format_eval_diff_markdown(diff, title="RAG Offline CI Eval-Diff Gate (Synthetic Corpus)")
     print(md)

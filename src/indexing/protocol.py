@@ -56,6 +56,7 @@ class HybridVectorStore(Protocol):
         query_text: str,
         top_k: int = 100,
         filters: RetrievalFilter | None = None,
+        extra_sparse_query: str | None = None,
     ) -> list[dict[str, Any]]: ...
 
     def search_hybrid(
@@ -64,6 +65,7 @@ class HybridVectorStore(Protocol):
         query_text: str,
         top_k: int = 100,
         filters: RetrievalFilter | None = None,
+        extra_sparse_query: str | None = None,
     ) -> list[dict[str, Any]]: ...
 
     def search_grouped(
@@ -74,6 +76,7 @@ class HybridVectorStore(Protocol):
         group_size: int = 2,
         limit: int = 20,
         filters: RetrievalFilter | None = None,
+        extra_sparse_query: str | None = None,
     ) -> list[dict[str, Any]]: ...
 
     def begin_staged_collection(self) -> str: ...

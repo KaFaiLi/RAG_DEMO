@@ -895,13 +895,23 @@ class QdrantHybridStore:
         )
         return [self._point_to_hit(pt) for pt in resp.points]
 
+    def _encode_sparse_query(
+        self,
+        query_text: str,
+        extra_sparse_query: str | None = None,
+    ) -> dict[int, float]:
+        if extra_sparse_query and extra_sparse_query.strip():
+            return self.bm25.encode_query_texts([query_text, extra_sparse_query])
+        return self.bm25.encode_query(query_text)
+
     def search_sparse(
         self,
         query_text: str,
         top_k: int = 100,
         filters: RetrievalFilter | None = None,
+        extra_sparse_query: str | None = None,
     ) -> list[dict[str, Any]]:
-        sparse_map = self.bm25.encode_query(query_text)
+        sparse_map = self._encode_sparse_query(query_text, extra_sparse_query=extra_sparse_query)
         if not sparse_map:
             return []
         q_filter = build_qdrant_filter(filters)
@@ -926,11 +936,13 @@ class QdrantHybridStore:
         query_text: str,
         top_k: int = 100,
         filters: RetrievalFilter | None = None,
+        extra_sparse_query: str | None = None,
     ) -> list[dict[str, Any]]:
         """Single-request Qdrant Query API hybrid search (prefetch dense + sparse -> RRF/DBSF)."""
-        sparse_map = self.bm25.encode_query(query_text)
+        sparse_map = self._encode_sparse_query(query_text, extra_sparse_query=extra_sparse_query)
         if not sparse_map:
-            return self.search_dense(query_vector=query_vector, top_k=top_k, filters=filters)
+            dense_hits = self.search_dense(query_vector=query_vector, top_k=top_k, filters=filters)
+            return [{**h, "fusion_source": "dense_fallback"} for h in dense_hits]
 
         q_filter = build_qdrant_filter(filters)
         indices = list(sparse_map.keys())
@@ -962,7 +974,8 @@ class QdrantHybridStore:
                 with_payload=True,
             ),
         )
-        return [self._point_to_hit(pt) for pt in resp.points]
+        fusion_tag = f"native_{self.config.fusion_mode}"
+        return [{**self._point_to_hit(pt), "fusion_source": fusion_tag} for pt in resp.points]
 
     def search_grouped(
         self,
@@ -972,6 +985,7 @@ class QdrantHybridStore:
         group_size: int = 2,
         limit: int = 20,
         filters: RetrievalFilter | None = None,
+        extra_sparse_query: str | None = None,
     ) -> list[dict[str, Any]]:
         """Run server/native grouped search capped at ``group_size`` chunks per ``doc_id``."""
         effective_mode = "hybrid" if mode == "hybrid_rerank" else mode
@@ -979,9 +993,12 @@ class QdrantHybridStore:
             raise ValueError(f"Unsupported grouped search mode: {mode}")
 
         q_filter = build_qdrant_filter(filters)
+        fusion_tag: str | None = None
 
         if effective_mode == "sparse":
-            sparse_map = self.bm25.encode_query(query_text)
+            sparse_map = self._encode_sparse_query(
+                query_text, extra_sparse_query=extra_sparse_query
+            )
             if not sparse_map:
                 return []
             indices = list(sparse_map.keys())
@@ -1019,9 +1036,11 @@ class QdrantHybridStore:
         else:
             if query_vector is None:
                 raise ValueError("query_vector is required for hybrid grouped search")
-            sparse_map = self.bm25.encode_query(query_text)
+            sparse_map = self._encode_sparse_query(
+                query_text, extra_sparse_query=extra_sparse_query
+            )
             if not sparse_map:
-                return self.search_grouped(
+                dense_hits = self.search_grouped(
                     query_vector=query_vector,
                     query_text=query_text,
                     mode="dense",
@@ -1029,6 +1048,7 @@ class QdrantHybridStore:
                     limit=limit,
                     filters=filters,
                 )
+                return [{**h, "fusion_source": "dense_fallback"} for h in dense_hits]
             indices = list(sparse_map.keys())
             values = [float(sparse_map[i]) for i in indices]
             prefetch_limit = max(limit * group_size * 2, self.config.coarse_top_k)
@@ -1059,11 +1079,15 @@ class QdrantHybridStore:
                     with_payload=True,
                 ),
             )
+            fusion_tag = f"native_{self.config.fusion_mode}"
 
         hits: list[dict[str, Any]] = []
         for group in resp.groups:
             for pt in group.hits:
-                hits.append(self._point_to_hit(pt))
+                hit = self._point_to_hit(pt)
+                if fusion_tag is not None:
+                    hit["fusion_source"] = fusion_tag
+                hits.append(hit)
         return hits
 
     def collection_exists(self) -> bool:

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import re
 
 from langchain_core.language_models.chat_models import BaseChatModel
 from langchain_core.prompts import ChatPromptTemplate
@@ -13,8 +14,51 @@ from src.config import QueryOptimizerConfig
 logger = logging.getLogger(__name__)
 
 
+def normalize_query_key(query: str) -> str:
+    """Normalize whitespace and casing for query equivalence & deduplication checks."""
+    return re.sub(r"\s+", " ", query.strip()).lower()
+
+
+def queries_equivalent(first: str, second: str) -> bool:
+    """Return True when two query strings differ only by outer/inner whitespace or casing."""
+    return normalize_query_key(first) == normalize_query_key(second)
+
+
+def _dedupe_queries(anchor: str, extras: list[str], max_total: int) -> list[str]:
+    """Build an order-preserving deduplicated query list anchored on ``anchor``."""
+    anchor_clean = anchor.strip()
+    deduped = [anchor_clean] if anchor_clean else []
+    seen = {normalize_query_key(anchor_clean)} if anchor_clean else set()
+    for q in extras:
+        q_clean = q.strip().strip('"').strip("'")
+        key = normalize_query_key(q_clean)
+        if q_clean and key not in seen:
+            deduped.append(q_clean)
+            seen.add(key)
+        if len(deduped) >= max_total:
+            break
+    return deduped
+
+
 class _MultiQueryOutput(BaseModel):
     queries: list[str] = Field(description="2 to 4 distinct search sub-queries")
+
+
+class _CombinedQueryOptimizationOutput(BaseModel):
+    rewritten_query: str = Field(
+        description=(
+            "Rewritten self-contained financial search query preserving exact tickers, "
+            "company names, filing/regulatory codes, and financial metrics"
+        )
+    )
+    sub_queries: list[str] = Field(
+        default_factory=list,
+        description="Distinct complementary search sub-queries covering different aspects or document types",
+    )
+    hyde_passage: str | None = Field(
+        default=None,
+        description="Concise 80-120 word hypothetical financial passage (only when requested, else null)",
+    )
 
 
 class QueryOptimizer:
@@ -43,8 +87,8 @@ class QueryOptimizer:
                     f"Today's reference date is {self.config.reference_date}. "
                     "Resolve relative date phrases (e.g., 'last quarter', '上季度', 'latest FY') "
                     "into explicit dates/fiscal periods when possible using context. "
-                    "Keep tickers, company names, and exact financial metrics intact. "
-                    "Return ONLY the rewritten search query string with no explanation.",
+                    "Keep tickers, company names, filing/regulatory codes, and exact financial "
+                    "metrics intact. Return ONLY the rewritten search query string with no explanation.",
                 ),
                 (
                     "human",
@@ -107,19 +151,111 @@ class QueryOptimizer:
             structured = self.llm.with_structured_output(_MultiQueryOutput)
             out = (prompt | structured).invoke({"query": query})
             if isinstance(out, _MultiQueryOutput) and out.queries:
-                deduped = [query]
-                for q in out.queries:
-                    q_clean = q.strip()
-                    if q_clean and q_clean not in deduped:
-                        deduped.append(q_clean)
-                return deduped[: self.config.multi_query_count + 1]
+                return _dedupe_queries(
+                    query,
+                    out.queries,
+                    max_total=self.config.multi_query_count + 1,
+                )
         except Exception as exc:
             logger.warning("Multi-query expansion failed; using base query: %s", exc)
         return [query]
 
+    def _optimize_combined(
+        self,
+        query: str,
+        chat_history: str = "",
+    ) -> tuple[str, list[str], str | None]:
+        """Run multi-stage query optimization in a single structured LLM call."""
+        assert self.llm is not None
+        instructions: list[str] = [
+            "You optimize user questions for enterprise financial document retrieval.",
+            f"Today's reference date is {self.config.reference_date}.",
+        ]
+        if self.config.enable_rewriting:
+            instructions.append(
+                "1. rewritten_query: Resolve relative date phrases (e.g., 'last quarter', "
+                "'上季度', 'latest FY') and conversation pronouns into explicit dates, fiscal "
+                "periods, and entities. Keep tickers, company names, filing/regulatory codes, "
+                "and exact financial metrics intact."
+            )
+        else:
+            instructions.append(
+                "1. rewritten_query: Return the original query verbatim without modification."
+            )
+
+        if self.config.enable_multi_query:
+            instructions.append(
+                f"2. sub_queries: Decompose the query into {self.config.multi_query_count} "
+                "distinct, concise search sub-queries covering complementary aspects, synonyms, "
+                "or target documents (tables, slides, filings, memos)."
+            )
+        else:
+            instructions.append("2. sub_queries: Return an empty list [].")
+
+        if self.config.enable_hyde:
+            instructions.append(
+                "3. hyde_passage: Write a concise, factual-sounding 80-120 word excerpt from "
+                "an annual report, earnings deck, or filing that directly answers the question."
+            )
+        else:
+            instructions.append("3. hyde_passage: Return null.")
+
+        prompt = ChatPromptTemplate.from_messages(
+            [
+                ("system", "\n".join(instructions)),
+                ("human", "Conversation context:\n{history}\n\nOriginal query: {query}"),
+            ]
+        )
+        try:
+            structured = self.llm.with_structured_output(_CombinedQueryOptimizationOutput)
+            out = (prompt | structured).invoke(
+                {"history": chat_history or "(none)", "query": query}
+            )
+            if isinstance(out, _CombinedQueryOptimizationOutput):
+                cleaned_rewritten = out.rewritten_query.strip().strip('"').strip("'")
+                rewritten = (cleaned_rewritten or query) if self.config.enable_rewriting else query
+                sub_queries = (
+                    _dedupe_queries(
+                        rewritten,
+                        out.sub_queries,
+                        max_total=self.config.multi_query_count + 1,
+                    )
+                    if self.config.enable_multi_query
+                    else [rewritten]
+                )
+                hyde_doc = (
+                    (out.hyde_passage.strip() or None)
+                    if (self.config.enable_hyde and out.hyde_passage)
+                    else None
+                )
+                return rewritten, sub_queries, hyde_doc
+        except Exception as exc:
+            logger.warning(
+                "Combined query optimization failed; falling back to original query: %s", exc
+            )
+        return query, [query], None
+
     def optimize(self, query: str, chat_history: str = "") -> tuple[str, list[str], str | None]:
-        """Return ``(rewritten_query, search_queries, hyde_document)``."""
-        rewritten = self.rewrite_query(query, chat_history=chat_history)
-        sub_queries = self.expand_multi_query(rewritten)
-        hyde_doc = self.generate_hyde(rewritten)
-        return rewritten, sub_queries, hyde_doc
+        """Return ``(rewritten_query, search_queries, hyde_document)``.
+
+        Uses a single structured LLM call whenever two or more optimization stages are enabled.
+        """
+        if self.llm is None or self.is_mock:
+            return query, [query], None
+
+        active_stages = (
+            int(self.config.enable_rewriting)
+            + int(self.config.enable_multi_query)
+            + int(self.config.enable_hyde)
+        )
+        if active_stages == 0:
+            return query, [query], None
+        if active_stages >= 2:
+            return self._optimize_combined(query, chat_history=chat_history)
+
+        if self.config.enable_rewriting:
+            rewritten = self.rewrite_query(query, chat_history=chat_history)
+            return rewritten, [rewritten], None
+        if self.config.enable_multi_query:
+            return query, self.expand_multi_query(query), None
+        return query, [query], self.generate_hyde(query)

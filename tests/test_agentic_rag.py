@@ -9,6 +9,7 @@ from pathlib import Path
 from typing import Any
 
 import openpyxl
+import pytest
 from langchain_core.callbacks import CallbackManagerForLLMRun
 from langchain_core.language_models.chat_models import BaseChatModel
 from langchain_core.messages import AIMessage, BaseMessage
@@ -27,10 +28,20 @@ from src.agent import (
     verify_response,
 )
 from src.config import AppConfig, load_config
-from src.evaluation.agent_metrics import compute_agent_eval_report, save_agent_eval_report
+from src.evaluation.agent_metrics import (
+    compute_agent_eval_report,
+    extract_parsed_numbers,
+    match_expected_number,
+    save_agent_eval_report,
+    score_agent_item,
+)
 from src.pipeline import EnterpriseRAGPipeline
 from src.schemas import (
+    AgentTrace,
+    AnalystResponse,
     DocumentMetadata,
+    EvidenceItem,
+    ExpectedNumber,
     GoldenQuery,
     ImageAsset,
     ParentChunk,
@@ -950,3 +961,102 @@ def test_agent_eval_metrics_and_abstention(tmp_path: Path) -> None:
         assert out_path.exists()
     finally:
         pipeline.close()
+
+
+def test_scale_and_unit_aware_numeric_accuracy() -> None:
+    # $59.3 million must NOT match expected 59.3 billion (in any form)
+    parsed_million = extract_parsed_numbers("Microsoft Cloud revenue was $59.3 million in FY26 Q4.")
+    assert match_expected_number("$59.3B", parsed_million) is False
+    assert (
+        match_expected_number(
+            ExpectedNumber(value=59.3, scale="billion", unit="currency"),
+            parsed_million,
+        )
+        is False
+    )
+    assert match_expected_number(59_300_000_000.0, parsed_million) is False
+
+    # Equivalent representations of $59.3B MUST match
+    for expr in (
+        "Revenue reached $59.3 billion.",
+        "Revenue reached US$59.3bn.",
+        "Revenue reached $59.3B.",
+        "Revenue reached $59,300 million.",
+        "Revenue reached $59,300,000,000.",
+    ):
+        parsed = extract_parsed_numbers(expr)
+        assert match_expected_number("$59.3B", parsed) is True, expr
+        assert match_expected_number(59_300_000_000.0, parsed) is True, expr
+        assert (
+            match_expected_number(
+                ExpectedNumber(value=59.3, scale="billion", unit="currency"),
+                parsed,
+            )
+            is True
+        ), expr
+
+    # Unscaled bare 59.3 or 59.3% must NOT match $59.3B
+    assert match_expected_number("$59.3B", extract_parsed_numbers("Margin was 59.3%.")) is False
+    assert match_expected_number("$59.3B", extract_parsed_numbers("Value was 59.3.")) is False
+
+    # Basis points <-> percent conversion and currency/scale rejection
+    assert match_expected_number("2.5%", extract_parsed_numbers("Spread widened 250 bps.")) is True
+    assert (
+        match_expected_number("250 bps", extract_parsed_numbers("Spread widened 2.5 percent."))
+        is True
+    )
+    assert (
+        match_expected_number("2.5%", extract_parsed_numbers("Assets totaled $2.5 billion."))
+        is False
+    )
+
+    # Thousands, accounting negatives, and tight sub-1% tolerance
+    assert match_expected_number("$250k", extract_parsed_numbers("Fee was $250,000.")) is True
+    assert (
+        match_expected_number("-$12.4B", extract_parsed_numbers("Net loss was ($12.4 billion)."))
+        is True
+    )
+    assert (
+        match_expected_number("0.12%", extract_parsed_numbers("Delinquency stood at 0.16%."))
+        is False
+    )
+    assert (
+        match_expected_number("0.12%", extract_parsed_numbers("Delinquency stood at 0.12%."))
+        is True
+    )
+
+    # CJK ten-thousand (萬/万 = 1e4) & hundred-million (億/亿 = 1e8) exact roundtrip & cross-scale
+    assert match_expected_number("593億", extract_parsed_numbers("營收達 593億")) is True
+    assert match_expected_number("593億", extract_parsed_numbers("Revenue reached 59.3B")) is True
+    assert match_expected_number("593萬", extract_parsed_numbers("593億")) is False
+    assert match_expected_number("$59.3B", extract_parsed_numbers("營收達 $593億")) is True
+
+    # Legacy bare-float golden schema still matches displayed mantissa
+    assert match_expected_number(90.0, extract_parsed_numbers("Revenue was $90.0 billion.")) is True
+
+    # End-to-end score_agent_item rejects wrong scale ($59.3M vs expected $59.3B)
+    gq = GoldenQuery(
+        query_id="q_scale",
+        query="What was Microsoft Cloud revenue?",
+        expected_doc_ids=["msft_q4"],
+        expected_numbers=["$59.3B", "27%"],
+    )
+    ev = EvidenceItem(
+        eid="E1",
+        doc_id="msft_q4",
+        citation="[msft_q4]",
+        excerpt="Microsoft Cloud revenue was $59.3 billion, up 27%.",
+        source_tool="search_financial_documents",
+    )
+    bad_resp = AnalystResponse(
+        answer="Microsoft Cloud revenue was $59.3 million, up 27% [E1].",
+        citations=[ev],
+        trace=AgentTrace(route="fast_rag"),
+    )
+    good_resp = AnalystResponse(
+        answer="Microsoft Cloud revenue was $59,300 million, up 2700 bps [E1].",
+        citations=[ev],
+        trace=AgentTrace(route="fast_rag"),
+    )
+    assert score_agent_item(gq, bad_resp).numeric_accuracy == pytest.approx(0.5)
+    assert score_agent_item(gq, good_resp).numeric_accuracy == pytest.approx(1.0)

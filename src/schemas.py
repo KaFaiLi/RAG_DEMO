@@ -183,6 +183,13 @@ class SearchTrace(BaseModel):
     graph_entities: list[str] = Field(default_factory=list)
     rrf_top10: list[str] = Field(default_factory=list)
     rerank_top10: list[str] = Field(default_factory=list)
+    dense_doc_ids: list[str] = Field(default_factory=list)
+    sparse_doc_ids: list[str] = Field(default_factory=list)
+    graph_doc_ids: list[str] = Field(default_factory=list)
+    rrf_doc_ids: list[str] = Field(default_factory=list)
+    pre_rerank_doc_ids: list[str] = Field(default_factory=list)
+    rerank_doc_ids: list[str] = Field(default_factory=list)
+    rerank_applied: bool = False
     timings_ms: dict[str, float] = Field(default_factory=dict)
 
 
@@ -197,18 +204,46 @@ class DedupReport(BaseModel):
     duplicate_pairs: list[dict[str, Any]] = Field(default_factory=list)
 
 
+NumberUnit = Literal["none", "currency", "percent", "bps", "ratio"]
+NumberScale = Literal[
+    "raw", "thousand", "ten_thousand", "million", "hundred_million", "billion", "trillion"
+]
+
+
+class ExpectedPassage(BaseModel):
+    """Chunk/location-level relevance target grounded in document metadata and text."""
+
+    doc_id: str
+    section: str | None = None
+    sheet_name: str | None = None
+    page_num: int | None = None
+    slide_num: int | None = None
+    must_contain: list[str] = Field(default_factory=list)
+
+
+class ExpectedNumber(BaseModel):
+    """Scale- and unit-aware numeric assertion for agentic evaluation."""
+
+    value: float
+    scale: NumberScale | None = None
+    unit: NumberUnit | None = None
+    rel_tol: float = Field(default=0.005, ge=0.0)
+    abs_tol: float = Field(default=0.05, ge=0.0)
+
+
 class GoldenQuery(BaseModel):
     """Offline evaluation item grounded in the indexed corpus."""
 
     query_id: str
     query: str
     expected_doc_ids: list[str]
+    expected_passages: list[ExpectedPassage] = Field(default_factory=list)
     relevance_grades: dict[str, int] = Field(default_factory=dict)
     filters: RetrievalFilter | None = None
     tags: list[str] = Field(default_factory=list)
     notes: str | None = None
     expected_answer_facts: list[str] = Field(default_factory=list)
-    expected_numbers: list[float] = Field(default_factory=list)
+    expected_numbers: list[float | str | ExpectedNumber] = Field(default_factory=list)
     expected_tools: list[str] = Field(default_factory=list)
     unanswerable: bool = False
 
@@ -226,7 +261,49 @@ class BadCaseRecord(BaseModel):
     graph_top10: list[str] = Field(default_factory=list)
     rrf_top10: list[str] = Field(default_factory=list)
     rerank_top10: list[str] = Field(default_factory=list)
+    stage_ranks: dict[str, int | None] = Field(default_factory=dict)
     failure_stage: str = "unknown"
+
+
+class QueryEvalMetrics(BaseModel):
+    """Per-query metric snapshot enabling paired bootstrap significance tests in eval_diff."""
+
+    query_id: str
+    hr_at_1: float
+    hr_at_5: float
+    recall_at_5: float
+    mrr: float
+    ndcg_at_10: float
+    passage_hr_at_5: float | None = None
+    passage_recall_at_5: float | None = None
+    passage_mrr: float | None = None
+    tags: list[str] = Field(default_factory=list)
+
+
+class SliceMetrics(BaseModel):
+    """Per-tag/category stratified retrieval metric summary."""
+
+    tag: str
+    query_count: int
+    hit_rate_at_5: float
+    recall_at_5: float
+    mrr: float
+    ndcg_at_10: float
+    passage_hit_rate_at_5: float | None = None
+    passage_recall_at_5: float | None = None
+    passage_mrr: float | None = None
+
+
+class BootstrapCI(BaseModel):
+    """Deterministic paired bootstrap confidence interval for a per-query metric delta."""
+
+    mean_delta: float
+    ci_low: float
+    ci_high: float
+    p_value: float
+    n_queries: int
+    n_boot: int = 1000
+    significant: bool = False
 
 
 class EvalReport(BaseModel):
@@ -239,6 +316,12 @@ class EvalReport(BaseModel):
     hit_rate_at_k: dict[str, float]
     mrr: float
     ndcg_at_10: float
+    passage_query_count: int = 0
+    passage_hit_rate_at_k: dict[str, float] = Field(default_factory=dict)
+    passage_recall_at_k: dict[str, float] = Field(default_factory=dict)
+    passage_mrr: float | None = None
+    slice_metrics: dict[str, SliceMetrics] = Field(default_factory=dict)
+    per_query_metrics: list[QueryEvalMetrics] = Field(default_factory=list)
     bad_case_count: int
     avg_latency_ms: float = 0.0
 

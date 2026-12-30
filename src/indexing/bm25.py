@@ -368,14 +368,14 @@ def _light_stem(word: str) -> str | None:
     return None
 
 
-def _emit_word_and_stem(word: str, out: list[str]) -> None:
+def _emit_word_and_stem(word: str, out: list[tuple[str, bool]]) -> None:
     cleaned = word.strip("._")
     if len(cleaned) < 2 or cleaned in _STOPWORDS:
         return
-    out.append(cleaned)
+    out.append((cleaned, False))
     stem = _light_stem(cleaned)
     if stem and stem != cleaned and len(stem) >= 3 and stem not in _STOPWORDS:
-        out.append(stem)
+        out.append((stem, True))
 
 
 def strip_citation_prefix(text: str) -> str:
@@ -384,24 +384,24 @@ def strip_citation_prefix(text: str) -> str:
     return stripped if stripped.strip() else text
 
 
-def tokenize_for_bm25(text: str) -> list[str]:
-    """Tokenize mixed English/financial/regulatory/bilingual-CJK text for BM25."""
+def tokenize_for_bm25_typed(text: str) -> list[tuple[str, bool]]:
+    """Tokenize text into ``(token, is_stem)`` pairs where ``is_stem=True`` marks stem expansions."""
     if not text:
         return []
 
     normalized = text.translate(_TRAD_TO_SIMP)
     lower = normalized.lower()
-    tokens: list[str] = []
+    tokens: list[tuple[str, bool]] = []
 
     # 1. Compound financial/regulatory numeric phrases (Tier 1, Pillar 2, Basel 3, Note 14, Scope 1/2/3)
     for kw, nums_blob in _COMPOUND_NUM_RE.findall(lower):
         for num in nums_blob.split("/"):
-            tokens.append(f"{kw}_{num}")
-            tokens.append(f"{kw}{num}")
+            tokens.append((f"{kw}_{num}", False))
+            tokens.append((f"{kw}{num}", False))
     for roman in _BASEL_ROMAN_RE.findall(lower):
         digit = _ROMAN_TO_DIGIT[roman]
-        tokens.append(f"basel_{digit}")
-        tokens.append(f"basel{digit}")
+        tokens.append((f"basel_{digit}", False))
+        tokens.append((f"basel{digit}", False))
 
     # 2. English, financial magnitudes, percentages, acronyms & hyphenated filing/regulatory codes
     for raw in _EN_TOKEN_RE.findall(lower):
@@ -412,35 +412,35 @@ def tokenize_for_bm25(text: str) -> list[str]:
             rest = raw[1:].replace(",", "")
             if rest.endswith("%"):
                 num = rest[:-1]
-                tokens.append(f"{first}{rest}")
-                tokens.append(rest)
+                tokens.append((f"{first}{rest}", False))
+                tokens.append((rest, False))
                 if num:
-                    tokens.append(num)
+                    tokens.append((num, False))
             elif rest[-1] in "kmbt":
                 num = rest[:-1]
-                tokens.append(f"{first}{rest}")
-                tokens.append(rest)
+                tokens.append((f"{first}{rest}", False))
+                tokens.append((rest, False))
                 if num:
-                    tokens.append(f"{first}{num}")
-                    tokens.append(num)
+                    tokens.append((f"{first}{num}", False))
+                    tokens.append((num, False))
             else:
-                tokens.append(f"{first}{rest}")
+                tokens.append((f"{first}{rest}", False))
                 if rest:
-                    tokens.append(rest)
+                    tokens.append((rest, False))
             continue
 
         # Percentages & bare scale magnitudes: 27%, 14.5%, 59.3B, 10K
         if first.isdigit() and raw[-1] in "%kmbt" and "-" not in raw and "/" not in raw:
             clean = raw.replace(",", "")
             num = clean[:-1]
-            tokens.append(clean)
+            tokens.append((clean, False))
             if num and (raw[-1] == "%" or len(num) >= 2 or "." in num):
-                tokens.append(num)
+                tokens.append((num, False))
             continue
 
         # Ampersand & slash financial acronyms: r&d, m&a, s&p, p&l, q&a, p/e, d/e, ev/ebitda
         if "&" in raw and "/" not in raw:
-            tokens.append(raw)
+            tokens.append((raw, False))
             for part in raw.split("&"):
                 if len(part) >= 3:
                     _emit_word_and_stem(part, tokens)
@@ -449,7 +449,7 @@ def tokenize_for_bm25(text: str) -> list[str]:
         if "/" in raw:
             parts = [p for p in raw.split("/") if p]
             if len(raw) <= 16 and not all(p.isdigit() for p in parts):
-                tokens.append(raw)
+                tokens.append((raw, False))
             for part in parts:
                 _emit_word_and_stem(part, tokens)
             continue
@@ -457,24 +457,24 @@ def tokenize_for_bm25(text: str) -> list[str]:
         # Hyphenated regulatory/filing codes & terms: ca-g-5, or-2, lm-2, cg-1, 10-k, 10-q, non-gaap
         if "-" in raw:
             parts = [p for p in raw.split("-") if p]
-            tokens.append(raw)
+            tokens.append((raw, False))
             joined = "".join(parts)
             if 2 <= len(joined) <= 16 and joined != raw and not all(p.isdigit() for p in parts):
-                tokens.append(joined)
+                tokens.append((joined, False))
             for part in parts:
                 _emit_word_and_stem(part, tokens)
             # Attach single-letter + digit sub-parts (e.g., ca-g-5 -> g5) when >2 parts
             if len(parts) > 2:
                 for i in range(len(parts) - 1):
                     if len(parts[i]) == 1 and parts[i].isalpha() and parts[i + 1].isdigit():
-                        tokens.append(f"{parts[i]}{parts[i + 1]}")
+                        tokens.append((f"{parts[i]}{parts[i + 1]}", False))
             continue
 
         # Plain / comma / decimal numbers: 1,250 -> 1250, 59.3 -> 59.3
         if first.isdigit() and all(ch.isdigit() or ch in ",." for ch in raw):
             clean = raw.replace(",", "").strip(".")
             if len(clean) >= 2:
-                tokens.append(clean)
+                tokens.append((clean, False))
             continue
 
         # Standard words / identifiers (surface + light stem)
@@ -483,11 +483,16 @@ def tokenize_for_bm25(text: str) -> list[str]:
     # 3. CJK unigrams AND bigrams after Traditional->Simplified normalization
     for seq in _CJK_SEQ_RE.findall(normalized):
         for ch in seq:
-            tokens.append(ch)
+            tokens.append((ch, False))
         for i in range(len(seq) - 1):
-            tokens.append(seq[i : i + 2])
+            tokens.append((seq[i : i + 2], False))
 
     return tokens
+
+
+def tokenize_for_bm25(text: str) -> list[str]:
+    """Tokenize mixed English/financial/regulatory/bilingual-CJK text for BM25."""
+    return [tok for tok, _ in tokenize_for_bm25_typed(text)]
 
 
 def hash_term(term: str) -> int:
@@ -504,23 +509,41 @@ class BM25SparseEncoder:
     """
 
     DEFAULT_AVG_DOC_LEN: float = 128.0
+    DEFAULT_QUERY_STEM_WEIGHT: float = 0.55
 
-    def __init__(self, k1: float = 1.5, b: float = 0.75) -> None:
+    def __init__(
+        self,
+        k1: float = 1.5,
+        b: float = 0.75,
+        query_stem_weight: float = DEFAULT_QUERY_STEM_WEIGHT,
+    ) -> None:
         self.k1 = k1
         self.b = b
+        self.query_stem_weight = float(query_stem_weight)
         self.doc_token_stats: dict[str, tuple[int, int]] = {}
         self.num_docs: int = 0
         self.avg_doc_len: float = self.DEFAULT_AVG_DOC_LEN
         self.baseline_avg_doc_len: float | None = None
 
-    def sync_hyperparams(self, k1: float, b: float) -> None:
-        """Apply updated ``k1`` / ``b`` hyperparameters from config."""
+    def sync_hyperparams(
+        self,
+        k1: float,
+        b: float,
+        query_stem_weight: float | None = None,
+    ) -> None:
+        """Apply updated ``k1`` / ``b`` / ``query_stem_weight`` hyperparameters from config."""
         self.k1 = float(k1)
         self.b = float(b)
+        if query_stem_weight is not None:
+            self.query_stem_weight = float(query_stem_weight)
 
     def clone(self) -> BM25SparseEncoder:
         """Return an isolated copy so staged/incremental rebuilds never mutate live state on error."""
-        copy = BM25SparseEncoder(k1=self.k1, b=self.b)
+        copy = BM25SparseEncoder(
+            k1=self.k1,
+            b=self.b,
+            query_stem_weight=self.query_stem_weight,
+        )
         copy.doc_token_stats = dict(self.doc_token_stats)
         copy.num_docs = self.num_docs
         copy.avg_doc_len = self.avg_doc_len
@@ -617,19 +640,72 @@ class BM25SparseEncoder:
                 vec[idx] = round(weight, 5)
         return vec
 
-    def encode_query(self, query: str) -> dict[int, float]:
-        """Compute pure query term weights ``1 + ln(tf)`` (IDF applied by Qdrant Modifier.IDF)."""
-        tokens = tokenize_for_bm25(query)
-        if not tokens:
+    def encode_query(
+        self,
+        query: str,
+        stem_weight: float | None = None,
+    ) -> dict[int, float]:
+        """Compute asymmetric query term weights (IDF applied by Qdrant Modifier.IDF).
+
+        Surface tokens receive full ``1 + ln(tf)`` weight while stem-only expansions receive
+        ``stem_weight * (1 + ln(tf))`` so inflected English words do not outweigh unstemmable
+        financial tickers, acronyms, and regulatory codes (e.g., ``CET1``, ``EBITDA``, ``LCR``).
+        """
+        effective_stem_weight = (
+            self.query_stem_weight if stem_weight is None else float(stem_weight)
+        )
+        typed_tokens = tokenize_for_bm25_typed(query)
+        if not typed_tokens:
             return {}
-        tf_counts = Counter(tokens)
+
+        surface_tf: Counter[str] = Counter()
+        stem_tf: Counter[str] = Counter()
+        for term, is_stem in typed_tokens:
+            if is_stem:
+                stem_tf[term] += 1
+            else:
+                surface_tf[term] += 1
+
         vec: dict[int, float] = {}
-        for term, tf in tf_counts.items():
+        for term, tf in surface_tf.items():
             idx = hash_term(term)
             weight = 1.0 + math.log(tf)
             if weight > 0.0:
                 vec[idx] = vec.get(idx, 0.0) + weight
+
+        if effective_stem_weight > 0.0:
+            for term, tf in stem_tf.items():
+                if term in surface_tf:
+                    continue
+                idx = hash_term(term)
+                weight = effective_stem_weight * (1.0 + math.log(tf))
+                if weight > 0.0:
+                    vec[idx] = vec.get(idx, 0.0) + weight
+
         return {idx: round(w, 5) for idx, w in vec.items() if w > 0.0}
+
+    def encode_query_texts(
+        self,
+        queries: list[str],
+        stem_weight: float | None = None,
+    ) -> dict[int, float]:
+        """Merge multiple query strings via elementwise max without double-counting shared terms."""
+        merged: dict[int, float] = {}
+        seen: set[str] = set()
+        for q in queries:
+            cleaned = q.strip()
+            if not cleaned:
+                continue
+            key = cleaned.lower()
+            if key in seen:
+                continue
+            seen.add(key)
+            q_vec = self.encode_query(cleaned, stem_weight=stem_weight)
+            for idx, weight in q_vec.items():
+                prev = merged.get(idx)
+                if prev is None or weight > prev:
+                    merged[idx] = weight
+        return merged
 
     def to_dict(self) -> dict[str, Any]:
         """Serialize v2 BM25 hyperparameters, baseline & incremental length statistics."""
@@ -637,6 +713,7 @@ class BM25SparseEncoder:
             "version": 2,
             "k1": self.k1,
             "b": self.b,
+            "query_stem_weight": self.query_stem_weight,
             "num_docs": self.num_docs,
             "avg_doc_len": self.avg_doc_len,
             "baseline_avg_doc_len": self.baseline_avg_doc_len,
@@ -656,7 +733,11 @@ class BM25SparseEncoder:
                 "Delete this file or re-run ingestion with --reset to rebuild using "
                 "stateless v2 BM25 stats."
             )
-        enc = cls(k1=float(raw["k1"]), b=float(raw["b"]))
+        enc = cls(
+            k1=float(raw["k1"]),
+            b=float(raw["b"]),
+            query_stem_weight=float(raw.get("query_stem_weight", cls.DEFAULT_QUERY_STEM_WEIGHT)),
+        )
         enc.num_docs = int(raw.get("num_docs", 0))
         enc.avg_doc_len = float(raw.get("avg_doc_len", cls.DEFAULT_AVG_DOC_LEN))
         raw_baseline = raw.get("baseline_avg_doc_len")

@@ -63,7 +63,7 @@ from src.preprocessing.router import (
 )
 from src.retrieval.graph_search import GraphSearcher
 from src.retrieval.hybrid_search import HybridSearcher, fuse_hybrid_and_graph
-from src.retrieval.query_optimizer import QueryOptimizer
+from src.retrieval.query_optimizer import QueryOptimizer, queries_equivalent
 from src.retrieval.reranker import RerankerPipeline
 from src.schemas import (
     ChildChunk,
@@ -254,9 +254,15 @@ class EnterpriseRAGPipeline:
             self.bm25 = BM25SparseEncoder.from_dict(kv_bm25, source="parent_store:bm25_stats")
         else:
             self.bm25 = BM25SparseEncoder(
-                k1=config.vector_store.bm25_k1, b=config.vector_store.bm25_b
+                k1=config.vector_store.bm25_k1,
+                b=config.vector_store.bm25_b,
+                query_stem_weight=config.vector_store.bm25_query_stem_weight,
             )
-        self.bm25.sync_hyperparams(config.vector_store.bm25_k1, config.vector_store.bm25_b)
+        self.bm25.sync_hyperparams(
+            config.vector_store.bm25_k1,
+            config.vector_store.bm25_b,
+            config.vector_store.bm25_query_stem_weight,
+        )
 
         self.vector_store: HybridVectorStore = (
             vector_store
@@ -298,6 +304,7 @@ class EnterpriseRAGPipeline:
             coarse_top_k=config.vector_store.coarse_top_k,
             dense_weight=config.vector_store.dense_weight,
             sparse_weight=config.vector_store.sparse_weight,
+            fusion_mode=config.vector_store.fusion_mode,
             use_native_hybrid=config.vector_store.use_native_hybrid,
             use_grouped_search=config.vector_store.use_grouped_search,
             grouped_search_group_size=config.vector_store.grouped_search_group_size,
@@ -743,10 +750,13 @@ class EnterpriseRAGPipeline:
             return BM25SparseEncoder(
                 k1=self.config.vector_store.bm25_k1,
                 b=self.config.vector_store.bm25_b,
+                query_stem_weight=self.config.vector_store.bm25_query_stem_weight,
             )
         next_bm25 = self.bm25.clone()
         next_bm25.sync_hyperparams(
-            self.config.vector_store.bm25_k1, self.config.vector_store.bm25_b
+            self.config.vector_store.bm25_k1,
+            self.config.vector_store.bm25_b,
+            self.config.vector_store.bm25_query_stem_weight,
         )
         for stale_id in stale_doc_ids:
             next_bm25.remove_doc_stats(stale_id)
@@ -1867,6 +1877,16 @@ class EnterpriseRAGPipeline:
         else:
             rewritten, sub_queries, hyde_doc = query, [query], None
 
+        raw_lexical_query = (
+            query
+            if (
+                use_query_optimizer
+                and self.config.query_optimizer.preserve_raw_query
+                and not queries_equivalent(rewritten, query)
+            )
+            else None
+        )
+
         if mode == "graph_local":
             candidates, _gctx, trace = self.graph_searcher.search_local(
                 query=rewritten,
@@ -1888,6 +1908,7 @@ class EnterpriseRAGPipeline:
                     filters,
                     "hybrid",
                     record_stage_traces,
+                    raw_lexical_query,
                 )
                 fut_g = pool.submit(
                     self.graph_searcher.search_local,
@@ -1903,13 +1924,17 @@ class EnterpriseRAGPipeline:
                 hybrid_candidates=hybrid_cands,
                 graph_candidates=graph_cands,
                 rrf_k=self.config.vector_store.rrf_k,
-                hybrid_weight=1.0,
+                dense_weight=self.config.vector_store.dense_weight,
+                sparse_weight=self.config.vector_store.sparse_weight,
                 graph_weight=self.config.graph.graph_rrf_weight,
+                fusion_mode=self.config.vector_store.fusion_mode,
                 top_n=self.config.vector_store.coarse_top_k,
             )
             trace.graph_top10 = g_trace.graph_top10
+            trace.graph_doc_ids = g_trace.graph_doc_ids
             trace.graph_entities = g_trace.graph_entities
             trace.rrf_top10 = [str(c["doc_id"]) for c in candidates[:10]]
+            trace.rrf_doc_ids = list(dict.fromkeys(str(c["doc_id"]) for c in candidates))
             trace.timings_ms["graph_ms"] = g_trace.timings_ms.get("graph_ms", 0.0)
         else:
             candidates, trace = self.searcher.search_multi(
@@ -1918,6 +1943,7 @@ class EnterpriseRAGPipeline:
                 filters=filters,
                 mode=mode,
                 record_stage_traces=record_stage_traces,
+                raw_lexical_query=raw_lexical_query,
             )
 
         trace.raw_query = query
@@ -1930,6 +1956,13 @@ class EnterpriseRAGPipeline:
             if apply_rerank is not None
             else (mode in {"hybrid_rerank", "hybrid_graph_rerank"} and self.config.reranker.enabled)
         )
+        effective_rerank = should_rerank and self.config.reranker.provider != "none"
+        trace.rerank_applied = effective_rerank
+        if effective_rerank:
+            shortlist, _ = self.reranker._select_rerank_candidates(candidates)
+            trace.pre_rerank_doc_ids = list(dict.fromkeys(str(c["doc_id"]) for c in shortlist))
+        else:
+            trace.pre_rerank_doc_ids = list(trace.rrf_doc_ids)
         results, rerank_ms = self.reranker.rerank_and_hydrate(
             query=rewritten,
             candidates=candidates,
@@ -1937,6 +1970,7 @@ class EnterpriseRAGPipeline:
             apply_rerank=should_rerank,
         )
         trace.rerank_top10 = [r.doc_id for r in results[:10]]
+        trace.rerank_doc_ids = list(dict.fromkeys(r.doc_id for r in results))
         trace.timings_ms["rerank_ms"] = rerank_ms
         trace.timings_ms["total_ms"] = round((time.perf_counter() - t0) * 1000, 2)
         return results, trace
@@ -1963,6 +1997,16 @@ class EnterpriseRAGPipeline:
         else:
             rewritten, sub_queries, hyde_doc = query, [query], None
 
+        raw_lexical_query = (
+            query
+            if (
+                use_query_optimizer
+                and self.config.query_optimizer.preserve_raw_query
+                and not queries_equivalent(rewritten, query)
+            )
+            else None
+        )
+
         if mode == "graph_local":
             candidates, _gctx, trace = await self.graph_searcher.asearch_local(
                 query=rewritten,
@@ -1983,6 +2027,7 @@ class EnterpriseRAGPipeline:
                     filters=filters,
                     mode="hybrid",
                     record_stage_traces=record_stage_traces,
+                    raw_lexical_query=raw_lexical_query,
                 ),
                 self.graph_searcher.asearch_local(
                     query=rewritten,
@@ -1994,13 +2039,17 @@ class EnterpriseRAGPipeline:
                 hybrid_candidates=hybrid_cands,
                 graph_candidates=graph_cands,
                 rrf_k=self.config.vector_store.rrf_k,
-                hybrid_weight=1.0,
+                dense_weight=self.config.vector_store.dense_weight,
+                sparse_weight=self.config.vector_store.sparse_weight,
                 graph_weight=self.config.graph.graph_rrf_weight,
+                fusion_mode=self.config.vector_store.fusion_mode,
                 top_n=self.config.vector_store.coarse_top_k,
             )
             trace.graph_top10 = g_trace.graph_top10
+            trace.graph_doc_ids = g_trace.graph_doc_ids
             trace.graph_entities = g_trace.graph_entities
             trace.rrf_top10 = [str(c["doc_id"]) for c in candidates[:10]]
+            trace.rrf_doc_ids = list(dict.fromkeys(str(c["doc_id"]) for c in candidates))
             trace.timings_ms["graph_ms"] = g_trace.timings_ms.get("graph_ms", 0.0)
         else:
             candidates, trace = await self.searcher.asearch_multi(
@@ -2009,6 +2058,7 @@ class EnterpriseRAGPipeline:
                 filters=filters,
                 mode=mode,
                 record_stage_traces=record_stage_traces,
+                raw_lexical_query=raw_lexical_query,
             )
 
         trace.raw_query = query
@@ -2021,6 +2071,13 @@ class EnterpriseRAGPipeline:
             if apply_rerank is not None
             else (mode in {"hybrid_rerank", "hybrid_graph_rerank"} and self.config.reranker.enabled)
         )
+        effective_rerank = should_rerank and self.config.reranker.provider != "none"
+        trace.rerank_applied = effective_rerank
+        if effective_rerank:
+            shortlist, _ = self.reranker._select_rerank_candidates(candidates)
+            trace.pre_rerank_doc_ids = list(dict.fromkeys(str(c["doc_id"]) for c in shortlist))
+        else:
+            trace.pre_rerank_doc_ids = list(trace.rrf_doc_ids)
         results, rerank_ms = await asyncio.to_thread(
             self.reranker.rerank_and_hydrate,
             rewritten,
@@ -2030,6 +2087,7 @@ class EnterpriseRAGPipeline:
             should_rerank,
         )
         trace.rerank_top10 = [r.doc_id for r in results[:10]]
+        trace.rerank_doc_ids = list(dict.fromkeys(r.doc_id for r in results))
         trace.timings_ms["rerank_ms"] = rerank_ms
         trace.timings_ms["total_ms"] = round((time.perf_counter() - t0) * 1000, 2)
         return results, trace
