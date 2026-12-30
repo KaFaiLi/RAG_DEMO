@@ -101,6 +101,7 @@ class ChunkingConfig(BaseModel):
     min_chunk_tokens: int = 24
     table_aware: bool = True
     table_row_overlap: int = 0
+    preserve_table_row_groups: bool = True
     tiktoken_encoding: str = "cl100k_base"
     separators: list[str] = Field(
         default_factory=lambda: [

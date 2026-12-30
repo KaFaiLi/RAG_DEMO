@@ -11,8 +11,13 @@ from pathlib import Path
 from langchain_core.language_models.chat_models import BaseChatModel
 from pydantic import BaseModel, Field
 
+from src.chunking.table_splitter import is_separator_line, is_table_line, split_md_row
 from src.indexing.entity_registry import CompanyEntityRegistry, match_company
-from src.schemas import RawDocument
+from src.schemas import (
+    RawDocument,
+    format_fiscal_period_display,
+    normalize_fiscal_period_key,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -23,9 +28,22 @@ _US_DATE_RE = re.compile(
     re.IGNORECASE,
 )
 _FISCAL_RE = re.compile(
-    r"(?<![A-Za-z0-9])(FY[\s_]?(?:20)?\d{2}[\s_]?Q[1-4]|Q[1-4][\s_]?FY[\s_]?(?:20)?\d{2}|FY[\s_]?(?:20)?\d{2})(?![A-Za-z0-9])",
+    r"(?<![A-Za-z0-9])("
+    r"(?:FY|Fiscal(?:\s+Year)?)[\s_\-'’]?(?:20[0-3]\d|[1-3]\d)[\s_\-]?Q[1-4]"
+    r"|Q[1-4][\s_\-]?(?:FY|Fiscal(?:\s+Year)?)[\s_\-'’]?(?:20[0-3]\d|[1-3]\d)"
+    r"|[1-4]Q[\s_\-]?FY[\s_\-'’]?(?:20[0-3]\d|[1-3]\d)"
+    r"|(?:FY|Fiscal(?:\s+Year)?)[\s_\-'’]?(?:20[0-3]\d|[1-3]\d)[\s_\-]?(?:H[12]|[12]H)"
+    r"|(?:H[12]|[12]H)[\s_\-]?(?:FY|Fiscal(?:\s+Year)?)[\s_\-'’]?(?:20[0-3]\d|[1-3]\d)"
+    r"|(?:FY|Fiscal(?:\s+Year)?)[\s_\-'’]?(?:20[0-3]\d|[1-3]\d)"
+    r"|Q[1-4][\s_\-'’]+(?:20[0-3]\d|[1-3]\d)"
+    r"|20[0-3]\d[\s_\-]?Q[1-4]"
+    r"|[1-4]Q[\s_\-'’]?(?:20[0-3]\d|[1-3]\d)"
+    r"|(?:H[12]|[12]H)[\s_\-'’]?(?:20[0-3]\d|[1-3]\d)"
+    r"|20[0-3]\d[\s_\-]?(?:H[12]|[12]H)"
+    r")(?![A-Za-z0-9])",
     re.IGNORECASE,
 )
+_HEADER_YEAR_RE = re.compile(r"(?<![A-Za-z0-9])(20[0-3]\d)(?![A-Za-z0-9])")
 _MONTHS = {
     "january": 1,
     "february": 2,
@@ -107,11 +125,96 @@ def _extract_date_from_text(text: str) -> date | None:
 
 
 def _normalize_fiscal_period(raw: str) -> str:
-    cleaned = re.sub(r"[\s_]+", " ", raw.upper().strip())
-    # Normalize "Q4 FY26" -> "FY26 Q4"
-    if m := re.match(r"^(Q[1-4])\s*(FY\d{2,4})$", cleaned):
-        return f"{m.group(2)} {m.group(1)}"
-    return cleaned
+    return format_fiscal_period_display(raw)
+
+
+def _extract_comparative_table_header_periods(
+    text: str,
+    *,
+    primary_period: str | None = None,
+) -> list[str]:
+    """Extract comparative year columns from Markdown table headers (e.g. ``| Metric | 2025 | 2024 |``)."""
+    lines = text.splitlines()
+    if len(lines) < 2:
+        return []
+    use_fy_prefix = bool(primary_period and primary_period.strip().upper().startswith("FY"))
+    found: list[str] = []
+    for idx in range(len(lines) - 1):
+        hdr = lines[idx]
+        if not is_table_line(hdr) or is_separator_line(hdr):
+            continue
+        if not is_separator_line(lines[idx + 1]):
+            continue
+        header_is_fiscal = use_fy_prefix or "fiscal" in hdr.lower()
+        row_years: list[str] = []
+        for cell in split_md_row(hdr):
+            stripped = cell.strip()
+            if not stripped or _FISCAL_RE.search(stripped):
+                continue
+            for m in _HEADER_YEAR_RE.finditer(stripped):
+                yr = m.group(1)
+                if yr not in row_years:
+                    row_years.append(yr)
+        if len(row_years) >= 2:
+            for yr in row_years:
+                found.append(f"FY{yr[2:]}" if header_is_fiscal else yr)
+    return found
+
+
+def merge_fiscal_periods(
+    *groups: list[str] | tuple[str, ...],
+    max_periods: int = 24,
+) -> list[str]:
+    """Deduplicate fiscal periods by normalized key while preserving first-seen order."""
+    merged: list[str] = []
+    seen: set[str] = set()
+    for group in groups:
+        for raw in group:
+            cleaned = raw.strip()
+            if not cleaned:
+                continue
+            key = normalize_fiscal_period_key(cleaned)
+            if key is None or key in seen:
+                continue
+            seen.add(key)
+            merged.append(cleaned)
+            if len(merged) >= max_periods:
+                return merged
+    return merged
+
+
+def extract_fiscal_periods(
+    text: str,
+    *,
+    primary_period: str | None = None,
+    max_periods: int = 24,
+) -> list[str]:
+    """Extract ordered unique canonical fiscal/calendar period labels from text & table headers."""
+    if not text:
+        return []
+    extracted: list[str] = []
+    seen: set[str] = set()
+
+    def _add(raw_val: str) -> bool:
+        display = _normalize_fiscal_period(raw_val)
+        key = normalize_fiscal_period_key(display)
+        if key is None or key in seen:
+            return False
+        seen.add(key)
+        extracted.append(display)
+        return len(extracted) >= max_periods
+
+    for m in _FISCAL_RE.finditer(text):
+        if _add(m.group(1)):
+            return extracted
+
+    for tbl_period in _extract_comparative_table_header_periods(
+        text, primary_period=primary_period
+    ):
+        if _add(tbl_period):
+            return extracted
+
+    return extracted
 
 
 def _infer_title(doc: RawDocument) -> str:
@@ -178,7 +281,7 @@ def enrich_metadata(
             f"{Path(meta.source_path).name} {doc.content[:2500]}"
         )
 
-    # Fiscal period extraction
+    # Fiscal period extraction (primary scalar + multi-valued covered periods)
     if not meta.fiscal_period:
         sample = f"{Path(meta.source_path).name} {meta.title} {doc.content[:1200]}"
         if m := _FISCAL_RE.search(sample):
@@ -197,11 +300,19 @@ def enrich_metadata(
                 meta.title = meta.title or suggestion.title or meta.title
                 meta.company = meta.company or suggestion.company
                 meta.doc_type = meta.doc_type or suggestion.doc_type
-                meta.fiscal_period = meta.fiscal_period or suggestion.fiscal_period
+                if not meta.fiscal_period and suggestion.fiscal_period:
+                    meta.fiscal_period = _normalize_fiscal_period(suggestion.fiscal_period)
                 if meta.doc_date is None and suggestion.doc_date:
                     with contextlib.suppress(ValueError):
                         meta.doc_date = date.fromisoformat(suggestion.doc_date)
         except Exception as exc:
             logger.debug("LLM metadata fallback failed for %s: %s", doc.doc_id, exc)
+
+    doc_periods = extract_fiscal_periods(
+        f"{Path(meta.source_path).name}\n{meta.title}\n{doc.content}",
+        primary_period=meta.fiscal_period,
+    )
+    primary_list = [meta.fiscal_period] if meta.fiscal_period else []
+    meta.fiscal_periods = merge_fiscal_periods(primary_list, meta.fiscal_periods, doc_periods)
 
     return doc

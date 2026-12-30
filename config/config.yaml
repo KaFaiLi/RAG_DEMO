@@ -81,6 +81,7 @@ chunking:
   min_chunk_tokens: 24              # Merge tiny structural fragments into neighbours
   table_aware: true                 # Repeat Markdown table headers in every parent/child
   table_row_overlap: 0              # Rows of overlap between consecutive table chunks
+  preserve_table_row_groups: true   # Repeat active row-group section headers on split tables
   tiktoken_encoding: "cl100k_base"
   separators:
     - "\n# "

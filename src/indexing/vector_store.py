@@ -24,7 +24,12 @@ from src.indexing.entity_registry import (
     company_aliases_for,
     normalize_filter_value,
 )
-from src.schemas import ChildChunk, DocumentMetadata, RetrievalFilter
+from src.schemas import (
+    ChildChunk,
+    DocumentMetadata,
+    RetrievalFilter,
+    normalize_fiscal_period_key,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -33,7 +38,6 @@ DENSE_VECTOR_NAME = "dense"
 SPARSE_VECTOR_NAME = "sparse"
 _DEFAULT_INDEXING_THRESHOLD = 20_000
 
-_Q_FY_RE = re.compile(r"^(q[1-4])\s*(fy\d{2,4})$", re.IGNORECASE)
 _TRANSIENT_HTTP_STATUSES = frozenset({408, 429, 500, 502, 503, 504})
 _TRANSIENT_GRPC_NAMES = frozenset(
     {"UNAVAILABLE", "DEADLINE_EXCEEDED", "RESOURCE_EXHAUSTED", "INTERNAL", "ABORTED"}
@@ -51,15 +55,16 @@ def _date_to_ordinal(d: date | None) -> int | None:
     return d.toordinal() if d is not None else None
 
 
-def normalize_fiscal_period_key(value: str | None) -> str | None:
-    """Normalize fiscal period labels (e.g. ``'Q4 FY26'`` -> ``'fy26 q4'``)."""
-    norm = normalize_filter_value(value)
-    if norm is None:
-        return None
-    norm = re.sub(r"[\s_]+", " ", norm)
-    if m := _Q_FY_RE.match(norm):
-        return f"{m.group(2)} {m.group(1)}"
-    return norm
+def _normalized_fiscal_periods(meta: DocumentMetadata) -> list[str]:
+    """Collect deduplicated normalized fiscal period keys across primary and multi-period fields."""
+    out: list[str] = []
+    seen: set[str] = set()
+    for raw in (meta.fiscal_period, *meta.fiscal_periods):
+        key = normalize_fiscal_period_key(raw)
+        if key is not None and key not in seen:
+            seen.add(key)
+            out.append(key)
+    return out
 
 
 def _distance_from_name(name: str) -> models.Distance:
@@ -165,7 +170,7 @@ def build_qdrant_filter(flt: RetrievalFilter | None) -> models.Filter | None:
         if norm_periods:
             must.append(
                 models.FieldCondition(
-                    key="fiscal_period_norm",
+                    key="fiscal_periods_norm",
                     match=models.MatchAny(any=norm_periods),
                 )
             )
@@ -335,6 +340,7 @@ class QdrantHybridStore:
             "company_norm": models.PayloadSchemaType.KEYWORD,
             "company_aliases": models.PayloadSchemaType.KEYWORD,
             "fiscal_period_norm": models.PayloadSchemaType.KEYWORD,
+            "fiscal_periods_norm": models.PayloadSchemaType.KEYWORD,
             "has_tables": models.PayloadSchemaType.BOOL,
             "has_images": models.PayloadSchemaType.BOOL,
             "doc_date_ordinal": models.PayloadSchemaType.INTEGER,
@@ -397,6 +403,7 @@ class QdrantHybridStore:
             ),
             "doc_type_norm": normalize_filter_value(ch.metadata.doc_type),
             "fiscal_period_norm": normalize_fiscal_period_key(ch.metadata.fiscal_period),
+            "fiscal_periods_norm": _normalized_fiscal_periods(ch.metadata),
             "tenant_id": normalize_filter_value(ch.metadata.tenant_id),
             "acl_groups": acl_groups_norm,
             "sensitivity_norm": normalize_filter_value(ch.metadata.sensitivity),

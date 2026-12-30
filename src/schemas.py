@@ -2,10 +2,86 @@
 
 from __future__ import annotations
 
+import re
 from datetime import UTC, date, datetime
 from typing import Any, Literal
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, model_validator
+
+_FP_SEP_RE = re.compile(r"[\s_\-–—'’]+")
+_FP_FY_Q_RE = re.compile(r"^(?:fy|fiscal(?:\s+year)?)\s*(\d{2}|\d{4})\s*q([1-4])$")
+_FP_Q_FY_RE = re.compile(r"^q([1-4])\s*(?:fy|fiscal(?:\s+year)?)\s*(\d{2}|\d{4})$")
+_FP_NQ_FY_RE = re.compile(r"^([1-4])q\s*(?:fy|fiscal(?:\s+year)?)\s*(\d{2}|\d{4})$")
+_FP_FY_H_RE = re.compile(r"^(?:fy|fiscal(?:\s+year)?)\s*(\d{2}|\d{4})\s*(?:h([12])|([12])h)$")
+_FP_H_FY_RE = re.compile(r"^(?:h([12])|([12])h)\s*(?:fy|fiscal(?:\s+year)?)\s*(\d{2}|\d{4})$")
+_FP_FY_ONLY_RE = re.compile(r"^(?:fy|fiscal(?:\s+year)?)\s*(\d{2}|\d{4})$")
+_FP_Q_CAL_RE = re.compile(r"^q([1-4])\s*(\d{4}|\d{2})$")
+_FP_CAL_Q_RE = re.compile(r"^(\d{4})\s*q([1-4])$")
+_FP_NQ_CAL_RE = re.compile(r"^([1-4])q\s*(\d{4}|\d{2})$")
+_FP_H_CAL_RE = re.compile(r"^(?:h([12])|([12])h)\s*(\d{4}|\d{2})$")
+_FP_CAL_H_RE = re.compile(r"^(\d{4})\s*(?:h([12])|([12])h)$")
+
+
+def _to_fy_yy(year_str: str) -> str:
+    if len(year_str) == 4 and year_str.startswith("20"):
+        return year_str[2:]
+    return year_str
+
+
+def _to_cal_yyyy(year_str: str) -> str:
+    if len(year_str) == 2:
+        return f"20{year_str}"
+    return year_str
+
+
+def normalize_fiscal_period_key(value: str | None) -> str | None:
+    """Canonicalize fiscal/calendar period labels into a stable lowercase filter key.
+
+    Examples:
+        - ``'FY24'`` / ``'FY2024'`` / ``'Fiscal Year 2024'`` -> ``'fy24'``
+        - ``'Q4 FY26'`` / ``'FY26 Q4'`` / ``'Q4 FY2026'`` -> ``'fy26 q4'``
+        - ``'FY26 H1'`` / ``'1H FY2026'`` -> ``'fy26 h1'``
+        - ``'Q3 2026'`` / ``'2026 Q3'`` / ``'3Q26'`` -> ``'2026 q3'``
+        - ``'1H26'`` / ``'H1 2026'`` / ``'2026 H1'`` -> ``'2026 h1'``
+    """
+    if value is None:
+        return None
+    norm = _FP_SEP_RE.sub(" ", value.strip().lower()).strip()
+    if not norm:
+        return None
+    if m := _FP_FY_Q_RE.match(norm):
+        return f"fy{_to_fy_yy(m.group(1))} q{m.group(2)}"
+    if m := _FP_Q_FY_RE.match(norm):
+        return f"fy{_to_fy_yy(m.group(2))} q{m.group(1)}"
+    if m := _FP_NQ_FY_RE.match(norm):
+        return f"fy{_to_fy_yy(m.group(2))} q{m.group(1)}"
+    if m := _FP_FY_H_RE.match(norm):
+        half = m.group(2) or m.group(3)
+        return f"fy{_to_fy_yy(m.group(1))} h{half}"
+    if m := _FP_H_FY_RE.match(norm):
+        half = m.group(1) or m.group(2)
+        return f"fy{_to_fy_yy(m.group(3))} h{half}"
+    if m := _FP_FY_ONLY_RE.match(norm):
+        return f"fy{_to_fy_yy(m.group(1))}"
+    if m := _FP_Q_CAL_RE.match(norm):
+        return f"{_to_cal_yyyy(m.group(2))} q{m.group(1)}"
+    if m := _FP_CAL_Q_RE.match(norm):
+        return f"{m.group(1)} q{m.group(2)}"
+    if m := _FP_NQ_CAL_RE.match(norm):
+        return f"{_to_cal_yyyy(m.group(2))} q{m.group(1)}"
+    if m := _FP_H_CAL_RE.match(norm):
+        half = m.group(1) or m.group(2)
+        return f"{_to_cal_yyyy(m.group(3))} h{half}"
+    if m := _FP_CAL_H_RE.match(norm):
+        half = m.group(2) or m.group(3)
+        return f"{m.group(1)} h{half}"
+    return norm
+
+
+def format_fiscal_period_display(value: str) -> str:
+    """Format a period string into its canonical uppercase display label (e.g. ``'FY26 Q4'``)."""
+    key = normalize_fiscal_period_key(value)
+    return key.upper() if key is not None else value.strip()
 
 
 class ImageAsset(BaseModel):
@@ -56,6 +132,7 @@ class DocumentMetadata(BaseModel):
     file_format: str = "txt"
     company: str | None = None
     fiscal_period: str | None = None
+    fiscal_periods: list[str] = Field(default_factory=list)
     category: str | None = None
     source_url: str | None = None
     slide_num: int | None = None
@@ -76,6 +153,27 @@ class DocumentMetadata(BaseModel):
     acl_groups: list[str] = Field(default_factory=list)
     sensitivity: str | None = None
     extra: dict[str, Any] = Field(default_factory=dict)
+
+    @model_validator(mode="after")
+    def _sync_fiscal_periods(self) -> DocumentMetadata:
+        merged: list[str] = []
+        seen: set[str] = set()
+        candidates = (
+            [self.fiscal_period, *self.fiscal_periods]
+            if self.fiscal_period
+            else list(self.fiscal_periods)
+        )
+        for item in candidates:
+            cleaned = item.strip()
+            if not cleaned:
+                continue
+            key = normalize_fiscal_period_key(cleaned)
+            if key is None or key in seen:
+                continue
+            seen.add(key)
+            merged.append(cleaned)
+        self.fiscal_periods = merged
+        return self
 
 
 class RawDocument(BaseModel):

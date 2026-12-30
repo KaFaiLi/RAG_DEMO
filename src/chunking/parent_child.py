@@ -31,6 +31,7 @@ from langchain_core.documents import Document
 from langchain_text_splitters import RecursiveCharacterTextSplitter
 
 from src.chunking.table_splitter import split_structured_text
+from src.preprocessing.metadata_extractor import extract_fiscal_periods, merge_fiscal_periods
 from src.schemas import ChildChunk, DocumentMetadata, ParentChunk, RawDocument
 
 logger = logging.getLogger(__name__)
@@ -127,6 +128,44 @@ def _first_subheading(text: str) -> str | None:
     return labels[0][:140] if labels else None
 
 
+def _chunk_fiscal_periods(
+    doc_meta: DocumentMetadata,
+    text: str,
+    section: str | None = None,
+) -> list[str]:
+    """Combine document primary period with chunk-local periods (preserving caller overrides)."""
+    sample = f"{section}\n{text}" if section else text
+    local_periods = extract_fiscal_periods(sample, primary_period=doc_meta.fiscal_period)
+    if doc_meta.fiscal_period:
+        return merge_fiscal_periods([doc_meta.fiscal_period], local_periods)
+    if local_periods:
+        return local_periods
+    return list(doc_meta.fiscal_periods)
+
+
+def _parent_container_extra(
+    base_extra: dict[str, object],
+    pages: list[int],
+    slides: list[int],
+    sheets: list[str],
+) -> dict[str, object]:
+    """Attach multi-container span metadata only when a packed parent spans >1 container."""
+    extra = {
+        k: v
+        for k, v in base_extra.items()
+        if k not in {"pages", "page_range", "slides", "slide_range", "sheets"}
+    }
+    if len(pages) > 1:
+        extra["pages"] = pages
+        extra["page_range"] = [min(pages), max(pages)]
+    if len(slides) > 1:
+        extra["slides"] = slides
+        extra["slide_range"] = [min(slides), max(slides)]
+    if len(sheets) > 1:
+        extra["sheets"] = sheets
+    return extra
+
+
 class ParentChildChunker:
     """Split ``RawDocument`` objects into linked ``ParentChunk`` and ``ChildChunk`` lists."""
 
@@ -142,6 +181,7 @@ class ParentChildChunker:
         min_chunk_tokens: int = 24,
         table_aware: bool = True,
         table_row_overlap: int = 0,
+        preserve_table_row_groups: bool = True,
     ) -> None:
         if not (0.0 <= child_overlap_ratio < 0.5):
             raise ValueError("child_overlap_ratio must be in [0.0, 0.5)")
@@ -154,6 +194,7 @@ class ParentChildChunker:
         self.min_chunk_tokens = max(0, min_chunk_tokens)
         self.table_aware = table_aware
         self.table_row_overlap = max(0, table_row_overlap)
+        self.preserve_table_row_groups = preserve_table_row_groups
         seps = list(separators or DEFAULT_SEPARATORS)
         if "" not in seps:
             seps.append("")  # character-level fallback => never truncate, always re-split
@@ -187,6 +228,7 @@ class ParentChildChunker:
             split_prose=split_prose,
             table_aware=self.table_aware,
             row_overlap=self.table_row_overlap,
+            preserve_row_groups=self.preserve_table_row_groups,
         )
 
     # ------------------------------------------------------------------ sections
@@ -334,12 +376,19 @@ class ParentChildChunker:
         for p_idx, group in enumerate(groups):
             p_text = "\n\n".join(piece.text for piece in group)
             first = group[0]
+            pages = list(dict.fromkeys(s.page_num for s in group if s.page_num is not None))
+            slides = list(dict.fromkeys(s.slide_num for s in group if s.slide_num is not None))
+            sheets = list(dict.fromkeys(s.sheet_name for s in group if s.sheet_name is not None))
+            p_extra = _parent_container_extra(doc.metadata.extra, pages, slides, sheets)
+            p_periods = _chunk_fiscal_periods(doc.metadata, p_text, first.section)
             p_meta = doc.metadata.model_copy(
                 update={
                     "section": first.section,
-                    "page_num": first.page_num,
-                    "slide_num": first.slide_num,
-                    "sheet_name": first.sheet_name,
+                    "page_num": pages[0] if pages else first.page_num,
+                    "slide_num": slides[0] if slides else first.slide_num,
+                    "sheet_name": sheets[0] if sheets else first.sheet_name,
+                    "fiscal_periods": p_periods,
+                    "extra": p_extra,
                 }
             )
             parent_id = _stable_chunk_id("p", doc.doc_id, p_idx, p_text)
@@ -362,12 +411,14 @@ class ParentChildChunker:
                 ):
                     label = _first_subheading(c_text) or running_label
                     running_label = _last_subheading(c_text) or running_label
+                    c_periods = _chunk_fiscal_periods(doc.metadata, c_text, label)
                     c_meta = doc.metadata.model_copy(
                         update={
                             "section": label,
                             "page_num": piece.page_num,
                             "slide_num": piece.slide_num,
                             "sheet_name": piece.sheet_name,
+                            "fiscal_periods": c_periods,
                         }
                     )
                     children.append(

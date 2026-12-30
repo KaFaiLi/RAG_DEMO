@@ -352,6 +352,7 @@ class EnterpriseRAGPipeline:
             min_chunk_tokens=self.config.chunking.min_chunk_tokens,
             table_aware=self.config.chunking.table_aware,
             table_row_overlap=self.config.chunking.table_row_overlap,
+            preserve_table_row_groups=self.config.chunking.preserve_table_row_groups,
         )
 
     def _compute_pipeline_config_sig(
@@ -368,6 +369,7 @@ class EnterpriseRAGPipeline:
         )
         graph_enabled = self.config.graph.enabled and not skip_graph
         payload = {
+            "index_schema_version": 2,
             "ocr_engine": ocr_engine,
             "ocr_backend": ocr_backend_version,
             "vision_model": self.config.llm.vision_model_name if ocr_engine != "none" else None,
