@@ -4,22 +4,29 @@ from __future__ import annotations
 
 import logging
 import re
+from collections.abc import Sequence
+from dataclasses import dataclass
 
 from langchain_core.language_models.chat_models import BaseChatModel
 from langchain_core.prompts import ChatPromptTemplate
 from pydantic import BaseModel, Field
 
 from src.agent.evidence import EvidenceLedger
-from src.schemas import VerificationReport
+from src.numeric import (
+    ParsedNumber,
+    detect_label_unit_and_scale,
+    detect_table_unit_scales,
+    extract_parsed_numbers,
+    is_substantive_financial_number,
+    numbers_match,
+)
+from src.schemas import NumberScale, NumberUnit, VerificationReport
 
 logger = logging.getLogger(__name__)
 
 _BRACKET_GROUP_RE = re.compile(r"\[([^\]]+)\]")
 _EID_RE = re.compile(r"\bE(\d+)\b")
 _CID_RE = re.compile(r"\bC(\d+)\b")
-_NUMBER_TOKEN_RE = re.compile(
-    r"(?<![A-Za-z0-9_])(?:\$|US\$|HK\$|£|€)?\d{1,3}(?:,\d{3})*(?:\.\d+)?%?(?![A-Za-z0-9_])"
-)
 _ABSTENTION_RE = re.compile(
     r"\b("
     r"insufficient evidence|not found in the indexed|no matching passages|"
@@ -28,6 +35,77 @@ _ABSTENTION_RE = re.compile(
     r")\b",
     re.IGNORECASE,
 )
+
+# Financial-safe sentence segmentation helpers
+_ABBREV_WORDS: frozenset[str] = frozenset(
+    {
+        "vs",
+        "v",
+        "inc",
+        "corp",
+        "ltd",
+        "llc",
+        "plc",
+        "co",
+        "cos",
+        "dept",
+        "div",
+        "gov",
+        "no",
+        "nos",
+        "fig",
+        "figs",
+        "sec",
+        "art",
+        "ch",
+        "par",
+        "pp",
+        "p",
+        "vol",
+        "est",
+        "approx",
+        "avg",
+        "max",
+        "min",
+        "etc",
+        "cf",
+        "al",
+        "dr",
+        "mr",
+        "mrs",
+        "ms",
+        "st",
+        "jan",
+        "feb",
+        "mar",
+        "apr",
+        "jun",
+        "jul",
+        "aug",
+        "sep",
+        "sept",
+        "oct",
+        "nov",
+        "dec",
+        "mil",
+        "bil",
+        "bn",
+        "mn",
+    }
+)
+_BULLET_START_RE = re.compile(r"^\s*(?:[-*•]|\d+\.)\s+")
+_TABLE_SEP_ROW_RE = re.compile(r"^\s*\|?(?:\s*:?-{3,}:?\s*\|)+\s*:?-{3,}:?\s*\|?\s*$")
+_LEAD_IN_CITE_RE = re.compile(
+    r"(?:\b(?:per|in|from|see|under|according\s+to|noted\s+in|reported\s+in|"
+    r"shown\s+in|cited\s+in|source|exhibit|table)\s+)$",
+    re.IGNORECASE,
+)
+_CLAUSE_SPLIT_RE = re.compile(
+    r"(?:;\s*|,\s+(?:while|whereas|compared\s+to|versus|vs\.?|and)\s+"
+    r"|\s+(?:while|whereas|versus|vs\.?)\s+|\s+and\s+)",
+    re.IGNORECASE,
+)
+_TRAILING_CITE_AFTER_PUNCT_RE = re.compile(r"^\s*(\[[^\]]+\])")
 
 
 class _FaithfulnessJudgment(BaseModel):
@@ -38,6 +116,40 @@ class _FaithfulnessJudgment(BaseModel):
         default_factory=list,
         description="Specific unsupported claims, wrong numbers, or unreconciled conflicts.",
     )
+
+
+@dataclass(frozen=True)
+class _CitationCluster:
+    start: int
+    end: int
+    eids: tuple[str, ...]
+    cids: tuple[str, ...]
+
+
+@dataclass(frozen=True)
+class _AnswerClause:
+    text: str
+    cited_eids: tuple[str, ...]
+    cited_cids: tuple[str, ...]
+    table_scales: tuple[tuple[NumberScale, float], ...] = ()
+
+
+@dataclass(frozen=True)
+class _EvidenceNumericEntry:
+    eid: str
+    numbers: tuple[ParsedNumber, ...]
+    table_scales: tuple[tuple[NumberScale, float], ...]
+
+
+@dataclass(frozen=True)
+class _CalcNumericEntry:
+    calc_id: str
+    result_num: ParsedNumber | None
+    expr_nums: tuple[ParsedNumber, ...]
+    label_scale: NumberScale | None
+    label_mult: float | None
+    label_unit: NumberUnit | None
+    label: str
 
 
 def is_abstention_answer(answer: str) -> bool:
@@ -67,57 +179,477 @@ def extract_cited_calc_ids(answer: str) -> list[str]:
     return found
 
 
-def _parse_numeric_value(raw: str) -> float | None:
-    cleaned = raw.replace(",", "").replace("$", "").replace("US", "").replace("HK", "")
-    cleaned = cleaned.replace("£", "").replace("€", "").replace("%", "").strip()
-    try:
-        return float(cleaned)
-    except ValueError:
-        return None
+def _extract_substantive_numbers(text: str) -> list[ParsedNumber]:
+    """Extract substantive financial ``ParsedNumber`` claims, skipping citations & ordinals."""
+    cleaned = _BRACKET_GROUP_RE.sub(" ", text or "")
+    cleaned = re.sub(r"(?m)^\s*\d+\.\s+", " ", cleaned)
+    claims: list[ParsedNumber] = []
+    for parsed in extract_parsed_numbers(cleaned):
+        if is_substantive_financial_number(parsed, cleaned):
+            claims.append(parsed)
+    return claims
 
 
 def extract_key_numbers(text: str) -> list[str]:
-    """Extract substantive financial/percentage numbers while ignoring years and list ordinals."""
-    cleaned = _BRACKET_GROUP_RE.sub(" ", text or "")
-    # Remove markdown list ordinals like "1. " at line starts
-    cleaned = re.sub(r"(?m)^\s*\d+\.\s+", " ", cleaned)
-    candidates: list[str] = []
-    for match in _NUMBER_TOKEN_RE.finditer(cleaned):
-        tok = match.group(0)
-        has_financial_marker = any(ch in tok for ch in ("$", "%", ".", ",", "£", "€"))
-        val = _parse_numeric_value(tok)
-        if val is None:
+    """Extract unique substantive scale/unit-preserving financial numbers from ``text``."""
+    out: list[str] = []
+    for parsed in _extract_substantive_numbers(text):
+        if parsed.raw_text not in out:
+            out.append(parsed.raw_text)
+    return out
+
+
+def _is_abbreviation_period(text: str, dot_idx: int) -> bool:
+    """Return True if the period at ``dot_idx`` belongs to a decimal, initialism, or abbrev."""
+    if (
+        dot_idx > 0
+        and dot_idx + 1 < len(text)
+        and text[dot_idx - 1].isdigit()
+        and text[dot_idx + 1].isdigit()
+    ):
+        return True
+
+    prefix = text[:dot_idx]
+    # Dotted initialisms such as U.S., U.K., e.g., i.e., S.E.C.
+    if re.search(r"(?:^|[\s(\[\"'/])(?:[A-Za-z]\.)*[A-Za-z]$", prefix):
+        return True
+
+    word_match = re.search(r"([A-Za-z]+)$", prefix)
+    return bool(word_match and word_match.group(1).lower() in _ABBREV_WORDS)
+
+
+def _split_financial_sentences(text: str) -> list[str]:
+    """Split prose into sentences without breaking decimals, abbreviations, or ``[E#]`` tags."""
+    s = text.strip()
+    if not s:
+        return []
+
+    sentences: list[str] = []
+    start = 0
+    bracket_depth = 0
+    n = len(s)
+    i = 0
+
+    while i < n:
+        ch = s[i]
+        if ch == "[":
+            bracket_depth += 1
+            i += 1
             continue
-        # Ignore plain calendar years (1990..2035) and tiny plain integers (0..9) without markers
-        if not has_financial_marker:
-            if 1990.0 <= val <= 2035.0:
-                continue
-            if abs(val) < 10.0:
-                continue
-        if tok not in candidates:
-            candidates.append(tok)
-    return candidates
+        if ch == "]":
+            bracket_depth = max(0, bracket_depth - 1)
+            i += 1
+            continue
+        if bracket_depth > 0:
+            i += 1
+            continue
+
+        is_cjk_end = ch in "。！？"
+        is_ascii_end = ch in ".!?"
+        if not (is_cjk_end or is_ascii_end):
+            i += 1
+            continue
+
+        if ch == "." and _is_abbreviation_period(s, i):
+            i += 1
+            continue
+
+        end = i + 1
+        # Consume closing quotes/parentheses right after punctuation
+        while end < n and s[end] in "\"'”’)）":
+            end += 1
+
+        if is_ascii_end and end < n and not s[end].isspace():
+            i += 1
+            continue
+
+        # Keep trailing citation brackets placed immediately after a period attached to this sentence
+        # (e.g. "Revenue was $90.0B. [E1] Operating income was $40.0B. [E2]")
+        while end < n:
+            m = _TRAILING_CITE_AFTER_PUNCT_RE.match(s[end:])
+            if m is None:
+                break
+            grp_text = m.group(1)
+            if not (_EID_RE.search(grp_text) or _CID_RE.search(grp_text)):
+                break
+            after_cite = s[end + m.end() :]
+            # Do not steal a citation that begins the next sentence with a comma (e.g. "[E1], revenue...")
+            if after_cite.lstrip().startswith(","):
+                break
+            end += m.end()
+
+        seg = s[start:end].strip()
+        if seg:
+            sentences.append(seg)
+        start = end
+        i = end
+
+    tail = s[start:].strip()
+    if tail:
+        sentences.append(tail)
+    return sentences
 
 
-def _extract_grounding_numbers(corpus_text: str) -> set[float]:
-    values: set[float] = set()
-    for match in _NUMBER_TOKEN_RE.finditer(corpus_text):
-        val = _parse_numeric_value(match.group(0))
-        if val is not None:
-            values.add(round(val, 4))
-    return values
+def _extract_citation_clusters(sentence: str) -> list[_CitationCluster]:
+    """Find citation bracket clusters in ``sentence``, merging adjacent brackets without numbers."""
+    raw_groups: list[_CitationCluster] = []
+    for m in _BRACKET_GROUP_RE.finditer(sentence):
+        inner = m.group(1)
+        eids = tuple(dict.fromkeys(f"E{num}" for num in _EID_RE.findall(inner)))
+        cids = tuple(dict.fromkeys(f"C{num}" for num in _CID_RE.findall(inner)))
+        if eids or cids:
+            raw_groups.append(_CitationCluster(m.start(), m.end(), eids, cids))
+
+    if len(raw_groups) <= 1:
+        return raw_groups
+
+    merged: list[_CitationCluster] = [raw_groups[0]]
+    for grp in raw_groups[1:]:
+        prev = merged[-1]
+        between = sentence[prev.end : grp.start]
+        if not _extract_substantive_numbers(between) and not _CLAUSE_SPLIT_RE.search(between):
+            merged[-1] = _CitationCluster(
+                start=prev.start,
+                end=grp.end,
+                eids=tuple(dict.fromkeys((*prev.eids, *grp.eids))),
+                cids=tuple(dict.fromkeys((*prev.cids, *grp.cids))),
+            )
+        else:
+            merged.append(grp)
+    return merged
 
 
-def _is_number_grounded(tok: str, grounded_values: set[float]) -> bool:
-    val = _parse_numeric_value(tok)
-    if val is None:
-        return True
-    rounded = round(val, 4)
-    if rounded in grounded_values:
-        return True
-    # Allow minor rounding tolerance (e.g. 17.955 -> 18.0 or 17.96)
-    tol = max(0.05, abs(val) * 0.002)
-    return any(abs(g - val) <= tol for g in grounded_values)
+def _segment_sentence_clauses(
+    sentence: str,
+    *,
+    block_eids: tuple[str, ...],
+    block_cids: tuple[str, ...],
+    table_scales: tuple[tuple[NumberScale, float], ...] = (),
+) -> list[_AnswerClause]:
+    """Attribute a sentence (or its sub-clauses) to their scoped ``[E#]`` / ``[C#]`` citations."""
+    clusters = _extract_citation_clusters(sentence)
+    if not clusters:
+        return [_AnswerClause(sentence, block_eids, block_cids, table_scales)]
+
+    if len(clusters) == 1:
+        c0 = clusters[0]
+        return [_AnswerClause(sentence, c0.eids, c0.cids, table_scales)]
+
+    has_lead_in = False
+    for idx, cl in enumerate(clusters):
+        prefix = sentence[: cl.start]
+        if _LEAD_IN_CITE_RE.search(prefix):
+            has_lead_in = True
+            break
+        if idx == 0 and not _extract_substantive_numbers(prefix):
+            has_lead_in = True
+            break
+
+    if not has_lead_in:
+        # Trailing/inline citation style: each citation cluster governs its preceding span.
+        clauses: list[_AnswerClause] = []
+        cursor = 0
+        for idx, cl in enumerate(clusters):
+            span_end = cl.end
+            if idx == len(clusters) - 1:
+                span_end = len(sentence)
+            seg = sentence[cursor:span_end].strip()
+            if seg:
+                clauses.append(_AnswerClause(seg, cl.eids, cl.cids, table_scales))
+            cursor = cl.end
+        return clauses
+
+    # Lead-in (or mixed) citation style: split on explicit clause boundaries if every numeric
+    # sub-clause carries its own citation.
+    parts = [p.strip() for p in _CLAUSE_SPLIT_RE.split(sentence) if p.strip()]
+    if len(parts) >= 2:
+        part_clauses: list[_AnswerClause] = []
+        split_valid = True
+        for part in parts:
+            peids = tuple(extract_cited_eids(part))
+            pcids = tuple(extract_cited_calc_ids(part))
+            if _extract_substantive_numbers(part) and not (peids or pcids):
+                split_valid = False
+                break
+            part_clauses.append(_AnswerClause(part, peids, pcids, table_scales))
+        if split_valid:
+            return part_clauses
+
+    all_eids = tuple(dict.fromkeys(e for cl in clusters for e in cl.eids))
+    all_cids = tuple(dict.fromkeys(c for cl in clusters for c in cl.cids))
+    return [_AnswerClause(sentence, all_eids, all_cids, table_scales)]
+
+
+def _segment_answer_clauses(answer: str) -> list[_AnswerClause]:
+    """Segment ``answer`` into citation-scoped clauses across paragraphs, bullets, and tables."""
+    lines = (answer or "").splitlines()
+    clauses: list[_AnswerClause] = []
+    n = len(lines)
+    i = 0
+
+    while i < n:
+        line = lines[i]
+        stripped = line.strip()
+        if not stripped:
+            i += 1
+            continue
+
+        # 1. Markdown table block
+        if stripped.startswith("|"):
+            table_lines: list[str] = []
+            while i < n and lines[i].strip().startswith("|"):
+                table_lines.append(lines[i].strip())
+                i += 1
+            table_scales_list: list[tuple[NumberScale, float]] = []
+            for row_idx, row in enumerate(table_lines):
+                if _TABLE_SEP_ROW_RE.match(row):
+                    continue
+                if row_idx == 0:
+                    table_scales_list = detect_table_unit_scales(row)
+                row_eids = tuple(extract_cited_eids(row))
+                row_cids = tuple(extract_cited_calc_ids(row))
+                row_scales = tuple(table_scales_list)
+                cells = [c.strip() for c in row.strip("|").split("|")]
+                cited_cells = [
+                    c for c in cells if (extract_cited_eids(c) or extract_cited_calc_ids(c))
+                ]
+                if len(cited_cells) >= 2:
+                    for cell in cells:
+                        if not cell:
+                            continue
+                        ceids = tuple(extract_cited_eids(cell)) or row_eids
+                        ccids = tuple(extract_cited_calc_ids(cell)) or row_cids
+                        clauses.append(_AnswerClause(cell, ceids, ccids, row_scales))
+                else:
+                    clauses.append(_AnswerClause(row, row_eids, row_cids, row_scales))
+            continue
+
+        # 2. Bullet item block (each bullet gets its own citation inheritance scope)
+        if _BULLET_START_RE.match(line):
+            bullet_lines = [stripped]
+            i += 1
+            while (
+                i < n
+                and lines[i].strip()
+                and not lines[i].strip().startswith("|")
+                and not _BULLET_START_RE.match(lines[i])
+            ):
+                bullet_lines.append(lines[i].strip())
+                i += 1
+            block_text = " ".join(bullet_lines)
+            block_eids = tuple(extract_cited_eids(block_text))
+            block_cids = tuple(extract_cited_calc_ids(block_text))
+            for sent in _split_financial_sentences(block_text):
+                clauses.extend(
+                    _segment_sentence_clauses(
+                        sent,
+                        block_eids=block_eids,
+                        block_cids=block_cids,
+                    )
+                )
+            continue
+
+        # 3. Prose paragraph block
+        para_lines = [stripped]
+        i += 1
+        while (
+            i < n
+            and lines[i].strip()
+            and not lines[i].strip().startswith("|")
+            and not _BULLET_START_RE.match(lines[i])
+        ):
+            para_lines.append(lines[i].strip())
+            i += 1
+        block_text = " ".join(para_lines)
+        block_eids = tuple(extract_cited_eids(block_text))
+        block_cids = tuple(extract_cited_calc_ids(block_text))
+        for sent in _split_financial_sentences(block_text):
+            clauses.extend(
+                _segment_sentence_clauses(
+                    sent,
+                    block_eids=block_eids,
+                    block_cids=block_cids,
+                )
+            )
+
+    return clauses
+
+
+def _build_evidence_index(ledger: EvidenceLedger) -> dict[str, _EvidenceNumericEntry]:
+    index: dict[str, _EvidenceNumericEntry] = {}
+    for item in ledger.items():
+        nums = tuple(extract_parsed_numbers(item.excerpt))
+        # Check both excerpt and citation (e.g. sheet title "Income Statement ($M)") for table units
+        scales = list(detect_table_unit_scales(item.excerpt))
+        seen_scales = {s for s, _ in scales}
+        for s, m in detect_table_unit_scales(item.citation):
+            if s not in seen_scales:
+                seen_scales.add(s)
+                scales.append((s, m))
+        index[item.eid] = _EvidenceNumericEntry(
+            eid=item.eid,
+            numbers=nums,
+            table_scales=tuple(scales),
+        )
+    return index
+
+
+def _build_calc_index(ledger: EvidenceLedger) -> dict[str, _CalcNumericEntry]:
+    index: dict[str, _CalcNumericEntry] = {}
+    for rec in ledger.calculations():
+        res_nums = extract_parsed_numbers(rec.result)
+        res_num = res_nums[0] if res_nums else None
+        expr_nums = tuple(extract_parsed_numbers(rec.expression))
+        label_scale, label_mult, label_unit = detect_label_unit_and_scale(rec.label)
+        index[rec.calc_id] = _CalcNumericEntry(
+            calc_id=rec.calc_id,
+            result_num=res_num,
+            expr_nums=expr_nums,
+            label_scale=label_scale,
+            label_mult=label_mult,
+            label_unit=label_unit,
+            label=rec.label,
+        )
+    return index
+
+
+def _matches_evidence_entry(
+    claim: ParsedNumber,
+    entry: _EvidenceNumericEntry,
+    *,
+    claim_table_scales: Sequence[tuple[NumberScale, float]] = (),
+) -> bool:
+    return any(
+        numbers_match(
+            claim,
+            ev_num,
+            evidence_table_scales=entry.table_scales,
+            claim_table_scales=claim_table_scales,
+        )
+        for ev_num in entry.numbers
+    )
+
+
+def _matches_calc_entry(
+    claim: ParsedNumber,
+    calc: _CalcNumericEntry,
+    *,
+    claim_table_scales: Sequence[tuple[NumberScale, float]] = (),
+) -> bool:
+    c_raw = abs(claim.raw_value)
+    base_abs = 0.005 if c_raw < 1.0 else 0.05
+
+    if calc.result_num is not None:
+        r = abs(calc.result_num.raw_value)
+
+        # Label explicitly declares basis points
+        if calc.label_unit == "bps":
+            if claim.unit == "bps" and abs(r - c_raw) <= max(0.5, c_raw * 0.002):
+                return True
+            if claim.unit == "percent" and abs((r / 100.0) - c_raw) <= max(base_abs, c_raw * 0.002):
+                return True
+            if (
+                claim.unit == "none"
+                and not claim.has_explicit_scale
+                and abs(r - c_raw) <= max(0.5, c_raw * 0.002)
+            ):
+                return True
+
+        # Label explicitly declares percentage / percentage points
+        elif calc.label_unit == "percent":
+            if claim.unit == "percent":
+                tol = max(base_abs, c_raw * 0.002)
+                if abs(r - c_raw) <= tol or (0.0 < r <= 1.0 and abs((r * 100.0) - c_raw) <= tol):
+                    return True
+            elif (claim.unit == "bps" and abs((r * 100.0) - c_raw) <= max(0.5, c_raw * 0.002)) or (
+                claim.unit == "none"
+                and not claim.has_explicit_scale
+                and abs(r - c_raw) <= max(base_abs, c_raw * 0.002)
+            ):
+                return True
+
+        # Label explicitly declares currency/scale (e.g., "Revenue ($B)", "Delta in millions")
+        elif calc.label_scale is not None and calc.label_mult is not None:
+            scaled_res = ParsedNumber(
+                raw_text=calc.result_num.raw_text,
+                raw_value=calc.result_num.raw_value,
+                scale=calc.label_scale,
+                multiplier=calc.label_mult,
+                normalized_value=calc.result_num.raw_value * calc.label_mult,
+                unit="currency",
+                has_explicit_scale=True,
+            )
+            if numbers_match(claim, scaled_res, claim_table_scales=claim_table_scales):
+                return True
+            if (
+                claim.unit == "none"
+                and not claim.has_explicit_scale
+                and abs(r - c_raw) <= max(base_abs, c_raw * 0.002)
+            ):
+                return True
+
+        # Generic/unitless label (safe_calculate returns unitless floats)
+        else:
+            if claim.unit == "percent":
+                tol = max(base_abs, c_raw * 0.002)
+                if abs(r - c_raw) <= tol or (0.0 < r <= 1.0 and abs((r * 100.0) - c_raw) <= tol):
+                    return True
+            elif claim.unit == "bps":
+                tol = max(0.5, c_raw * 0.002)
+                if abs(r - c_raw) <= tol or (0.0 < r <= 50.0 and abs((r * 100.0) - c_raw) <= tol):
+                    return True
+            elif claim.unit == "ratio":
+                if abs(r - c_raw) <= max(base_abs, c_raw * 0.002):
+                    return True
+            else:
+                # Match either normalized magnitude (e.g. 59300*1e6 == $59.3B) or raw mantissa
+                if numbers_match(claim, calc.result_num, claim_table_scales=claim_table_scales):
+                    return True
+                if abs(r - c_raw) <= max(base_abs, c_raw * 0.002):
+                    return True
+
+    # Secondary: allow restating operands from c.expression when citing [C#]
+    for expr_num in calc.expr_nums:
+        if numbers_match(claim, expr_num, claim_table_scales=claim_table_scales):
+            return True
+        if (
+            calc.label_scale is None
+            and calc.label_unit is None
+            and claim.unit in {"currency", "none", "percent", "bps", "ratio"}
+            and abs(abs(expr_num.raw_value) - c_raw) <= max(base_abs, c_raw * 0.002)
+        ):
+            return True
+
+    return False
+
+
+def _find_scale_or_unit_conflict(
+    claim: ParsedNumber,
+    cited_ev_entries: Sequence[_EvidenceNumericEntry],
+    cited_calc_entries: Sequence[_CalcNumericEntry],
+) -> tuple[str, str] | None:
+    """Detect whether a failed ``claim`` shares the same mantissa as a cited item of another scale/unit."""
+    c_raw = abs(claim.raw_value)
+    tol = max(0.005 if c_raw < 1.0 else 0.05, c_raw * 0.002)
+
+    for entry in cited_ev_entries:
+        for ev_num in entry.numbers:
+            if abs(abs(ev_num.raw_value) - c_raw) <= tol:
+                if entry.table_scales and not ev_num.has_explicit_scale:
+                    scale_names = "/".join(s for s, _ in entry.table_scales)
+                    return entry.eid, f"{ev_num.raw_text} (table unit: {scale_names})"
+                return entry.eid, ev_num.raw_text
+
+    for calc in cited_calc_entries:
+        if calc.result_num is not None and abs(abs(calc.result_num.raw_value) - c_raw) <= tol:
+            desc = (
+                f"{calc.result_num.raw_text} ({calc.label})"
+                if calc.label
+                else calc.result_num.raw_text
+            )
+            return calc.calc_id, desc
+
+    return None
 
 
 def verify_response(
@@ -151,28 +683,119 @@ def verify_response(
     if evidence_items and not cited_eids and not abstaining:
         issues.append("Answer contains no [E#] evidence citations despite retrieved evidence.")
 
-    # Check numerical grounding against ledger excerpts + calculation inputs/outputs
-    corpus_parts = [item.excerpt for item in evidence_items] + [
-        f"{c.expression} = {c.result}" for c in calc_records
-    ]
-    corpus_text = "\n".join(corpus_parts)
-    grounded_values = _extract_grounding_numbers(corpus_text) if corpus_text else set()
+    ev_index = _build_evidence_index(ledger)
+    calc_index = _build_calc_index(ledger)
+    all_ev_entries = list(ev_index.values())
+    all_calc_entries = list(calc_index.values())
 
     unverified_numbers: list[str] = []
+    numeric_issues: list[str] = []
+
     if not abstaining and (evidence_items or calc_records):
-        for tok in extract_key_numbers(answer):
-            if not _is_number_grounded(tok, grounded_values):
-                unverified_numbers.append(tok)
+        for clause in _segment_answer_clauses(answer):
+            claims = _extract_substantive_numbers(clause.text)
+            if not claims:
+                continue
+
+            clause_valid_eids = [e for e in clause.cited_eids if e in ev_index]
+            clause_valid_cids = [c for c in clause.cited_cids if c in calc_index]
+            has_scoped_citations = bool(clause_valid_eids or clause_valid_cids)
+
+            if has_scoped_citations:
+                scoped_ev = [ev_index[e] for e in clause_valid_eids]
+                scoped_calc = [calc_index[c] for c in clause_valid_cids]
+                cited_label = ", ".join([*clause_valid_eids, *clause_valid_cids])
+                cited_ev_set = set(clause_valid_eids)
+                cited_calc_set = set(clause_valid_cids)
+            else:
+                # Uncited block (or clause citing only invalid IDs): verify scale/unit against full ledger
+                scoped_ev = all_ev_entries
+                scoped_calc = all_calc_entries
+                cited_label = ""
+                cited_ev_set = set()
+                cited_calc_set = set()
+
+            clause_unverified: list[str] = []
+            for claim in claims:
+                grounded = any(
+                    _matches_evidence_entry(claim, entry, claim_table_scales=clause.table_scales)
+                    for entry in scoped_ev
+                ) or any(
+                    _matches_calc_entry(claim, calc, claim_table_scales=clause.table_scales)
+                    for calc in scoped_calc
+                )
+                if grounded:
+                    continue
+
+                if claim.raw_text not in unverified_numbers:
+                    unverified_numbers.append(claim.raw_text)
+
+                if has_scoped_citations:
+                    # 1. Check whether claim actually belongs to an uncited [E#]/[C#] item
+                    other_sources = [
+                        e.eid
+                        for e in all_ev_entries
+                        if e.eid not in cited_ev_set
+                        and _matches_evidence_entry(
+                            claim, e, claim_table_scales=clause.table_scales
+                        )
+                    ] + [
+                        c.calc_id
+                        for c in all_calc_entries
+                        if c.calc_id not in cited_calc_set
+                        and _matches_calc_entry(claim, c, claim_table_scales=clause.table_scales)
+                    ]
+                    if other_sources:
+                        msg = (
+                            f"Citation misattribution in clause citing [{cited_label}]: "
+                            f"'{claim.raw_text}' is not grounded in [{cited_label}] "
+                            f"(found in [{', '.join(other_sources[:3])}] instead)."
+                        )
+                        if msg not in numeric_issues:
+                            numeric_issues.append(msg)
+                        continue
+
+                    # 2. Check whether claim conflicts in scale/unit with a cited [E#]/[C#] item
+                    conflict = _find_scale_or_unit_conflict(claim, scoped_ev, scoped_calc)
+                    if conflict is not None:
+                        conflict_id, conflict_tok = conflict
+                        msg = (
+                            f"Scale/unit mismatch in clause citing [{cited_label}]: "
+                            f"'{claim.raw_text}' conflicts with [{conflict_id}] "
+                            f"(found '{conflict_tok}')."
+                        )
+                        if msg not in numeric_issues:
+                            numeric_issues.append(msg)
+                        continue
+
+                if claim.raw_text not in clause_unverified:
+                    clause_unverified.append(claim.raw_text)
+
+            if clause_unverified:
+                if has_scoped_citations:
+                    msg = (
+                        f"Unverified numeric value(s) in clause citing [{cited_label}]: "
+                        + ", ".join(clause_unverified[:6])
+                        + "."
+                    )
+                else:
+                    msg = (
+                        "Numeric value(s) not directly grounded in retrieved evidence or "
+                        "calculator outputs: " + ", ".join(clause_unverified[:8]) + "."
+                    )
+                if msg not in numeric_issues:
+                    numeric_issues.append(msg)
+
     elif not abstaining and not evidence_items and not calc_records:
         # No evidence was retrieved at all yet numeric claims appear
         unverified_numbers = extract_key_numbers(answer)
+        if unverified_numbers:
+            numeric_issues.append(
+                "Numeric value(s) not directly grounded in retrieved evidence or "
+                "calculator outputs: " + ", ".join(unverified_numbers[:8]) + "."
+            )
 
-    if unverified_numbers:
-        issues.append(
-            "Numeric value(s) not directly grounded in retrieved evidence or calculator outputs: "
-            + ", ".join(unverified_numbers[:8])
-            + "."
-        )
+    issues.extend(numeric_issues[:8])
 
     llm_faithful: bool | None = None
     if enable_llm_check and llm is not None and not is_mock and evidence_items and not abstaining:

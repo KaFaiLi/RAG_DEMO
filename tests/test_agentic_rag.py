@@ -700,7 +700,7 @@ def test_verifier_citations_numbers_and_repair_loop(tmp_path: Path) -> None:
     )
     assert bad.passed is False
     assert "E99" in bad.invalid_eids
-    assert "$142.5" in bad.unverified_numbers
+    assert "$142.5 billion" in bad.unverified_numbers
 
     # Regression: unanchored substring match must not pass ($125.4 in evidence vs $25.4 in answer)
     sub_ledger = EvidenceLedger()
@@ -716,7 +716,7 @@ def test_verifier_citations_numbers_and_repair_loop(tmp_path: Path) -> None:
 
     sub_bad = verify_response("Operating income was $25.4 billion (25.4%) [E1].", sub_ledger)
     assert sub_bad.passed is False
-    assert "$25.4" in sub_bad.unverified_numbers
+    assert "$25.4 billion" in sub_bad.unverified_numbers
     assert "25.4%" in sub_bad.unverified_numbers
 
     # End-to-end repair loop via orchestrator with scripted non-mock chat LLM
