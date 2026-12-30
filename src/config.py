@@ -39,6 +39,7 @@ class AzureOpenAIConfig(BaseModel):
     max_retries: int = 4
     timeout_seconds: int = 60
     temperature: float | None = None
+    reasoning_effort: Literal["none", "minimal", "low", "medium", "high"] | None = None
 
 
 class PdfParsingConfig(BaseModel):
@@ -286,6 +287,21 @@ class EvaluationConfig(BaseModel):
     bootstrap_seed: int = 42
 
 
+class APIConfig(BaseModel):
+    """OpenAI-compatible FastAPI server settings for Open WebUI and external chat clients."""
+
+    host: str = "0.0.0.0"
+    port: int = 8000
+    api_key: str | None = None
+    cors_origins: list[str] = Field(default_factory=lambda: ["*"])
+    stream_tokens: bool = True
+    include_reasoning_trace: bool = True
+    include_citations_section: bool = True
+    include_calculations_section: bool = True
+    include_verification_footer: bool = True
+    default_model: str = "enterprise-rag-auto"
+
+
 class AppConfig(BaseModel):
     project: ProjectConfig = Field(default_factory=ProjectConfig)
     azure_openai: AzureOpenAIConfig = Field(default_factory=AzureOpenAIConfig)
@@ -299,6 +315,7 @@ class AppConfig(BaseModel):
     agent: AgentConfig = Field(default_factory=AgentConfig)
     graph: GraphConfig = Field(default_factory=GraphConfig)
     evaluation: EvaluationConfig = Field(default_factory=EvaluationConfig)
+    api: APIConfig = Field(default_factory=APIConfig)
     root_dir: Path = PROJECT_ROOT
 
     def resolve_path(self, rel_or_abs: str | Path) -> Path:
@@ -335,6 +352,8 @@ def load_config(
 
     if env_qdrant_url := os.getenv("QDRANT_URL"):
         raw.setdefault("vector_store", {})["url"] = env_qdrant_url
+    if env_rag_api_key := os.getenv("RAG_API_KEY"):
+        raw.setdefault("api", {})["api_key"] = env_rag_api_key
 
     if overrides:
         raw = _deep_merge(raw, overrides)

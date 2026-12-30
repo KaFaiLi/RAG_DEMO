@@ -11,8 +11,9 @@ from typing import Any, Literal
 
 from langchain.agents import create_agent
 from langchain.agents.middleware import AgentMiddleware, ModelRequest, ModelResponse, hook_config
-from langchain_core.messages import AIMessage, SystemMessage
+from langchain_core.messages import AIMessage, AIMessageChunk, SystemMessage
 from langchain_core.prompts import ChatPromptTemplate
+from langchain_openai import AzureChatOpenAI
 from langgraph.checkpoint.memory import InMemorySaver
 
 from src.agent.evidence import EvidenceLedger, allowed_doc_ids_for_filter
@@ -200,13 +201,38 @@ def build_rag_agent(
         trace_sink=trace_sink,
     )
     system_prompt = build_analyst_system_prompt(pipeline, security_filter=security_filter)
+    agent_model: Any = pipeline.chat_llm
+    if (
+        isinstance(agent_model, AzureChatOpenAI)
+        and agent_model.reasoning_effort is None
+        and not agent_model.use_responses_api
+        and (agent_model.deployment_name or "").lower().startswith("gpt-6")
+    ):
+        # GPT-6 Chat Completions rejects function tools unless reasoning_effort='none' or Responses API is used.
+        agent_model = agent_model.model_copy(update={"reasoning_effort": "none"})
     return create_agent(
-        model=pipeline.chat_llm,
+        model=agent_model,
         tools=tools,
         system_prompt=system_prompt,
         middleware=[mw],
         checkpointer=checkpointer,
     )
+
+
+def _extract_chunk_text(content: Any) -> str:
+    if isinstance(content, str):
+        return content
+    if isinstance(content, list):
+        parts: list[str] = []
+        for item in content:
+            if isinstance(item, str):
+                parts.append(item)
+            elif isinstance(item, dict) and item.get("type") == "text":
+                text = item.get("text")
+                if isinstance(text, str):
+                    parts.append(text)
+        return "".join(parts)
+    return ""
 
 
 def _extract_last_ai_text(messages: list[Any]) -> str:
@@ -379,6 +405,8 @@ class AgenticRAGOrchestrator:
         query: str,
         answer: str,
         ledger: EvidenceLedger,
+        *,
+        allow_repair: bool = True,
     ) -> tuple[str, VerificationReport, int]:
         cfg = self.config.agent
         if not cfg.enable_verifier:
@@ -394,7 +422,8 @@ class AgenticRAGOrchestrator:
         repairs = 0
         current = answer
         while (
-            not report.passed
+            allow_repair
+            and not report.passed
             and repairs < cfg.max_repair_attempts
             and self.pipeline.chat_llm is not None
             and not self.is_mock
@@ -650,8 +679,9 @@ class AgenticRAGOrchestrator:
         security_filter: RetrievalFilter | None = None,
         mode_override: GenerationRoute | str | None = None,
         thread_id: str | None = None,
+        stream_tokens: bool = False,
     ) -> Iterator[dict[str, Any]]:
-        """Yield structured progress events (route, tool calls, verification, final response)."""
+        """Yield structured progress events (route, status, tool calls, tokens, verification, final)."""
         t0 = time.perf_counter()
         t_route = time.perf_counter()
         decision = self.router.route(query, mode_override=mode_override)
@@ -667,17 +697,41 @@ class AgenticRAGOrchestrator:
         tool_traces: list[ToolCallTrace] = []
         iterations = 1
         budget_exhausted = False
+        tokens_streamed = False
 
         t_gen = time.perf_counter()
         if decision.route == "fast_rag":
-            answer = self.fast_synthesizer.run(
-                query, ledger=ledger, security_filter=security_filter
-            )
+            yield {"type": "status", "message": "Retrieving and reranking financial documents..."}
+            if stream_tokens:
+                parts: list[str] = []
+                for token in self.fast_synthesizer.stream(
+                    query, ledger=ledger, security_filter=security_filter
+                ):
+                    parts.append(token)
+                    tokens_streamed = True
+                    yield {"type": "token", "text": token}
+                answer = "".join(parts).strip()
+            else:
+                answer = self.fast_synthesizer.run(
+                    query, ledger=ledger, security_filter=security_filter
+                )
         elif decision.route == "global_map_reduce":
-            answer = self.global_synthesizer.run(
-                query, ledger=ledger, security_filter=security_filter
-            )
+            yield {"type": "status", "message": "Mapping graph communities across corpus..."}
+            if stream_tokens:
+                parts = []
+                for token in self.global_synthesizer.stream(
+                    query, ledger=ledger, security_filter=security_filter
+                ):
+                    parts.append(token)
+                    tokens_streamed = True
+                    yield {"type": "token", "text": token}
+                answer = "".join(parts).strip()
+            else:
+                answer = self.global_synthesizer.run(
+                    query, ledger=ledger, security_filter=security_filter
+                )
         else:
+            yield {"type": "status", "message": "Running agentic financial analyst tools..."}
             budget_mw = IterationBudgetMiddleware(max_iterations=self.config.agent.max_iterations)
             active_cp = self.checkpointer if scoped_tid else None
             agent = build_rag_agent(
@@ -696,17 +750,47 @@ class AgenticRAGOrchestrator:
 
             emitted_traces = 0
             last_messages: list[Any] = []
-            for event in agent.stream(
-                {"messages": [{"role": "user", "content": query}]},
-                config=invoke_cfg,
-                stream_mode="values",
-            ):
-                if isinstance(event, dict) and "messages" in event:
-                    last_messages = list(event["messages"])
-                while emitted_traces < len(tool_traces):
-                    tr = tool_traces[emitted_traces]
-                    emitted_traces += 1
-                    yield {"type": "tool", "trace": tr}
+            if stream_tokens:
+                for mode, payload in agent.stream(
+                    {"messages": [{"role": "user", "content": query}]},
+                    config=invoke_cfg,
+                    stream_mode=["messages", "values"],
+                ):
+                    if mode == "values":
+                        if isinstance(payload, dict) and "messages" in payload:
+                            last_messages = list(payload["messages"])
+                        while emitted_traces < len(tool_traces):
+                            tr = tool_traces[emitted_traces]
+                            emitted_traces += 1
+                            yield {"type": "tool", "trace": tr}
+                    elif mode == "messages" and isinstance(payload, tuple) and payload:
+                        msg_chunk = payload[0]
+                        msg_meta = (
+                            payload[1] if len(payload) > 1 and isinstance(payload[1], dict) else {}
+                        )
+                        node_name = msg_meta.get("langgraph_node")
+                        if (
+                            node_name in (None, "model", "agent")
+                            and isinstance(msg_chunk, (AIMessageChunk, AIMessage))
+                            and not getattr(msg_chunk, "tool_call_chunks", None)
+                            and not getattr(msg_chunk, "tool_calls", None)
+                        ):
+                            delta_text = _extract_chunk_text(msg_chunk.content)
+                            if delta_text:
+                                tokens_streamed = True
+                                yield {"type": "token", "text": delta_text}
+            else:
+                for event in agent.stream(
+                    {"messages": [{"role": "user", "content": query}]},
+                    config=invoke_cfg,
+                    stream_mode="values",
+                ):
+                    if isinstance(event, dict) and "messages" in event:
+                        last_messages = list(event["messages"])
+                    while emitted_traces < len(tool_traces):
+                        tr = tool_traces[emitted_traces]
+                        emitted_traces += 1
+                        yield {"type": "tool", "trace": tr}
 
             answer = _extract_last_ai_text(last_messages)
             iterations = max(1, budget_mw.calls)
@@ -715,7 +799,12 @@ class AgenticRAGOrchestrator:
         gen_ms = round((time.perf_counter() - t_gen) * 1000, 2)
 
         t_ver = time.perf_counter()
-        final_answer, verification, repairs = self._run_verification_sync(query, answer, ledger)
+        final_answer, verification, repairs = self._run_verification_sync(
+            query,
+            answer,
+            ledger,
+            allow_repair=not tokens_streamed,
+        )
         verify_ms = round((time.perf_counter() - t_ver) * 1000, 2)
         total_ms = round((time.perf_counter() - t0) * 1000, 2)
         yield {"type": "verification", "verification": verification, "repair_attempts": repairs}
@@ -737,7 +826,7 @@ class AgenticRAGOrchestrator:
                 "total_ms": total_ms,
             },
         )
-        yield {"type": "final", "response": response}
+        yield {"type": "final", "response": response, "tokens_streamed": tokens_streamed}
 
 
 __all__ = [

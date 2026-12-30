@@ -314,10 +314,13 @@ def create_chat_llm(
     }
     deployment, _ = deployment_map[role]
     temp = config.azure_openai.temperature if temperature is None else temperature
+    effort = _clean_env("AZURE_OPENAI_REASONING_EFFORT") or config.azure_openai.reasoning_effort
 
     chat_kwargs: dict[str, Any] = {"azure_deployment": deployment, **common}
     if temp is not None:
         chat_kwargs["temperature"] = temp
+    if effort is not None:
+        chat_kwargs["reasoning_effort"] = effort
 
     return AzureChatOpenAI(**chat_kwargs)
 
