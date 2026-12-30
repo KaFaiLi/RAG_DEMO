@@ -25,21 +25,102 @@ if TYPE_CHECKING:
     from src.pipeline import EnterpriseRAGPipeline
 
 
+def _format_int_span(values: list[int], singular: str, plural: str) -> str:
+    """Format single, contiguous, or sparse container numbers (e.g. ``Slides 4–6`` / ``Slides 4, 6``)."""
+    nums = sorted(set(values))
+    if not nums:
+        return ""
+    if len(nums) == 1:
+        return f"{singular} {nums[0]}"
+    if nums == list(range(nums[0], nums[-1] + 1)):
+        return f"{plural} {nums[0]}–{nums[-1]}"
+    if len(nums) <= 4:
+        return f"{plural} {', '.join(str(n) for n in nums)}"
+    return f"{plural} {nums[0]}–{nums[-1]}"
+
+
+def _format_sheet_span(sheets: list[str]) -> str:
+    unique = list(dict.fromkeys(s.strip() for s in sheets if s.strip()))
+    if not unique:
+        return ""
+    if len(unique) == 1:
+        return f"Sheet: {unique[0]}"
+    if len(unique) <= 3:
+        return f"Sheets: {', '.join(unique)}"
+    return f"Sheets: {unique[0]}, {unique[1]} (+{len(unique) - 2} more)"
+
+
+def _extract_int_locations(
+    scalar: int | None,
+    extra: dict[str, Any],
+    list_key: str,
+    range_key: str,
+) -> list[int]:
+    raw_list = extra.get(list_key)
+    if isinstance(raw_list, list):
+        nums = [int(v) for v in raw_list if isinstance(v, int)]
+        if nums:
+            return list(dict.fromkeys(nums))
+    raw_range = extra.get(range_key)
+    if (
+        isinstance(raw_range, (list, tuple))
+        and len(raw_range) == 2
+        and isinstance(raw_range[0], int)
+        and isinstance(raw_range[1], int)
+    ):
+        lo, hi = int(raw_range[0]), int(raw_range[1])
+        if lo <= hi and (hi - lo) <= 100:
+            return list(range(lo, hi + 1))
+        return [lo, hi]
+    return [scalar] if scalar is not None else []
+
+
+def _extract_sheet_locations(scalar: str | None, extra: dict[str, Any]) -> list[str]:
+    raw_list = extra.get("sheets")
+    if isinstance(raw_list, list):
+        names = [str(v).strip() for v in raw_list if str(v).strip()]
+        if names:
+            return list(dict.fromkeys(names))
+    return [scalar.strip()] if scalar and scalar.strip() else []
+
+
+def _format_citation_from_parts(
+    source_path: str,
+    fiscal_period: str | None,
+    sheets: list[str],
+    slides: list[int],
+    pages: list[int],
+    section: str | None,
+) -> str:
+    fname = Path(source_path).name
+    parts = [fname]
+    if fiscal_period:
+        parts.append(fiscal_period)
+    if sheets:
+        parts.append(_format_sheet_span(sheets))
+    elif slides:
+        parts.append(_format_int_span(slides, "Slide", "Slides"))
+    elif pages:
+        parts.append(_format_int_span(pages, "Page", "Pages"))
+    elif section:
+        parts.append(section[:50])
+    return "[" + " | ".join(parts) + "]"
+
+
 def format_citation(meta: DocumentMetadata) -> str:
     """Build a canonical human-readable bracket citation from ``DocumentMetadata``."""
-    fname = Path(meta.source_path).name
-    parts = [fname]
-    if meta.fiscal_period:
-        parts.append(meta.fiscal_period)
-    if meta.sheet_name:
-        parts.append(f"Sheet: {meta.sheet_name}")
-    elif meta.slide_num is not None:
-        parts.append(f"Slide {meta.slide_num}")
-    elif meta.page_num is not None:
-        parts.append(f"Page {meta.page_num}")
-    elif meta.section:
-        parts.append(meta.section[:50])
-    return "[" + " | ".join(parts) + "]"
+    extra = meta.extra if isinstance(meta.extra, dict) else {}
+    sheets = _extract_sheet_locations(meta.sheet_name, extra)
+    slides = _extract_int_locations(meta.slide_num, extra, "slides", "slide_range")
+    pages = _extract_int_locations(meta.page_num, extra, "pages", "page_range")
+    return _format_citation_from_parts(
+        source_path=meta.source_path,
+        fiscal_period=meta.fiscal_period,
+        sheets=sheets,
+        slides=slides,
+        pages=pages,
+        section=meta.section,
+    )
 
 
 class EvidenceLedger:
@@ -60,9 +141,126 @@ class EvidenceLedger:
         source_tool: str = "search_financial_documents",
         parent_index: int | None = None,
     ) -> tuple[EvidenceItem, bool]:
-        """Register a ``RetrievalResult`` and deduplicate identical ``parent_id``s."""
-        citation = format_citation(hit.metadata)
+        """Register a ``RetrievalResult``, deduplicating identical ``parent_id``s while merging spans."""
+        meta = hit.metadata
+        extra = meta.extra if isinstance(meta.extra, dict) else {}
+        hit_sheets = _extract_sheet_locations(meta.sheet_name, extra)
+        hit_slides = _extract_int_locations(meta.slide_num, extra, "slides", "slide_range")
+        hit_pages = _extract_int_locations(meta.page_num, extra, "pages", "page_range")
+        hit_periods = list(meta.fiscal_periods) or (
+            [meta.fiscal_period] if meta.fiscal_period else []
+        )
+        citation = format_citation(meta)
         dedup_key = f"parent:{hit.parent_id}" if hit.parent_id else f"doc:{hit.doc_id}:{citation}"
+
+        with self._lock:
+            if dedup_key in self._dedup_to_eid:
+                eid = self._dedup_to_eid[dedup_key]
+                existing = self._by_eid[eid]
+                merged_meta = dict(existing.metadata)
+
+                prev_sheets = _extract_sheet_locations(
+                    str(merged_meta.get("sheet_name") or "") or None, merged_meta
+                )
+                prev_slides = _extract_int_locations(
+                    merged_meta.get("slide_num")
+                    if isinstance(merged_meta.get("slide_num"), int)
+                    else None,
+                    merged_meta,
+                    "slides",
+                    "slide_range",
+                )
+                prev_pages = _extract_int_locations(
+                    merged_meta.get("page_num")
+                    if isinstance(merged_meta.get("page_num"), int)
+                    else None,
+                    merged_meta,
+                    "pages",
+                    "page_range",
+                )
+
+                merged_sheets = list(dict.fromkeys([*prev_sheets, *hit_sheets]))
+                merged_slides = sorted({*prev_slides, *hit_slides})
+                merged_pages = sorted({*prev_pages, *hit_pages})
+
+                prev_periods = [
+                    str(p)
+                    for p in (merged_meta.get("fiscal_periods") or [])
+                    if isinstance(p, str) and p.strip()
+                ]
+                seen_fp_keys: set[str] = set()
+                merged_periods: list[str] = []
+                for p in [*prev_periods, *hit_periods]:
+                    k = normalize_fiscal_period_key(p)
+                    if k is not None and k not in seen_fp_keys:
+                        seen_fp_keys.add(k)
+                        merged_periods.append(p)
+
+                if merged_sheets:
+                    merged_meta["sheets"] = merged_sheets
+                    merged_meta["sheet_name"] = merged_sheets[0]
+                if merged_slides:
+                    merged_meta["slides"] = merged_slides
+                    merged_meta["slide_num"] = merged_slides[0]
+                    if len(merged_slides) > 1:
+                        merged_meta["slide_range"] = [merged_slides[0], merged_slides[-1]]
+                if merged_pages:
+                    merged_meta["pages"] = merged_pages
+                    merged_meta["page_num"] = merged_pages[0]
+                    if len(merged_pages) > 1:
+                        merged_meta["page_range"] = [merged_pages[0], merged_pages[-1]]
+                if merged_periods:
+                    merged_meta["fiscal_periods"] = merged_periods
+
+                merged_citation = _format_citation_from_parts(
+                    source_path=str(merged_meta.get("source_path") or meta.source_path),
+                    fiscal_period=(
+                        str(merged_meta["fiscal_period"])
+                        if merged_meta.get("fiscal_period")
+                        else meta.fiscal_period
+                    ),
+                    sheets=merged_sheets,
+                    slides=merged_slides,
+                    pages=merged_pages,
+                    section=(
+                        str(merged_meta["section"]) if merged_meta.get("section") else meta.section
+                    ),
+                )
+                if merged_citation != existing.citation or merged_meta != existing.metadata:
+                    updated = existing.model_copy(
+                        update={"citation": merged_citation, "metadata": merged_meta}
+                    )
+                    self._by_eid[eid] = updated
+                    for idx, it in enumerate(self._items):
+                        if it.eid == eid:
+                            self._items[idx] = updated
+                            break
+                    return updated, True
+                return existing, True
+
+        item_meta: dict[str, Any] = {
+            "source_path": meta.source_path,
+            "file_format": meta.file_format,
+            "company": meta.company,
+            "doc_type": meta.doc_type,
+            "fiscal_period": meta.fiscal_period,
+            "fiscal_periods": hit_periods,
+            "sheet_name": meta.sheet_name,
+            "slide_num": meta.slide_num,
+            "page_num": meta.page_num,
+            "section": meta.section,
+        }
+        if hit_sheets:
+            item_meta["sheets"] = hit_sheets
+        if hit_slides:
+            item_meta["slides"] = hit_slides
+            if len(hit_slides) > 1:
+                item_meta["slide_range"] = [min(hit_slides), max(hit_slides)]
+        if hit_pages:
+            item_meta["pages"] = hit_pages
+            if len(hit_pages) > 1:
+                item_meta["page_range"] = [min(hit_pages), max(hit_pages)]
+
         return self.register_custom(
             doc_id=hit.doc_id,
             citation=citation,
@@ -71,17 +269,7 @@ class EvidenceLedger:
             parent_id=hit.parent_id,
             parent_index=parent_index,
             score=hit.score,
-            metadata={
-                "source_path": hit.metadata.source_path,
-                "file_format": hit.metadata.file_format,
-                "company": hit.metadata.company,
-                "doc_type": hit.metadata.doc_type,
-                "fiscal_period": hit.metadata.fiscal_period,
-                "sheet_name": hit.metadata.sheet_name,
-                "slide_num": hit.metadata.slide_num,
-                "page_num": hit.metadata.page_num,
-                "section": hit.metadata.section,
-            },
+            metadata=item_meta,
             dedup_key=dedup_key,
         )
 

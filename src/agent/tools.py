@@ -151,9 +151,17 @@ def build_rag_tools(
                     f"Available companies include: {', '.join(available_companies[:12])}."
                 )
             elif comp_docs and requested.fiscal_periods:
-                avail_periods = sorted(
-                    {str(d["fiscal_period"]) for d in comp_docs if d.get("fiscal_period")}
+                meta_map = pipeline.parent_store.get_document_metadata(
+                    [str(d["doc_id"]) for d in comp_docs]
                 )
+                avail_set: set[str] = set()
+                for d in comp_docs:
+                    if d.get("fiscal_period"):
+                        avail_set.add(str(d["fiscal_period"]))
+                    doc_meta = meta_map.get(str(d["doc_id"]))
+                    if doc_meta is not None:
+                        avail_set.update(doc_meta.fiscal_periods)
+                avail_periods = sorted(avail_set)
                 hints.append(
                     f"Found {len(comp_docs)} doc(s) for '{req_c}' with fiscal periods "
                     f"[{', '.join(avail_periods[:10]) or 'unspecified'}], "
@@ -498,11 +506,20 @@ def build_rag_tools(
             ]
         if fiscal_period:
             want_fp = normalize_fiscal_period_key(fiscal_period)
-            docs = [
-                d
-                for d in docs
-                if normalize_fiscal_period_key(str(d.get("fiscal_period") or "")) == want_fp
-            ]
+            meta_map = pipeline.parent_store.get_document_metadata([str(d["doc_id"]) for d in docs])
+
+            def _doc_matches_period(doc_row: dict[str, object]) -> bool:
+                if normalize_fiscal_period_key(str(doc_row.get("fiscal_period") or "")) == want_fp:
+                    return True
+                doc_meta = meta_map.get(str(doc_row["doc_id"]))
+                if doc_meta is None:
+                    return False
+                return any(
+                    normalize_fiscal_period_key(fp) == want_fp
+                    for fp in (doc_meta.fiscal_period, *doc_meta.fiscal_periods)
+                )
+
+            docs = [d for d in docs if _doc_matches_period(d)]
 
         if not docs:
             out = "No accessible indexed documents matched the criteria."

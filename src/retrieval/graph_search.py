@@ -7,11 +7,17 @@ import re
 import time
 from collections.abc import Sequence
 from collections.abc import Set as AbstractSet
+from dataclasses import dataclass, field
 from typing import Any
 
 import networkx as nx
 
-from src.chunking.table_splitter import Block, segment_blocks
+from src.chunking.table_splitter import (
+    RowGroupStack,
+    classify_table_row,
+    is_separator_line,
+    is_table_line,
+)
 from src.config import GraphConfig
 from src.embedding.embedder import CachedBatchEmbedder
 from src.graph.canonicalizer import EntityCanonicalizer
@@ -34,15 +40,82 @@ from src.schemas import (
 _WS_RE = re.compile(r"\s+")
 _CITATION_HEADER_RE = re.compile(r"^(\[[^\n]{1,200}\])\n")
 _LONE_HEADING_RE = re.compile(r"^#{1,3}\s+\S[^\n]*$")
-_PARAGRAPH_SPLIT_RE = re.compile(r"\n\s*\n")
+_HARD_MARKER_RE = re.compile(r"^#{1,2}\s+\S")
+_PAGE_RE = re.compile(r"^#{1,3}\s+Page\s+(\d+)\b", re.IGNORECASE)
+_SLIDE_RE = re.compile(r"^#{1,3}\s+Slide\s+(\d+)\b", re.IGNORECASE)
+_SHEET_RE = re.compile(r"^#{1,3}\s+Sheet:\s*([^\n(\[]+)", re.IGNORECASE)
+_HEADING_RE = re.compile(r"^#{1,3}\s+(.+)$")
+_CAPTION_RE = re.compile(
+    r"^(Slide\s+\d+\s+Table\s+\d+|Extracted Table\s+[\d.]+|Chart:|Embedded Chart Data|"
+    r"Speaker Notes)",
+    re.IGNORECASE,
+)
 
 
-def _split_long_prose(paragraph: str, budget: int) -> list[str]:
-    """Split an oversized prose paragraph into overlapping windows <= ``budget`` chars."""
+@dataclass
+class _SpannedBlock:
+    """Prose or table block carrying exact character offsets into ``body``."""
+
+    kind: str  # "prose" | "table"
+    lines: list[str] = field(default_factory=list)
+    line_spans: list[tuple[int, int]] = field(default_factory=list)
+    header: str | None = None
+    header_span: tuple[int, int] | None = None
+    separator: str | None = None
+
+
+def _segment_blocks_with_spans(text: str) -> list[_SpannedBlock]:
+    """Segment ``text`` into prose and table blocks while tracking exact line char offsets."""
+    raw_lines = text.splitlines(keepends=True)
+    line_records: list[tuple[str, int, int]] = []
+    pos = 0
+    for raw_ln in raw_lines:
+        clean_ln = raw_ln.rstrip("\r\n")
+        line_records.append((clean_ln, pos, pos + len(clean_ln)))
+        pos += len(raw_ln)
+
+    blocks: list[_SpannedBlock] = []
+    i = 0
+    n = len(line_records)
+    while i < n:
+        line, l_start, l_end = line_records[i]
+        if is_table_line(line):
+            block = _SpannedBlock(kind="table")
+            if (
+                i + 1 < n
+                and is_separator_line(line_records[i + 1][0])
+                and not is_separator_line(line)
+            ):
+                block.header = line
+                block.header_span = (l_start, l_end)
+                block.separator = line_records[i + 1][0]
+                i += 2
+            while i < n and is_table_line(line_records[i][0]):
+                ln_t, s_pos, e_pos = line_records[i]
+                block.lines.append(ln_t)
+                block.line_spans.append((s_pos, e_pos))
+                i += 1
+            blocks.append(block)
+            continue
+        if blocks and blocks[-1].kind == "prose":
+            blocks[-1].lines.append(line)
+            blocks[-1].line_spans.append((l_start, l_end))
+        else:
+            blocks.append(_SpannedBlock(kind="prose", lines=[line], line_spans=[(l_start, l_end)]))
+        i += 1
+    return [b for b in blocks if b.kind == "table" or "\n".join(b.lines).strip()]
+
+
+def _split_long_prose_with_spans(
+    paragraph: str,
+    base_start: int,
+    budget: int,
+) -> list[tuple[str, int, int]]:
+    """Split an oversized prose paragraph into overlapping windows <= ``budget`` chars with spans."""
     if len(paragraph) <= budget:
-        return [paragraph]
+        return [(paragraph, base_start, base_start + len(paragraph))]
 
-    windows: list[str] = []
+    windows: list[tuple[str, int, int]] = []
     stride = max(80, budget // 2)
     n = len(paragraph)
     start = 0
@@ -58,54 +131,95 @@ def _split_long_prose(paragraph: str, budget: int) -> list[str]:
                     break
             if cut > start:
                 end = cut
-        chunk = paragraph[start:end].strip()
+        raw_slice = paragraph[start:end]
+        lead_ws = len(raw_slice) - len(raw_slice.lstrip())
+        chunk = raw_slice.strip()
         if chunk:
-            windows.append(chunk)
+            c_start = base_start + start + lead_ws
+            windows.append((chunk, c_start, c_start + len(chunk)))
         if end >= n:
             break
         start = max(start + 1, min(end, start + stride))
     return windows
 
 
-def _extract_prose_windows(block: Block, budget: int) -> list[str]:
-    """Build contiguous prose candidate windows <= ``budget`` chars, preserving headings."""
-    raw_paras = [p.strip() for p in _PARAGRAPH_SPLIT_RE.split("\n".join(block.lines)) if p.strip()]
-    merged: list[str] = []
-    pending_heading: list[str] = []
-    for para in raw_paras:
+def _extract_prose_windows_with_spans(
+    block: _SpannedBlock,
+    budget: int,
+) -> list[tuple[str, int, int]]:
+    """Build contiguous prose candidate windows <= ``budget`` chars, tracking exact char spans."""
+    raw_paras: list[tuple[str, int, int]] = []
+    cur_lines: list[str] = []
+    cur_start: int | None = None
+    cur_end: int = 0
+
+    for ln, (l_start, l_end) in zip(block.lines, block.line_spans, strict=True):
+        if not ln.strip():
+            if cur_lines and cur_start is not None:
+                joined = "\n".join(cur_lines).strip()
+                if joined:
+                    raw_paras.append((joined, cur_start, cur_end))
+                cur_lines = []
+                cur_start = None
+            continue
+        if cur_start is None:
+            cur_start = l_start
+        cur_lines.append(ln)
+        cur_end = l_end
+    if cur_lines and cur_start is not None:
+        joined = "\n".join(cur_lines).strip()
+        if joined:
+            raw_paras.append((joined, cur_start, cur_end))
+
+    merged: list[tuple[str, int, int]] = []
+    pending_heading: list[tuple[str, int, int]] = []
+    for para, p_start, p_end in raw_paras:
         if _LONE_HEADING_RE.match(para):
-            pending_heading.append(para)
+            pending_heading.append((para, p_start, p_end))
             continue
         if pending_heading:
-            para = "\n".join([*pending_heading, para])
+            para = "\n".join([*(h for h, _, _ in pending_heading), para])
+            p_start = pending_heading[0][1]
             pending_heading = []
-        merged.append(para)
+        merged.append((para, p_start, p_end))
     if pending_heading:
-        merged.append("\n".join(pending_heading))
+        merged.append(
+            (
+                "\n".join(h for h, _, _ in pending_heading),
+                pending_heading[0][1],
+                pending_heading[-1][2],
+            )
+        )
 
-    units: list[str] = []
-    for para in merged:
-        units.extend(_split_long_prose(para, budget))
+    units: list[tuple[str, int, int]] = []
+    for para, p_start, _p_end in merged:
+        units.extend(_split_long_prose_with_spans(para, p_start, budget))
 
     if not units:
         return []
 
-    windows: list[str] = []
+    windows: list[tuple[str, int, int]] = []
     num_units = len(units)
     for start in range(num_units):
-        acc = units[start]
+        acc = units[start][0]
+        win_start = units[start][1]
+        win_end = units[start][2]
         end = start + 1
-        while end < num_units and len(acc) + 2 + len(units[end]) <= budget:
-            acc = f"{acc}\n\n{units[end]}"
+        while end < num_units and len(acc) + 2 + len(units[end][0]) <= budget:
+            acc = f"{acc}\n\n{units[end][0]}"
+            win_end = units[end][2]
             end += 1
-        windows.append(acc)
+        windows.append((acc, win_start, win_end))
         if end >= num_units:
             break
     return windows
 
 
-def _extract_table_windows(block: Block, budget: int) -> list[str]:
-    """Build Markdown table row-windows <= ``budget`` chars, always repeating table headers."""
+def _extract_table_windows_with_spans(
+    block: _SpannedBlock,
+    budget: int,
+) -> list[tuple[str, int, int]]:
+    """Build Markdown table row-windows <= ``budget`` chars with column & row-group headers."""
     head_prefix = ""
     if block.header:
         sep = block.separator or "|---|"
@@ -117,29 +231,56 @@ def _extract_table_windows(block: Block, budget: int) -> list[str]:
         head_prefix = f"{head}\n"
 
     if not block.lines:
-        return [head_prefix.rstrip("\n")[:budget]] if head_prefix else []
+        if head_prefix:
+            h_start, h_end = block.header_span or (0, 0)
+            return [(head_prefix.rstrip("\n")[:budget], h_start, h_end)]
+        return []
 
     row_budget = max(40, budget - len(head_prefix))
-    windows: list[str] = []
+    max_group_chars = max(0, min(row_budget // 3, budget // 4))
+
+    # Precompute active row-group breadcrumb prefix for every data row index.
+    row_stack = RowGroupStack(max_depth=2)
+    active_prefix_at: list[list[str]] = []
+    for row in block.lines:
+        kind, style_rank, clean_label = classify_table_row(row)
+        active_prefix_at.append(row_stack.preview_prefix(kind, style_rank, clean_label))
+        row_stack.advance(row, kind, style_rank, clean_label)
+
+    windows: list[tuple[str, int, int]] = []
     num_rows = len(block.lines)
     start = 0
     while start < num_rows:
+        prefix_rows: list[str] = []
+        if start > 0 and max_group_chars > 0:
+            cands = [r for r in active_prefix_at[start] if r != block.lines[start]]
+            while cands:
+                cand_len = sum(len(r) + 1 for r in cands)
+                if cand_len <= max_group_chars and cand_len + len(block.lines[start]) <= row_budget:
+                    prefix_rows = cands
+                    break
+                cands.pop(0)
+
+        prefix_str = ("\n".join(prefix_rows) + "\n") if prefix_rows else ""
+        avail_budget = max(20, row_budget - len(prefix_str))
         rows: list[str] = []
         used = 0
         end = start
         while end < num_rows:
             row = block.lines[end]
             add_len = len(row) if not rows else len(row) + 1
-            if rows and used + add_len > row_budget:
+            if rows and used + add_len > avail_budget:
                 break
-            if not rows and len(row) > row_budget:
-                rows.append(row[:row_budget])
+            if not rows and len(row) > avail_budget:
+                rows.append(row[:avail_budget])
                 end += 1
                 break
             rows.append(row)
             used += add_len
             end += 1
-        windows.append(f"{head_prefix}" + "\n".join(rows))
+        win_start = block.line_spans[start][0]
+        win_end = block.line_spans[max(start, end - 1)][1]
+        windows.append((f"{head_prefix}{prefix_str}" + "\n".join(rows), win_start, win_end))
         if end >= num_rows:
             break
         span = end - start
@@ -147,7 +288,7 @@ def _extract_table_windows(block: Block, budget: int) -> list[str]:
     return windows
 
 
-def select_focused_passage_window(
+def select_focused_passage_window_with_span(
     text: str,
     query: str,
     anchor_terms: Sequence[str] = (),
@@ -155,35 +296,35 @@ def select_focused_passage_window(
     *,
     precomputed_query_tokens: AbstractSet[str] | None = None,
     precomputed_query_lower: str | None = None,
-) -> str:
-    """Select the highest query/anchor-overlap ~256-token window from a ParentChunk.
-
-    Preserves any leading ``[citation]`` header and Markdown table column headers so
-    graph-discovered parents match Qdrant ``ChildChunk`` length during reranking while
-    full parent context continues to hydrate from ``ParentStore`` afterwards.
-    """
+) -> tuple[str, int, int]:
+    """Select the best query/anchor-overlap window and its exact ``(start, end)`` span in ``text``."""
     if not text or len(text) <= max_chars:
-        return text
+        return text, 0, len(text)
 
     citation_header = ""
     body = text
+    body_offset = 0
     match = _CITATION_HEADER_RE.match(text)
     if match is not None:
         citation_header = match.group(1)
-        body = text[match.end() :]
+        body_offset = match.end()
+        body = text[body_offset:]
 
     overhead = len(citation_header) + 1 if citation_header else 0
     body_budget = max(120, max_chars - overhead)
 
-    candidates: list[str] = []
-    for block in segment_blocks(body):
-        if block.kind == "table":
-            candidates.extend(_extract_table_windows(block, body_budget))
-        else:
-            candidates.extend(_extract_prose_windows(block, body_budget))
+    candidates: list[tuple[str, int, int]] = []
+    for block in _segment_blocks_with_spans(body):
+        raw_cands = (
+            _extract_table_windows_with_spans(block, body_budget)
+            if block.kind == "table"
+            else _extract_prose_windows_with_spans(block, body_budget)
+        )
+        for win_text, w_start, w_end in raw_cands:
+            candidates.append((win_text, body_offset + w_start, body_offset + w_end))
 
     if not candidates:
-        return text[:max_chars]
+        return text[:max_chars], 0, min(len(text), max_chars)
 
     q_tokens = (
         precomputed_query_tokens
@@ -201,9 +342,9 @@ def select_focused_passage_window(
         else frozenset()
     )
 
-    best_window = candidates[0]
+    best_window, best_start, best_end = candidates[0]
     best_key = (-1.0, 0)
-    for idx, window in enumerate(candidates):
+    for idx, (window, w_start, w_end) in enumerate(candidates):
         w_tokens = set(tokenize_for_bm25(window))
         q_overlap = (len(q_tokens & w_tokens) / len(q_tokens)) if q_tokens else 0.0
         a_overlap = (len(a_tokens & w_tokens) / len(a_tokens)) if a_tokens else 0.0
@@ -213,9 +354,125 @@ def select_focused_passage_window(
         if key > best_key:
             best_key = key
             best_window = window
+            best_start = w_start
+            best_end = w_end
 
     assembled = f"{citation_header}\n{best_window}" if citation_header else best_window
-    return assembled[:max_chars]
+    return assembled[:max_chars], best_start, best_end
+
+
+def select_focused_passage_window(
+    text: str,
+    query: str,
+    anchor_terms: Sequence[str] = (),
+    max_chars: int = 1000,
+    *,
+    precomputed_query_tokens: AbstractSet[str] | None = None,
+    precomputed_query_lower: str | None = None,
+) -> str:
+    """Select the highest query/anchor-overlap ~256-token window from a ParentChunk.
+
+    Preserves any leading ``[citation]`` header and Markdown table column/row-group headers so
+    graph-discovered parents match Qdrant ``ChildChunk`` length during reranking while
+    full parent context continues to hydrate from ``ParentStore`` afterwards.
+    """
+    window, _start, _end = select_focused_passage_window_with_span(
+        text,
+        query,
+        anchor_terms=anchor_terms,
+        max_chars=max_chars,
+        precomputed_query_tokens=precomputed_query_tokens,
+        precomputed_query_lower=precomputed_query_lower,
+    )
+    return window
+
+
+def _resolve_focused_window_metadata(
+    parent_text: str,
+    win_start: int,
+    win_end: int,
+    base_meta: DocumentMetadata,
+) -> DocumentMetadata:
+    """Resolve the exact slide/page/sheet container(s) overlapped by ``[win_start, win_end]``."""
+    if not parent_text or win_end <= win_start:
+        return base_meta
+
+    intervals: list[tuple[int, int, int | None, int | None, str | None, str | None]] = []
+    cur_page = base_meta.page_num
+    cur_slide = base_meta.slide_num
+    cur_sheet = base_meta.sheet_name
+    cur_section = base_meta.section
+    cur_start = 0
+    last_sub: str | None = None
+    saw_marker = False
+
+    pos = 0
+    for raw_ln in parent_text.splitlines(keepends=True):
+        ln = raw_ln.rstrip("\r\n")
+        if _HARD_MARKER_RE.match(ln):
+            if pos > cur_start:
+                intervals.append((cur_start, pos, cur_page, cur_slide, cur_sheet, cur_section))
+            cur_start = pos
+            saw_marker = True
+            if m := _PAGE_RE.match(ln):
+                cur_page = int(m.group(1))
+                cur_section = last_sub or cur_section or ln.lstrip("#").strip()[:140]
+            else:
+                if m := _SLIDE_RE.match(ln):
+                    cur_slide = int(m.group(1))
+                if m := _SHEET_RE.match(ln):
+                    cur_sheet = m.group(1).strip()[:120]
+                if m := _HEADING_RE.match(ln):
+                    cur_section = m.group(1).strip()[:140]
+                last_sub = None
+        elif ln.startswith("### ") and not _CAPTION_RE.match(ln[4:].strip()):
+            last_sub = ln[4:].strip()[:140]
+        pos += len(raw_ln)
+
+    if pos > cur_start:
+        intervals.append((cur_start, pos, cur_page, cur_slide, cur_sheet, cur_section))
+
+    if not saw_marker or not intervals:
+        return base_meta
+
+    hit_ivs = [iv for iv in intervals if iv[1] > win_start and iv[0] < win_end]
+    if not hit_ivs:
+        return base_meta
+
+    pages = list(dict.fromkeys(iv[2] for iv in hit_ivs if iv[2] is not None))
+    slides = list(dict.fromkeys(iv[3] for iv in hit_ivs if iv[3] is not None))
+    sheets = list(dict.fromkeys(iv[4] for iv in hit_ivs if iv[4] is not None))
+    first_sec = next((iv[5] for iv in hit_ivs if iv[5]), base_meta.section)
+
+    extra = dict(base_meta.extra)
+    if len(pages) > 1:
+        extra["pages"] = pages
+        extra["page_range"] = [min(pages), max(pages)]
+    elif len(pages) == 1:
+        extra.pop("pages", None)
+        extra.pop("page_range", None)
+
+    if len(slides) > 1:
+        extra["slides"] = slides
+        extra["slide_range"] = [min(slides), max(slides)]
+    elif len(slides) == 1:
+        extra.pop("slides", None)
+        extra.pop("slide_range", None)
+
+    if len(sheets) > 1:
+        extra["sheets"] = sheets
+    elif len(sheets) == 1:
+        extra.pop("sheets", None)
+
+    return base_meta.model_copy(
+        update={
+            "page_num": pages[0] if pages else base_meta.page_num,
+            "slide_num": slides[0] if slides else base_meta.slide_num,
+            "sheet_name": sheets[0] if sheets else base_meta.sheet_name,
+            "section": first_sec,
+            "extra": extra,
+        }
+    )
 
 
 def matches_retrieval_filter(
@@ -257,7 +514,12 @@ def matches_retrieval_filter(
         want_fps = {
             v for fp in flt.fiscal_periods if (v := normalize_fiscal_period_key(fp)) is not None
         }
-        if want_fps and normalize_fiscal_period_key(meta.fiscal_period) not in want_fps:
+        doc_fps = {
+            v
+            for fp in (meta.fiscal_period, *meta.fiscal_periods)
+            if (v := normalize_fiscal_period_key(fp)) is not None
+        }
+        if want_fps and not (want_fps & doc_fps):
             return False
     if flt.doc_ids and meta.doc_id not in set(flt.doc_ids):
         return False
@@ -489,13 +751,16 @@ class GraphSearcher:
                 if ent is not None:
                     anchor_terms.append(ent.name)
                     anchor_terms.extend(ent.aliases[:3])
-            focused_text = select_focused_passage_window(
+            focused_text, win_start, win_end = select_focused_passage_window_with_span(
                 pchunk.text,
                 query,
                 anchor_terms=anchor_terms,
                 max_chars=self.config.local_window_chars,
                 precomputed_query_tokens=query_tokens,
                 precomputed_query_lower=query_lower,
+            )
+            window_meta = _resolve_focused_window_metadata(
+                pchunk.text, win_start, win_end, pchunk.metadata
             )
             candidates.append(
                 {
@@ -505,7 +770,7 @@ class GraphSearcher:
                     "child_text": focused_text,
                     "score": sc,
                     "source": "graph_local",
-                    "metadata": pchunk.metadata,
+                    "metadata": window_meta,
                     "stage_scores": {
                         "graph_score": sc,
                         "graph_matched_entities": float(len(matched_eids)),
@@ -611,13 +876,16 @@ class GraphSearcher:
             if chosen_parent is not None:
                 seen_parents.add(chosen_parent.parent_id)
                 prefix = f"[Graph Community: {comm.title}] {comm.summary}\n\n"
-                focused_parent = select_focused_passage_window(
+                focused_parent, win_start, win_end = select_focused_passage_window_with_span(
                     chosen_parent.text,
                     query,
                     anchor_terms=comm.top_entities,
                     max_chars=parent_budget,
                     precomputed_query_tokens=query_tokens,
                     precomputed_query_lower=query_lower,
+                )
+                window_meta = _resolve_focused_window_metadata(
+                    chosen_parent.text, win_start, win_end, chosen_parent.metadata
                 )
                 candidates.append(
                     {
@@ -627,7 +895,7 @@ class GraphSearcher:
                         "child_text": prefix + focused_parent,
                         "score": round(score, 6),
                         "source": "graph_global",
-                        "metadata": chosen_parent.metadata,
+                        "metadata": window_meta,
                         "stage_scores": {"community_score": round(score, 6)},
                     }
                 )
