@@ -2419,15 +2419,12 @@ class EnterpriseRAGPipeline:
             if record_stage_traces:
                 trace.pre_rerank_parent_ids = list(trace.coarse_parent_ids)
         dropped_docs: list[str] = []
-        results, rerank_ms = await asyncio.to_thread(
-            self.reranker.rerank_and_hydrate,
-            rewritten,
-            candidates,
-            top_k,
-            None,
-            should_rerank,
-            None,
-            dropped_docs if record_stage_traces else None,
+        results, rerank_ms = await self.reranker.arerank_and_hydrate(
+            query=rewritten,
+            candidates=candidates,
+            top_k=top_k,
+            apply_rerank=should_rerank,
+            per_doc_cap_dropped_sink=dropped_docs if record_stage_traces else None,
         )
         trace.rerank_top10 = [r.doc_id for r in results[:10]]
         trace.rerank_doc_ids = list(dict.fromkeys(r.doc_id for r in results))

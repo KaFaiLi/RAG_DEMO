@@ -219,6 +219,10 @@ class RerankerConfig(BaseModel):
     final_top_k: int = 5
     max_chunks_per_doc: int = 2
     neighbor_window: int = 0
+    adaptive_neighbor_window: bool = True
+    max_hydrated_chars: int = Field(default=6000, ge=1000)
+    enrich_passage_metadata: bool = True
+    coarse_score_blend_weight: float = Field(default=0.0, ge=0.0, le=0.5)
     min_relevance_score: float = Field(default=0.0, ge=0.0, le=1.0)
     score_drop_ratio: float = Field(default=0.0, ge=0.0, lt=1.0)
     min_keep_top_k: int = Field(default=1, ge=0)

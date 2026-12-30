@@ -40,17 +40,19 @@ flowchart LR
 - **Idempotent Dual Indexing, Async/Batch Embedding, Delta Sync & Retrieval**:
   - SQLite v2 `EmbeddingCache` storing compact `float32` BLOB vectors (`PRAGMA user_version = 2`), role-namespaced keys (`{role}:{sha256(normalized_text)}:{model_version}`), dimension validation, NaN/Inf guards, `prune_model()`, `evict_lru()`, and `stats()`, alongside `VisionDescriptionCache`.
   - Native async real-time embedding (`embedding.mode: "async"`, default) with `asyncio.Semaphore`, token-budget batching (`max_tokens_per_batch`), transient-only retry with shared HTTP 429 cooldown gate, bisect-on-400 poison-item isolation, plus offline **Azure OpenAI v1 Batch API** (`embedding.mode: "azure_batch"`, strictly `/v1/embeddings`, 24h window, resumable via `--resume-batch`) and optional LLM contextual chunk enrichment.
-  - **Stateless Feature-Hashed BM25 + Qdrant `Modifier.IDF`**: deterministic `uint32` BLAKE2b term hashing eliminates incremental vocab drift and double-IDF squaring; BM25F title/company/section boosting; financial & bilingual CJK tokenizer (dual currency/scale & percentage emission, `Tier 1`/`Basel 3`/`Note 14` compounds, `R&D`/`EV/EBITDA`/`CA-G-5`/`10-K` codes, dependency-free light English stemmer, Traditional→Simplified CJK unigrams + bigrams).
+  - **Stateless Feature-Hashed BM25F + Qdrant `Modifier.IDF`**: deterministic `uint32` BLAKE2b term hashing eliminates incremental vocab drift and double-IDF squaring; BM25F title/company/section (`bm25_title_boost`) and contextual header (`bm25_context_boost`) field boosting; financial & bilingual CJK tokenizer (dual currency/scale & written-out scale tokens e.g. `59.3 billion` → `59.3b`, `250 basis points` → `250bps`/`2.5%`, curated English financial phrase bigrams, config-driven query-side synonyms in `config/financial_synonyms.yaml`, `Tier 1`/`Basel 3`/`Note 14` compounds, `R&D`/`EV/EBITDA`/`CA-G-5`/`10-K` codes, dependency-free light English stemmer, expanded Traditional→Simplified HKMA CJK unigrams + bigrams).
+  - **Contextual Retrieval & Table Synopses**: Zero-LLM deterministic structural context (heading hierarchy, detected table units, parent email context) plus optional prompt-cache-friendly document-skeleton LLM `ContextualEnricher` stored separately on `ChildChunk.contextual_header` (embedded via `ChildChunk.embedding_text` without polluting BM25 citation-prefix stripping), deterministic table/sheet synopsis child chunks (`is_synopsis=True`), and structured Finance Vision prompt (`VISION_FINANCE_PROMPT` v2).
   - **Qdrant Dual Index (`HybridVectorStore` protocol)**: Dense HNSW + Sparse `Modifier.IDF`, configurable on-disk vectors & quantization (`scalar_int8`/`binary`/`product` with rescore/oversampling), single-request native hybrid prefetch + weighted RRF or DBSF, `query_points_groups` doc-level grouping, case-insensitive + company-alias pre-filtering (`msft`/`Microsoft` → `company_aliases`), streaming batch upsert, and optional zero-downtime staging collection + atomic alias swap (`use_collection_aliases: true`).
-  - **SQLite v2 `ParentStore` & Incremental Delta/Tombstone Sync**: WAL + `foreign_keys=ON` (`ON DELETE CASCADE`), `ON CONFLICT DO UPDATE` catalog upserts, FTS5 prefix document catalog search (`documents_fts`), ordered `parent_index` with optional ±N neighbor-window hydration, automatic skipping of unchanged documents via composite hash signatures (`--force-reindex` to override), and stale/deleted document tombstone pruning across Qdrant, `ParentStore`, and BM25 stats.
-  - Batched multi-query / HyDE dense embedding (`search_multi` / `asearch_multi`), async `aretrieve()` / `BaseRetriever.ainvoke()`, pluggable two-stage reranker (`azure_llm` | `cross_encoder` | `lexical` | `none`) with `pre_rerank_max_chunks_per_doc` diversity capping before `candidate_limit` slicing and `ParentChunk` (+ neighbor) hydration.
+  - **SQLite v2 `ParentStore` & Incremental Delta/Tombstone Sync**: WAL + `foreign_keys=ON` (`ON DELETE CASCADE`), `ON CONFLICT DO UPDATE` catalog upserts, FTS5 prefix document catalog search (`documents_fts`), ordered `parent_index` with fixed or adaptive ±1 neighbor-window hydration (`adaptive_neighbor_window: true`), automatic skipping of unchanged documents via composite hash signatures (`--force-reindex` to override), and stale/deleted document tombstone pruning across Qdrant, `ParentStore`, and BM25 stats.
+  - **Query Intelligence, Temporal GraphRAG & Metadata-Enriched Reranker**: Deterministic `QueryProfile` analysis (`src/retrieval/query_analyzer.py`) driving query-adaptive 3-way fusion weights + graph anchor confidence gating, `soft_boost` / `hard_with_fallback` auto-filtering, selective multi-query decomposition (`multi_query_mode: "selective"`), temporal PPR edge weighting (`relation_evidence.fiscal_period`), native async `QueryOptimizer.aoptimize()` and `RerankerPipeline.arerank_and_hydrate()`, structured `[Metadata: ...]` + `contextual_header` passage enrichment across `azure_llm`, `cross_encoder`, and `lexical` rerankers, optional `coarse_score_blend_weight` safeguard, and calibrated serving relevance cutoff (`apply_serving_cutoff`).
 - **Agentic Financial Analyst & Generation Layer (`src/agent/`)**:
   - **Adaptive Complexity Routing (`router.py`)**: Routes queries across Fast Cited RAG (`--mode answer`), Global Louvain Map-Reduce (`--mode global`), and the LangChain v1 `create_agent` loop (`--mode agent`, or automatic via `--mode auto`).
   - **Progressive-Disclosure, ACL-Safe Toolset (`tools.py`, `evidence.py`)**: Shared session `EvidenceLedger` (`[E#]`/`[C#]`) with `parent_id` deduplication, immutable `security_filter` (tenant/ACL/sensitivity + CLI scope) enforcement across all tools, compact search previews + zero-hit diagnostics, `read_chunk_context` neighbor hydration, paginated/searchable `inspect_excel_sheet`, on-demand `ask_document_image`, `get_related_documents` (email ↔ attachment + peer filings), safe AST `financial_calculator`, and 4 GraphRAG tools.
   - **Verification Gate, Budget Control & Memory (`verifier.py`, `rag_agent.py`)**: `IterationBudgetMiddleware` gracefully strips tools on the final allowed turn (`agent.max_iterations`); deterministic citation & numerical grounding verification with optional LLM faithfulness audit + repair loop; multi-turn `InMemorySaver` memory (`--interactive` / `--thread-id`) and `--stream` progress events.
-- **Offline Retrieval & Generation Evaluation (`src/evaluation/`)**:
-  - Retrieval ablation (`metrics.py` / `scripts/run_eval.py`): `Recall@K`, `Hit Rate@K`, `MRR`, `NDCG@10`, and `bad_cases.jsonl` stage attribution.
-  - Generation & Agentic eval (`agent_metrics.py` / `scripts/run_agent_eval.py`): citation precision/recall, invalid citation rate, numeric accuracy, fact coverage, tool trajectory hit rate, and abstention accuracy.
+- **Offline Retrieval, Agentic & Verifier Evaluation (`src/evaluation/`)**:
+  - Retrieval ablation (`metrics.py` / `scripts/run_eval.py` / `scripts/ci_eval_gate.py`): `Recall@K`, `Hit Rate@K`, `MRR`, `NDCG@10`, Passage `PHR@5`/`PR@5`/`P-MRR`, dual-cut serving cutoff (`Context Precision@5`, `Cutoff Recall Loss`, `Unanswerable Rejection Rate`), `ChannelDiagnostics` (Oracle ceiling, unique hits per channel, Fusion/PreCap/Rerank regret), 4-type `bad_cases.jsonl` attribution, and paired bootstrap 95% CIs (`scripts/eval_diff.py`).
+  - Generation, Router & Verifier eval (`agent_metrics.py` / `scripts/run_agent_eval.py` / `scripts/ci_agent_eval_gate.py`): citation precision/recall, invalid citation rate, numeric accuracy, fact coverage, tool trajectory hit rate, route accuracy & confusion matrix, root-cause attribution, abstention accuracy, and a deterministic 20-case `VerificationGate` P/R/F1 CI audit (`data/eval/ci_verifier_cases.jsonl`).
+  - Stratified datasets & offline hyperparameter tuner: 102-query stratified `data/eval/golden.jsonl` across 7 slices, 34-query multimodal `data/eval/ci_golden.jsonl` (including `.pdf`, `.xlsx`, `.pptx` fixtures + unanswerable queries), and stratified train/val tuning harness (`scripts/tune_retrieval.py --stage fusion|cutoff|bm25`).
 
 ---
 
@@ -86,7 +88,7 @@ RAG_DEMO/
 │   │   ├── msg/                    # 18 Binary Outlook .msg files (gitignored)
 │   │   └── png/                    # 18 Varied financial/regulatory PNG visuals (gitignored)
 │   ├── processed/                  # parsed_docs.jsonl, qa_sample.jsonl, dedup_report.json, images/
-│   └── eval/                       # golden.jsonl (30 queries) + generated reports & bad_cases.jsonl
+│   └── eval/                       # golden.jsonl (102 stratified queries), ci_corpus/ (incl. PDF/XLSX/PPTX), ci_golden.jsonl, ci_verifier_cases.jsonl
 ├── src/
 │   ├── config.py                   # Pydantic Settings + YAML loader
 │   ├── schemas.py                  # Pydantic v2 data contracts
@@ -210,11 +212,14 @@ docker compose -f docker-compose.open-webui.yml up -d
 
 Open WebUI automatically discovers all 4 routing models (`enterprise-rag-auto`, `enterprise-rag-fast`, `enterprise-rag-agentic`, `enterprise-rag-global`), streams route/status/tool/verification progress into its collapsible reasoning panel (`delta.reasoning_content`), streams LLM answer tokens live over SSE (`api.stream_tokens: true`), and preserves multi-turn thread memory via `X-OpenWebUI-Chat-Id`. Set `RAG_API_KEY` to enforce Bearer authentication and `OPEN_WEBUI_AUTH=true` to enable multi-user login.
 
-### 7. Run Offline Evaluation
+### 7. Run Offline Evaluation, CI Gates & Tuning
 ```bash
 uv run python scripts/run_eval.py
+uv run python scripts/ci_eval_gate.py --check
+uv run python scripts/ci_agent_eval_gate.py --check
+uv run python scripts/tune_retrieval.py --stage fusion
 ```
-Reports are written to `data/eval/reports/` and `Hit Rate@5 == 0` traces to `data/eval/bad_cases.jsonl`.
+Reports are written to `data/eval/reports/` and 4-type bad-case traces to `data/eval/bad_cases.jsonl`.
 
 ---
 

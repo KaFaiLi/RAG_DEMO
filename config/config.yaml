@@ -183,6 +183,10 @@ reranker:
   final_top_k: 5
   max_chunks_per_doc: 2
   neighbor_window: 0                # When >= 1, expand hydrated ParentChunk with +/-N adjacent parents
+  adaptive_neighbor_window: true    # Auto-expand +/-1 neighbor on table continuations & cross-references
+  max_hydrated_chars: 6000          # Character budget cap when expanding neighbor parent chunks
+  enrich_passage_metadata: true     # Prepend structured [Metadata: ...] + contextual_header before scoring
+  coarse_score_blend_weight: 0.0    # Optional [0.0-0.5] coarse-score safeguard blend with calibrated rerank score
   min_relevance_score: 0.18         # Calibrated [0-1] relevance floor (0.0 disables; 0.18 ~= 1.8/10 LLM)
   score_drop_ratio: 0.65            # Max fractional drop from top-1 calibrated score (0.0 disables)
   min_keep_top_k: 1                 # Minimum hits preserved before floor/elbow cutoff (0 = hard floor)

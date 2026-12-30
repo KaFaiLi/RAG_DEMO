@@ -886,6 +886,8 @@ class QdrantHybridStore:
             "parent_id": str(payload.get("parent_id", "")),
             "doc_id": str(payload.get("doc_id", metadata.doc_id)),
             "child_text": str(payload.get("text", "")),
+            "contextual_header": payload.get("contextual_header"),
+            "is_synopsis": bool(payload.get("is_synopsis", False)),
             "score": float(point.score),
             "metadata": metadata,
         }
