@@ -3,141 +3,17 @@
 from __future__ import annotations
 
 import json
-import re
-from dataclasses import dataclass
 from pathlib import Path
 
 from src.agent.verifier import is_abstention_answer
+from src.numeric import SCALE_MULTIPLIERS, ParsedNumber, extract_parsed_numbers
 from src.schemas import (
     AgentEvalItemResult,
     AgentEvalReport,
     AnalystResponse,
     ExpectedNumber,
     GoldenQuery,
-    NumberScale,
-    NumberUnit,
 )
-
-SCALE_MULTIPLIERS: dict[NumberScale, float] = {
-    "raw": 1.0,
-    "thousand": 1e3,
-    "ten_thousand": 1e4,
-    "million": 1e6,
-    "hundred_million": 1e8,
-    "billion": 1e9,
-    "trillion": 1e12,
-}
-
-_CURRENCY_PREFIX_PATTERN = (
-    r"(?:US\$|HK\$|S\$|C\$|A\$|NT\$|"
-    r"(?:USD|HKD|EUR|GBP|CNY|RMB)\s+|"
-    r"\$|£|€|¥)"
-)
-_NUMBER_BODY_PATTERN = r"(?:\d{1,3}(?:,\d{3})+(?:\.\d+)?|\d+(?:\.\d+)?)"
-_ATTACHED_SUFFIX_PATTERN = (
-    r"(?:%|bps|bp|bn|bln|bil|mn|mln|mil|tn|tril|MM|mm|"
-    r"萬億|万亿|萬|万|億|亿|兆|[bBmMtTkKx])(?![A-Za-z0-9_])"
-)
-_SPACED_SUFFIX_PATTERN = (
-    r"\s+(?:percentage\s+points?|basis\s+points?|percent|pct|pp|bps|bp|"
-    r"trillions?|billions?|millions?|thousands?|bn|bln|bil|mn|mln|mil|tn|tril|MM|"
-    r"萬億|万亿|萬|万|億|亿|兆|[BMTK])(?![A-Za-z0-9_])"
-)
-
-_PARSED_NUM_RE = re.compile(
-    rf"(?P<acct>\(\s*(?P<acur>{_CURRENCY_PREFIX_PATTERN})\s*(?P<anum>{_NUMBER_BODY_PATTERN})"
-    rf"(?P<asuf>{_ATTACHED_SUFFIX_PATTERN}|{_SPACED_SUFFIX_PATTERN})?\s*\))"
-    rf"|"
-    rf"(?<![A-Za-z0-9_])"
-    rf"(?P<sign1>[-−])?\s*(?P<cur>{_CURRENCY_PREFIX_PATTERN})?(?P<sign2>[-−])?"
-    rf"(?P<num>{_NUMBER_BODY_PATTERN})"
-    rf"(?P<suf>{_ATTACHED_SUFFIX_PATTERN}|{_SPACED_SUFFIX_PATTERN})?"
-    rf"(?![A-Za-z0-9_])"
-)
-
-
-@dataclass(frozen=True)
-class ParsedNumber:
-    """Scale- and unit-aware numeric token extracted from financial text."""
-
-    raw_text: str
-    raw_value: float
-    scale: NumberScale
-    multiplier: float
-    normalized_value: float
-    unit: NumberUnit
-    has_explicit_scale: bool
-
-
-def _classify_suffix(suffix: str | None) -> tuple[NumberScale, float, NumberUnit | None]:
-    if not suffix:
-        return "raw", 1.0, None
-    s = suffix.strip()
-    low = s.lower()
-
-    if low in {"%", "percent", "pct", "pp", "percentage point", "percentage points"}:
-        return "raw", 1.0, "percent"
-    if low in {"bps", "bp", "basis point", "basis points"}:
-        return "raw", 1.0, "bps"
-    if low == "x":
-        return "raw", 1.0, "ratio"
-    if low in {"k", "thousand", "thousands"}:
-        return "thousand", 1e3, None
-    if low in {"m", "mm", "mn", "mln", "mil", "million", "millions"}:
-        return "million", 1e6, None
-    if low in {"b", "bn", "bln", "bil", "billion", "billions"}:
-        return "billion", 1e9, None
-    if low in {"t", "tn", "tril", "trillion", "trillions"} or s in {"兆", "萬億", "万亿"}:
-        return "trillion", 1e12, None
-    if s in {"萬", "万"}:
-        return "ten_thousand", 1e4, None
-    if s in {"億", "亿"}:
-        return "hundred_million", 1e8, None
-    return "raw", 1.0, None
-
-
-def extract_parsed_numbers(text: str) -> list[ParsedNumber]:
-    """Extract numbers along with currency, percent/bps unit, and K/M/B/T/CJK scale."""
-    out: list[ParsedNumber] = []
-    for match in _PARSED_NUM_RE.finditer(text or ""):
-        if match.group("acct") is not None:
-            raw_num = match.group("anum")
-            cur = match.group("acur")
-            suf = match.group("asuf")
-            is_negative = True
-        else:
-            raw_num = match.group("num")
-            cur = match.group("cur")
-            suf = match.group("suf")
-            is_negative = bool(match.group("sign1") or match.group("sign2"))
-
-        try:
-            val = float(raw_num.replace(",", ""))
-        except ValueError:
-            continue
-        if is_negative:
-            val = -abs(val)
-
-        scale, mult, suf_unit = _classify_suffix(suf)
-        if suf_unit is not None:
-            unit: NumberUnit = suf_unit
-        elif cur:
-            unit = "currency"
-        else:
-            unit = "none"
-
-        out.append(
-            ParsedNumber(
-                raw_text=match.group(0),
-                raw_value=val,
-                scale=scale,
-                multiplier=mult,
-                normalized_value=val * mult,
-                unit=unit,
-                has_explicit_scale=(mult != 1.0),
-            )
-        )
-    return out
 
 
 def parse_expected_number(spec: float | str | ExpectedNumber) -> ExpectedNumber:
