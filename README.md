@@ -194,7 +194,23 @@ uv run python scripts/run_query.py "Microsoft FY26 Q4 revenue and Microsoft Clou
 uv run python scripts/run_query.py "Compare Microsoft FY24 10-K revenue against FY26 Q4 annualized run-rate and compute growth %" --mode agent
 ```
 
-### 6. Run Offline Evaluation
+### 6. Launch the Open WebUI Chatbot Frontend (Optional)
+Run the OpenAI-compatible FastAPI server locally (so it shares your host `uv` environment and local Qdrant/SQLite stores cleanly) and connect Open WebUI via Docker Compose:
+
+```bash
+# Terminal 1: start the RAG API server (use --provider mock for offline testing without Azure .env)
+uv run python scripts/run_api.py [--provider mock]
+
+# Terminal 2 (Option A — Docker Compose): launch Open WebUI pre-configured at http://localhost:3000
+docker compose -f docker-compose.open-webui.yml up -d
+
+# Terminal 2 (Option B — Native Python via uvx, no Docker required):
+# OPENAI_API_BASE_URLS=http://127.0.0.1:8000/v1 OPENAI_API_KEYS=sk-rag-demo-local ENABLE_OLLAMA_API=false ENABLE_FORWARD_USER_INFO_HEADERS=true DEFAULT_MODELS=enterprise-rag-auto WEBUI_AUTH=false uvx --python 3.11 open-webui serve --port 3000
+```
+
+Open WebUI automatically discovers all 4 routing models (`enterprise-rag-auto`, `enterprise-rag-fast`, `enterprise-rag-agentic`, `enterprise-rag-global`), streams route/status/tool/verification progress into its collapsible reasoning panel (`delta.reasoning_content`), streams LLM answer tokens live over SSE (`api.stream_tokens: true`), and preserves multi-turn thread memory via `X-OpenWebUI-Chat-Id`. Set `RAG_API_KEY` to enforce Bearer authentication and `OPEN_WEBUI_AUTH=true` to enable multi-user login.
+
+### 7. Run Offline Evaluation
 ```bash
 uv run python scripts/run_eval.py
 ```

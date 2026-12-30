@@ -26,6 +26,7 @@ azure_openai:
   max_retries: 4
   timeout_seconds: 60
   temperature: null                 # Omit for fixed-temp models (gpt-6-luna, o1/o3); set e.g. 0.0 for gpt-4o
+  reasoning_effort: null            # Optional: "none" | "minimal" | "low" | "medium" | "high" (or AZURE_OPENAI_REASONING_EFFORT)
 
 preprocessing:
   ocr_engine: "azure_vision"        # "hybrid" | "azure_vision" | "paddleocr" | "none"
@@ -242,3 +243,15 @@ evaluation:
   ndcg_k: 10
   bootstrap_resamples: 1000
   bootstrap_seed: 42
+
+api:
+  host: "0.0.0.0"
+  port: 8000
+  api_key: null                     # Optional Bearer token (or set RAG_API_KEY env var)
+  cors_origins: ["*"]
+  stream_tokens: true               # Stream LLM answer tokens live over SSE as they are generated
+  include_reasoning_trace: true     # Stream route/tool/verification steps via delta.reasoning_content
+  include_citations_section: true   # Append Verified Citations table to Markdown answer
+  include_calculations_section: true
+  include_verification_footer: true
+  default_model: "enterprise-rag-auto"

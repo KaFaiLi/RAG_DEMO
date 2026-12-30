@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+from collections.abc import Iterator
 from concurrent.futures import ThreadPoolExecutor
 from typing import TYPE_CHECKING
 
@@ -55,6 +56,28 @@ def _deterministic_evidence_summary(query: str, items: list[EvidenceItem]) -> st
         snippet = " ".join(item.excerpt.split())[:260]
         lines.append(f"- {snippet} [{item.eid}] {item.citation}")
     return "\n".join(lines)
+
+
+def _iter_text_chunks(text: str, chunk_size: int = 80) -> Iterator[str]:
+    for idx in range(0, len(text), chunk_size):
+        yield text[idx : idx + chunk_size]
+
+
+def _extract_stream_chunk_text(chunk: object) -> str:
+    content = getattr(chunk, "content", "")
+    if isinstance(content, str):
+        return content
+    if isinstance(content, list):
+        parts: list[str] = []
+        for item in content:
+            if isinstance(item, str):
+                parts.append(item)
+            elif isinstance(item, dict) and item.get("type") == "text":
+                text = item.get("text")
+                if isinstance(text, str):
+                    parts.append(text)
+        return "".join(parts)
+    return str(content) if content else ""
 
 
 class FastCitedSynthesizer:
@@ -145,6 +168,53 @@ class FastCitedSynthesizer:
         )
         items = self._register_hits(hits, ledger)
         return self._generate_from_items(query, items)
+
+    def stream(
+        self,
+        query: str,
+        *,
+        ledger: EvidenceLedger,
+        security_filter: RetrievalFilter | None = None,
+        top_k: int | None = None,
+    ) -> Iterator[str]:
+        """Retrieve evidence and stream cited synthesis tokens incrementally."""
+        mode = "hybrid_graph_rerank" if self.pipeline.config.graph.enabled else "hybrid_rerank"
+        hits, _trace = self.pipeline.retrieve(
+            query=query,
+            filters=security_filter,
+            mode=mode,
+            top_k=top_k or self.pipeline.config.agent.default_top_k,
+        )
+        items = self._register_hits(hits, ledger)
+        if not items:
+            yield (
+                f"Insufficient evidence: no matching passages were found for '{query}' "
+                "within the active scope."
+            )
+            return
+        if self.pipeline.chat_llm is None or self.pipeline.config.llm.provider == "mock":
+            yield from _iter_text_chunks(_deterministic_evidence_summary(query, items))
+            return
+
+        evidence_block = "\n\n---\n\n".join(
+            f"[{it.eid}] {it.citation}\n{it.excerpt[:2400]}" for it in items
+        )
+        prompt = ChatPromptTemplate.from_messages(
+            [
+                ("system", _FAST_SYNTHESIS_SYSTEM),
+                ("human", "Question: {query}\n\nEvidence:\n{evidence}"),
+            ]
+        )
+        emitted = False
+        for chunk in (prompt | self.pipeline.chat_llm).stream(
+            {"query": query, "evidence": evidence_block}
+        ):
+            delta = _extract_stream_chunk_text(chunk)
+            if delta:
+                emitted = True
+                yield delta
+        if not emitted:
+            yield _deterministic_evidence_summary(query, items)
 
     async def arun(
         self,
@@ -314,6 +384,54 @@ class GlobalMapReduceSynthesizer:
             with ThreadPoolExecutor(max_workers=min(4, len(items))) as pool:
                 mapped = list(pool.map(lambda it: self._map_single_sync(query, it), items))
         return self._reduce_sync(query, mapped, items)
+
+    def stream(
+        self,
+        query: str,
+        *,
+        ledger: EvidenceLedger,
+        security_filter: RetrievalFilter | None = None,
+        top_k: int | None = None,
+    ) -> Iterator[str]:
+        """Map Louvain communities and stream REDUCE synthesis tokens incrementally."""
+        candidates, _gctx, _trace = self.pipeline.graph_searcher.search_global(
+            query=query,
+            filters=security_filter,
+            top_k=top_k or self.pipeline.config.graph.global_top_communities,
+        )
+        if not candidates:
+            yield from self.fallback.stream(
+                query, ledger=ledger, security_filter=security_filter, top_k=top_k
+            )
+            return
+        items = self._register_candidates(candidates, ledger)
+        if len(items) == 1:
+            mapped = [self._map_single_sync(query, items[0])]
+        else:
+            with ThreadPoolExecutor(max_workers=min(4, len(items))) as pool:
+                mapped = list(pool.map(lambda it: self._map_single_sync(query, it), items))
+
+        if self.pipeline.chat_llm is None or self.pipeline.config.llm.provider == "mock":
+            text = f"Global thematic synthesis for '{query}':\n" + "\n".join(mapped)
+            yield from _iter_text_chunks(text)
+            return
+
+        prompt = ChatPromptTemplate.from_messages(
+            [
+                ("system", _REDUCE_SYSTEM),
+                ("human", "Question: {query}\n\nThematic Community Notes:\n{notes}"),
+            ]
+        )
+        emitted = False
+        for chunk in (prompt | self.pipeline.chat_llm).stream(
+            {"query": query, "notes": "\n\n".join(mapped)}
+        ):
+            delta = _extract_stream_chunk_text(chunk)
+            if delta:
+                emitted = True
+                yield delta
+        if not emitted:
+            yield _deterministic_evidence_summary(query, items)
 
     async def arun(
         self,

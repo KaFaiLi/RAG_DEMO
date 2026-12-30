@@ -13,6 +13,7 @@ build/
 # Secrets
 .env
 .env.local
+.webui_secret_key
 
 # Generated runtime data / vector DB / caches
 data/raw/*
