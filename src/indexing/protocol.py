@@ -66,6 +66,8 @@ class HybridVectorStore(Protocol):
         top_k: int = 100,
         filters: RetrievalFilter | None = None,
         extra_sparse_query: str | None = None,
+        dense_weight: float | None = None,
+        sparse_weight: float | None = None,
     ) -> list[dict[str, Any]]: ...
 
     def search_grouped(

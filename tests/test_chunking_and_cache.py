@@ -196,9 +196,11 @@ def test_table_aware_chunking_repeats_header_in_every_child_and_parent() -> None
         assert header in p.text
         assert "| --- |" in p.text or "|---|" in p.text
     for c in children:
-        assert header in c.text
-        assert "| --- |" in c.text or "|---|" in c.text
         assert c.metadata.sheet_name == "Income Statement"
+        if not c.is_synopsis:
+            assert header in c.text
+            assert "| --- |" in c.text or "|---|" in c.text
+    assert any(c.is_synopsis for c in children)
 
 
 def test_exact_slide_and_page_location_metadata_and_tiny_merge() -> None:
@@ -312,10 +314,12 @@ def test_table_row_overlap_trims_to_respect_row_budget() -> None:
     )
     _, children = chunker.chunk_document(doc)
     assert len(children) >= 2
-    # Every child keeps the full header and does not shatter long_row across pieces.
-    for c in children:
+    # Every non-synopsis child keeps the full header and does not shatter long_row across pieces.
+    row_children = [c for c in children if not c.is_synopsis]
+    assert len(row_children) >= 2
+    for c in row_children:
         assert header in c.text
-    assert any(long_row in c.text for c in children)
+    assert any(long_row in c.text for c in row_children)
 
 
 # ==============================================================================
@@ -1168,11 +1172,13 @@ async def test_contextual_enricher_noop_when_disabled_and_cached_when_enabled(
     )
     try:
         out1 = await enricher.aenrich_chunks([child], [parent])
-        assert "Context: FY26 Q4 cloud." in out1[0].text
+        assert out1[0].text == child.text
+        assert out1[0].contextual_header == "Context: FY26 Q4 cloud."
+        assert "Context: FY26 Q4 cloud." in out1[0].embedding_text
         assert llm.calls == 1
         # Repeat hits cache without invoking LLM again
         out2 = await enricher.aenrich_chunks([child], [parent])
-        assert out2[0].text == out1[0].text
+        assert out2[0].contextual_header == out1[0].contextual_header
         assert llm.calls == 1
     finally:
         enricher.close()

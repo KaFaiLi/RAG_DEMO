@@ -41,6 +41,11 @@ from src.indexing.entity_registry import (
 from src.indexing.ingest_lock import IngestionLock
 from src.indexing.parent_store import ParentStore
 from src.indexing.protocol import HybridVectorStore, ParentStoreProtocol
+from src.indexing.synonym_registry import (
+    FinancialSynonymRegistry,
+    get_default_synonym_registry,
+    load_synonym_registry,
+)
 from src.indexing.vector_store import QdrantHybridStore
 from src.llm_factory import (
     create_async_azure_v1_batch_client,
@@ -63,6 +68,13 @@ from src.preprocessing.router import (
 )
 from src.retrieval.graph_search import GraphSearcher
 from src.retrieval.hybrid_search import HybridSearcher, fuse_hybrid_and_graph
+from src.retrieval.query_analyzer import (
+    QueryProfile,
+    analyze_query,
+    apply_soft_metadata_boost,
+    build_hard_auto_filter,
+    compute_adaptive_channel_weights,
+)
 from src.retrieval.query_optimizer import QueryOptimizer, queries_equivalent
 from src.retrieval.reranker import RerankerPipeline
 from src.schemas import (
@@ -205,6 +217,13 @@ class EnterpriseRAGPipeline:
                 else get_default_registry()
             )
 
+        synonyms_path = config.resolve_path(config.project.financial_synonyms_path)
+        self.synonym_registry: FinancialSynonymRegistry = (
+            load_synonym_registry(synonyms_path)
+            if synonyms_path.exists()
+            else get_default_synonym_registry()
+        )
+
         self.embed_cache = EmbeddingCache(config.resolve_path(config.embedding.cache_path))
         self.vision_cache = VisionDescriptionCache(
             config.resolve_path(config.preprocessing.vision_cache_path)
@@ -257,11 +276,17 @@ class EnterpriseRAGPipeline:
                 k1=config.vector_store.bm25_k1,
                 b=config.vector_store.bm25_b,
                 query_stem_weight=config.vector_store.bm25_query_stem_weight,
+                query_bigram_weight=config.vector_store.bm25_query_bigram_weight,
+                query_synonym_weight=config.vector_store.bm25_query_synonym_weight,
+                synonym_registry=self.synonym_registry,
             )
         self.bm25.sync_hyperparams(
             config.vector_store.bm25_k1,
             config.vector_store.bm25_b,
             config.vector_store.bm25_query_stem_weight,
+            config.vector_store.bm25_query_bigram_weight,
+            config.vector_store.bm25_query_synonym_weight,
+            synonym_registry=self.synonym_registry,
         )
 
         self.vector_store: HybridVectorStore = (
@@ -353,6 +378,8 @@ class EnterpriseRAGPipeline:
             table_aware=self.config.chunking.table_aware,
             table_row_overlap=self.config.chunking.table_row_overlap,
             preserve_table_row_groups=self.config.chunking.preserve_table_row_groups,
+            enable_structural_context=self.config.chunking.enable_structural_context,
+            emit_table_synopses=self.config.chunking.emit_table_synopses,
         )
 
     def _compute_pipeline_config_sig(
@@ -369,7 +396,7 @@ class EnterpriseRAGPipeline:
         )
         graph_enabled = self.config.graph.enabled and not skip_graph
         payload = {
-            "index_schema_version": 2,
+            "index_schema_version": 3,
             "ocr_engine": ocr_engine,
             "ocr_backend": ocr_backend_version,
             "vision_model": self.config.llm.vision_model_name if ocr_engine != "none" else None,
@@ -384,6 +411,7 @@ class EnterpriseRAGPipeline:
             "bm25_k1": self.config.vector_store.bm25_k1,
             "bm25_b": self.config.vector_store.bm25_b,
             "bm25_title_boost": self.config.vector_store.bm25_title_boost,
+            "bm25_context_boost": self.config.vector_store.bm25_context_boost,
             "ctx_enabled": self.config.embedding.enable_contextual_enrichment,
             "ctx_model": (
                 self.config.llm.fast_model_name
@@ -773,12 +801,18 @@ class EnterpriseRAGPipeline:
                 k1=self.config.vector_store.bm25_k1,
                 b=self.config.vector_store.bm25_b,
                 query_stem_weight=self.config.vector_store.bm25_query_stem_weight,
+                query_bigram_weight=self.config.vector_store.bm25_query_bigram_weight,
+                query_synonym_weight=self.config.vector_store.bm25_query_synonym_weight,
+                synonym_registry=self.synonym_registry,
             )
         next_bm25 = self.bm25.clone()
         next_bm25.sync_hyperparams(
             self.config.vector_store.bm25_k1,
             self.config.vector_store.bm25_b,
             self.config.vector_store.bm25_query_stem_weight,
+            self.config.vector_store.bm25_query_bigram_weight,
+            self.config.vector_store.bm25_query_synonym_weight,
+            synonym_registry=self.synonym_registry,
         )
         for stale_id in stale_doc_ids:
             next_bm25.remove_doc_stats(stale_id)
@@ -888,11 +922,14 @@ class EnterpriseRAGPipeline:
             next_bm25.update_doc_stats(doc_id, doc_texts)
 
         title_boost = self.config.vector_store.bm25_title_boost
+        context_boost = self.config.vector_store.bm25_context_boost
         for ch in children:
             ch.sparse_vector = next_bm25.encode_document(
                 ch.text,
                 title_boost_text=_build_title_boost_text(ch),
                 title_boost=title_boost,
+                context_boost_text=ch.contextual_header,
+                context_boost=context_boost,
             )
         empty_sparse_chunks = sum(1 for ch in children if not ch.sparse_vector)
         bm25_ms = round((time.perf_counter() - t_bm25) * 1000, 2)
@@ -1124,8 +1161,10 @@ class EnterpriseRAGPipeline:
                 num_batches += 1
 
                 b_parents, b_children = chunker.chunk_documents(batch_docs)
-                b_children = self.contextual_enricher.enrich_chunks(b_children, b_parents)
-                b_texts = [c.text for c in b_children]
+                b_children = self.contextual_enricher.enrich_chunks(
+                    b_children, b_parents, docs=batch_docs
+                )
+                b_texts = [c.embedding_text for c in b_children]
                 if b_texts:
                     b_vecs, b_stats = self.embedder.embed_texts(b_texts)
                     _merge_embed_stats(embed_stats, b_stats)
@@ -1139,11 +1178,14 @@ class EnterpriseRAGPipeline:
                     texts_by_doc.setdefault(ch.doc_id, []).append(ch.text)
                 for did, d_texts in texts_by_doc.items():
                     batch_bm25.update_doc_stats(did, d_texts)
+                context_boost = self.config.vector_store.bm25_context_boost
                 for ch in b_children:
                     ch.sparse_vector = batch_bm25.encode_document(
                         ch.text,
                         title_boost_text=_build_title_boost_text(ch),
                         title_boost=title_boost,
+                        context_boost_text=ch.contextual_header,
+                        context_boost=context_boost,
                     )
                 empty_sparse_chunks += sum(1 for ch in b_children if not ch.sparse_vector)
                 bm25_ms_total += (time.perf_counter() - t_b0) * 1000
@@ -1380,8 +1422,10 @@ class EnterpriseRAGPipeline:
                 num_batches += 1
 
                 b_parents, b_children = await asyncio.to_thread(chunker.chunk_documents, batch_docs)
-                b_children = await self.contextual_enricher.aenrich_chunks(b_children, b_parents)
-                b_texts = [c.text for c in b_children]
+                b_children = await self.contextual_enricher.aenrich_chunks(
+                    b_children, b_parents, docs=batch_docs
+                )
+                b_texts = [c.embedding_text for c in b_children]
                 if b_texts:
                     if effective_mode == "async":
                         b_vecs, b_stats = await self.embedder.aembed_texts(b_texts)
@@ -1394,11 +1438,13 @@ class EnterpriseRAGPipeline:
                         ch.dense_vector = vec
 
                 batch_bm25 = next_bm25 if reset else next_bm25.clone()
+                context_boost = self.config.vector_store.bm25_context_boost
 
                 def _encode_batch_bm25(
                     b_docs: list[RawDocument] = batch_docs,
                     b_chs: list[ChildChunk] = b_children,
                     b_enc: BM25SparseEncoder = batch_bm25,
+                    ctx_boost: float = context_boost,
                 ) -> tuple[dict[str, list[str]], int]:
                     by_doc: dict[str, list[str]] = {d.doc_id: [] for d in b_docs}
                     for ch in b_chs:
@@ -1410,6 +1456,8 @@ class EnterpriseRAGPipeline:
                             ch.text,
                             title_boost_text=_build_title_boost_text(ch),
                             title_boost=title_boost,
+                            context_boost_text=ch.contextual_header,
+                            context_boost=ctx_boost,
                         )
                     return by_doc, sum(1 for ch in b_chs if not ch.sparse_vector)
 
@@ -1742,8 +1790,9 @@ class EnterpriseRAGPipeline:
             children = await self.contextual_enricher.aenrich_chunks(
                 prep_res.children,
                 prep_res.parents,
+                docs=prep_res.docs_to_index,
             )
-            child_texts = [c.text for c in children]
+            child_texts = [c.embedding_text for c in children]
 
             dense_vectors: list[list[float]]
             embed_stats: dict[str, Any]
@@ -1841,8 +1890,12 @@ class EnterpriseRAGPipeline:
                     prep_res, effective_mode, reset, t0, skip_graph=skip_graph
                 )
 
-            children = self.contextual_enricher.enrich_chunks(prep_res.children, prep_res.parents)
-            child_texts = [c.text for c in children]
+            children = self.contextual_enricher.enrich_chunks(
+                prep_res.children,
+                prep_res.parents,
+                docs=prep_res.docs_to_index,
+            )
+            child_texts = [c.embedding_text for c in children]
 
             dense_vectors: list[list[float]]
             embed_stats: dict[str, Any]
@@ -1879,6 +1932,237 @@ class EnterpriseRAGPipeline:
             summary["elapsed_seconds"] = round(time.perf_counter() - t0, 2)
             return summary
 
+    def _run_coarse_sync(
+        self,
+        *,
+        rewritten: str,
+        sub_queries: list[str],
+        hyde_doc: str | None,
+        active_filter: RetrievalFilter | None,
+        mode: str,
+        top_k: int | None,
+        record_stage_traces: bool,
+        raw_lexical_query: str | None,
+        profile: QueryProfile,
+    ) -> tuple[list[dict[str, Any]], SearchTrace]:
+        w_dense, w_sparse, w_graph_base = compute_adaptive_channel_weights(
+            profile,
+            base_dense=self.config.vector_store.dense_weight,
+            base_sparse=self.config.vector_store.sparse_weight,
+            base_graph=self.config.graph.graph_rrf_weight,
+            enable_adaptive=self.config.vector_store.enable_adaptive_fusion_weights,
+        )
+
+        if mode == "graph_local":
+            candidates, _gctx, trace = self.graph_searcher.search_local(
+                query=rewritten,
+                filters=active_filter,
+                top_k=self.config.graph.graph_coarse_top_k,
+            )
+        elif mode == "graph_global":
+            candidates, _gctx, trace = self.graph_searcher.search_global(
+                query=rewritten,
+                filters=active_filter,
+                top_k=top_k or self.config.graph.global_top_communities,
+            )
+        elif mode in {"hybrid_graph", "hybrid_graph_rerank"} and self.config.graph.enabled:
+            with ThreadPoolExecutor(max_workers=2) as pool:
+                fut_h = pool.submit(
+                    self.searcher.search_multi,
+                    sub_queries,
+                    hyde_doc,
+                    active_filter,
+                    "hybrid",
+                    record_stage_traces,
+                    raw_lexical_query,
+                    w_dense,
+                    w_sparse,
+                )
+                fut_g = pool.submit(
+                    self.graph_searcher.search_local,
+                    rewritten,
+                    active_filter,
+                    self.config.graph.graph_coarse_top_k,
+                    None,
+                )
+                hybrid_cands, trace = fut_h.result()
+                graph_cands, _gctx, g_trace = fut_g.result()
+
+            anchor_score = g_trace.effective_weights.get("graph_anchor_score")
+            _, _, w_graph = compute_adaptive_channel_weights(
+                profile,
+                base_dense=self.config.vector_store.dense_weight,
+                base_sparse=self.config.vector_store.sparse_weight,
+                base_graph=self.config.graph.graph_rrf_weight,
+                top_anchor_score=anchor_score,
+                min_anchor_confidence=self.config.graph.min_anchor_confidence,
+                enable_adaptive=self.config.vector_store.enable_adaptive_fusion_weights,
+            )
+            candidates = fuse_hybrid_and_graph(
+                hybrid_candidates=hybrid_cands,
+                graph_candidates=graph_cands if w_graph > 0.0 else [],
+                rrf_k=self.config.vector_store.rrf_k,
+                dense_weight=w_dense,
+                sparse_weight=w_sparse,
+                graph_weight=w_graph,
+                fusion_mode=self.config.vector_store.fusion_mode,
+                top_n=self.config.vector_store.coarse_top_k,
+            )
+            trace.graph_top10 = g_trace.graph_top10
+            trace.graph_doc_ids = g_trace.graph_doc_ids
+            trace.graph_entities = g_trace.graph_entities
+            trace.rrf_top10 = [str(c["doc_id"]) for c in candidates[:10]]
+            trace.rrf_doc_ids = list(dict.fromkeys(str(c["doc_id"]) for c in candidates))
+            trace.timings_ms["graph_ms"] = g_trace.timings_ms.get("graph_ms", 0.0)
+            trace.effective_weights = {
+                "dense": w_dense,
+                "sparse": w_sparse,
+                "graph": w_graph,
+                **({"graph_anchor_score": anchor_score} if anchor_score is not None else {}),
+            }
+        else:
+            candidates, trace = self.searcher.search_multi(
+                queries=sub_queries,
+                hyde_document=hyde_doc,
+                filters=active_filter,
+                mode=mode,
+                record_stage_traces=record_stage_traces,
+                raw_lexical_query=raw_lexical_query,
+                dense_weight=w_dense,
+                sparse_weight=w_sparse,
+            )
+            trace.effective_weights = {"dense": w_dense, "sparse": w_sparse, "graph": w_graph_base}
+
+        if (
+            self.config.query_optimizer.auto_filter_mode == "soft_boost"
+            and mode not in {"dense", "sparse"}
+            and candidates
+        ):
+            candidates = apply_soft_metadata_boost(
+                candidates,
+                profile,
+                entity_registry=self.entity_registry,
+                company_weight=self.config.query_optimizer.soft_boost_company_weight,
+                period_weight=self.config.query_optimizer.soft_boost_period_weight,
+                period_mismatch_penalty=self.config.query_optimizer.soft_boost_period_mismatch_penalty,
+            )
+            trace.rrf_top10 = [str(c["doc_id"]) for c in candidates[:10]]
+            trace.rrf_doc_ids = list(dict.fromkeys(str(c["doc_id"]) for c in candidates))
+        return candidates, trace
+
+    async def _run_coarse_async(
+        self,
+        *,
+        rewritten: str,
+        sub_queries: list[str],
+        hyde_doc: str | None,
+        active_filter: RetrievalFilter | None,
+        mode: str,
+        top_k: int | None,
+        record_stage_traces: bool,
+        raw_lexical_query: str | None,
+        profile: QueryProfile,
+    ) -> tuple[list[dict[str, Any]], SearchTrace]:
+        w_dense, w_sparse, w_graph_base = compute_adaptive_channel_weights(
+            profile,
+            base_dense=self.config.vector_store.dense_weight,
+            base_sparse=self.config.vector_store.sparse_weight,
+            base_graph=self.config.graph.graph_rrf_weight,
+            enable_adaptive=self.config.vector_store.enable_adaptive_fusion_weights,
+        )
+
+        if mode == "graph_local":
+            candidates, _gctx, trace = await self.graph_searcher.asearch_local(
+                query=rewritten,
+                filters=active_filter,
+                top_k=self.config.graph.graph_coarse_top_k,
+            )
+        elif mode == "graph_global":
+            candidates, _gctx, trace = await self.graph_searcher.asearch_global(
+                query=rewritten,
+                filters=active_filter,
+                top_k=top_k or self.config.graph.global_top_communities,
+            )
+        elif mode in {"hybrid_graph", "hybrid_graph_rerank"} and self.config.graph.enabled:
+            (hybrid_cands, trace), (graph_cands, _gctx, g_trace) = await asyncio.gather(
+                self.searcher.asearch_multi(
+                    queries=sub_queries,
+                    hyde_document=hyde_doc,
+                    filters=active_filter,
+                    mode="hybrid",
+                    record_stage_traces=record_stage_traces,
+                    raw_lexical_query=raw_lexical_query,
+                    dense_weight=w_dense,
+                    sparse_weight=w_sparse,
+                ),
+                self.graph_searcher.asearch_local(
+                    query=rewritten,
+                    filters=active_filter,
+                    top_k=self.config.graph.graph_coarse_top_k,
+                ),
+            )
+            anchor_score = g_trace.effective_weights.get("graph_anchor_score")
+            _, _, w_graph = compute_adaptive_channel_weights(
+                profile,
+                base_dense=self.config.vector_store.dense_weight,
+                base_sparse=self.config.vector_store.sparse_weight,
+                base_graph=self.config.graph.graph_rrf_weight,
+                top_anchor_score=anchor_score,
+                min_anchor_confidence=self.config.graph.min_anchor_confidence,
+                enable_adaptive=self.config.vector_store.enable_adaptive_fusion_weights,
+            )
+            candidates = fuse_hybrid_and_graph(
+                hybrid_candidates=hybrid_cands,
+                graph_candidates=graph_cands if w_graph > 0.0 else [],
+                rrf_k=self.config.vector_store.rrf_k,
+                dense_weight=w_dense,
+                sparse_weight=w_sparse,
+                graph_weight=w_graph,
+                fusion_mode=self.config.vector_store.fusion_mode,
+                top_n=self.config.vector_store.coarse_top_k,
+            )
+            trace.graph_top10 = g_trace.graph_top10
+            trace.graph_doc_ids = g_trace.graph_doc_ids
+            trace.graph_entities = g_trace.graph_entities
+            trace.rrf_top10 = [str(c["doc_id"]) for c in candidates[:10]]
+            trace.rrf_doc_ids = list(dict.fromkeys(str(c["doc_id"]) for c in candidates))
+            trace.timings_ms["graph_ms"] = g_trace.timings_ms.get("graph_ms", 0.0)
+            trace.effective_weights = {
+                "dense": w_dense,
+                "sparse": w_sparse,
+                "graph": w_graph,
+                **({"graph_anchor_score": anchor_score} if anchor_score is not None else {}),
+            }
+        else:
+            candidates, trace = await self.searcher.asearch_multi(
+                queries=sub_queries,
+                hyde_document=hyde_doc,
+                filters=active_filter,
+                mode=mode,
+                record_stage_traces=record_stage_traces,
+                raw_lexical_query=raw_lexical_query,
+                dense_weight=w_dense,
+                sparse_weight=w_sparse,
+            )
+            trace.effective_weights = {"dense": w_dense, "sparse": w_sparse, "graph": w_graph_base}
+
+        if (
+            self.config.query_optimizer.auto_filter_mode == "soft_boost"
+            and mode not in {"dense", "sparse"}
+            and candidates
+        ):
+            candidates = apply_soft_metadata_boost(
+                candidates,
+                profile,
+                entity_registry=self.entity_registry,
+                company_weight=self.config.query_optimizer.soft_boost_company_weight,
+                period_weight=self.config.query_optimizer.soft_boost_period_weight,
+                period_mismatch_penalty=self.config.query_optimizer.soft_boost_period_mismatch_penalty,
+            )
+            trace.rrf_top10 = [str(c["doc_id"]) for c in candidates[:10]]
+            trace.rrf_doc_ids = list(dict.fromkeys(str(c["doc_id"]) for c in candidates))
+        return candidates, trace
+
     def retrieve(
         self,
         query: str,
@@ -1892,10 +2176,16 @@ class EnterpriseRAGPipeline:
     ) -> tuple[list[RetrievalResult], SearchTrace]:
         """Run full online retrieval: optimize -> dense/sparse/hybrid/graph -> rerank -> hydrate."""
         t0 = time.perf_counter()
+        profile = analyze_query(query, self.entity_registry)
         if use_query_optimizer:
-            rewritten, sub_queries, hyde_doc = self.query_optimizer.optimize(
-                query, chat_history=chat_history
-            )
+            if self.config.query_optimizer.multi_query_mode == "selective":
+                rewritten, sub_queries, hyde_doc = self.query_optimizer.optimize(
+                    query, chat_history=chat_history, query_profile=profile
+                )
+            else:
+                rewritten, sub_queries, hyde_doc = self.query_optimizer.optimize(
+                    query, chat_history=chat_history
+                )
         else:
             rewritten, sub_queries, hyde_doc = query, [query], None
 
@@ -1909,65 +2199,61 @@ class EnterpriseRAGPipeline:
             else None
         )
 
-        if mode == "graph_local":
-            candidates, _gctx, trace = self.graph_searcher.search_local(
-                query=rewritten,
-                filters=filters,
-                top_k=self.config.graph.graph_coarse_top_k,
-            )
-        elif mode == "graph_global":
-            candidates, _gctx, trace = self.graph_searcher.search_global(
-                query=rewritten,
-                filters=filters,
-                top_k=top_k or self.config.graph.global_top_communities,
-            )
-        elif mode in {"hybrid_graph", "hybrid_graph_rerank"} and self.config.graph.enabled:
-            with ThreadPoolExecutor(max_workers=2) as pool:
-                fut_h = pool.submit(
-                    self.searcher.search_multi,
-                    sub_queries,
-                    hyde_doc,
-                    filters,
-                    "hybrid",
-                    record_stage_traces,
-                    raw_lexical_query,
-                )
-                fut_g = pool.submit(
-                    self.graph_searcher.search_local,
-                    rewritten,
-                    filters,
-                    self.config.graph.graph_coarse_top_k,
-                    None,
-                )
-                hybrid_cands, trace = fut_h.result()
-                graph_cands, _gctx, g_trace = fut_g.result()
-
-            candidates = fuse_hybrid_and_graph(
-                hybrid_candidates=hybrid_cands,
-                graph_candidates=graph_cands,
-                rrf_k=self.config.vector_store.rrf_k,
-                dense_weight=self.config.vector_store.dense_weight,
-                sparse_weight=self.config.vector_store.sparse_weight,
-                graph_weight=self.config.graph.graph_rrf_weight,
-                fusion_mode=self.config.vector_store.fusion_mode,
-                top_n=self.config.vector_store.coarse_top_k,
-            )
-            trace.graph_top10 = g_trace.graph_top10
-            trace.graph_doc_ids = g_trace.graph_doc_ids
-            trace.graph_entities = g_trace.graph_entities
-            trace.rrf_top10 = [str(c["doc_id"]) for c in candidates[:10]]
-            trace.rrf_doc_ids = list(dict.fromkeys(str(c["doc_id"]) for c in candidates))
-            trace.timings_ms["graph_ms"] = g_trace.timings_ms.get("graph_ms", 0.0)
-        else:
-            candidates, trace = self.searcher.search_multi(
-                queries=sub_queries,
-                hyde_document=hyde_doc,
-                filters=filters,
-                mode=mode,
-                record_stage_traces=record_stage_traces,
-                raw_lexical_query=raw_lexical_query,
+        auto_applied: dict[str, Any] = {}
+        auto_fallback = False
+        active_filter = filters
+        if self.config.query_optimizer.auto_filter_mode == "hard_with_fallback":
+            active_filter, auto_applied = build_hard_auto_filter(
+                profile, filters, include_period=True
             )
 
+        candidates, trace = self._run_coarse_sync(
+            rewritten=rewritten,
+            sub_queries=sub_queries,
+            hyde_doc=hyde_doc,
+            active_filter=active_filter,
+            mode=mode,
+            top_k=top_k,
+            record_stage_traces=record_stage_traces,
+            raw_lexical_query=raw_lexical_query,
+            profile=profile,
+        )
+
+        min_hits = max(1, self.config.reranker.min_keep_top_k)
+        if auto_applied and len(candidates) < min_hits:
+            auto_fallback = True
+            if "fiscal_periods" in auto_applied:
+                relaxed_filter, relaxed_applied = build_hard_auto_filter(
+                    profile, filters, include_period=False
+                )
+                candidates, trace = self._run_coarse_sync(
+                    rewritten=rewritten,
+                    sub_queries=sub_queries,
+                    hyde_doc=hyde_doc,
+                    active_filter=relaxed_filter,
+                    mode=mode,
+                    top_k=top_k,
+                    record_stage_traces=record_stage_traces,
+                    raw_lexical_query=raw_lexical_query,
+                    profile=profile,
+                )
+                auto_applied = relaxed_applied
+            if len(candidates) < min_hits:
+                candidates, trace = self._run_coarse_sync(
+                    rewritten=rewritten,
+                    sub_queries=sub_queries,
+                    hyde_doc=hyde_doc,
+                    active_filter=filters,
+                    mode=mode,
+                    top_k=top_k,
+                    record_stage_traces=record_stage_traces,
+                    raw_lexical_query=raw_lexical_query,
+                    profile=profile,
+                )
+                auto_applied = {}
+
+        trace.auto_filter_applied = auto_applied
+        trace.auto_filter_fallback = auto_fallback
         trace.raw_query = query
         trace.rewritten_query = rewritten
         trace.sub_queries = sub_queries
@@ -1980,19 +2266,36 @@ class EnterpriseRAGPipeline:
         )
         effective_rerank = should_rerank and self.config.reranker.provider != "none"
         trace.rerank_applied = effective_rerank
+        if record_stage_traces:
+            trace.coarse_parent_ids = list(
+                dict.fromkeys(str(c["parent_id"]) for c in candidates if c.get("parent_id"))
+            )
         if effective_rerank:
             shortlist, _ = self.reranker._select_rerank_candidates(candidates)
             trace.pre_rerank_doc_ids = list(dict.fromkeys(str(c["doc_id"]) for c in shortlist))
+            if record_stage_traces:
+                trace.pre_rerank_parent_ids = list(
+                    dict.fromkeys(str(c["parent_id"]) for c in shortlist if c.get("parent_id"))
+                )
         else:
             trace.pre_rerank_doc_ids = list(trace.rrf_doc_ids)
+            if record_stage_traces:
+                trace.pre_rerank_parent_ids = list(trace.coarse_parent_ids)
+        dropped_docs: list[str] = []
         results, rerank_ms = self.reranker.rerank_and_hydrate(
             query=rewritten,
             candidates=candidates,
             top_k=top_k,
             apply_rerank=should_rerank,
+            per_doc_cap_dropped_sink=dropped_docs if record_stage_traces else None,
         )
         trace.rerank_top10 = [r.doc_id for r in results[:10]]
         trace.rerank_doc_ids = list(dict.fromkeys(r.doc_id for r in results))
+        if record_stage_traces:
+            trace.rerank_parent_ids = list(
+                dict.fromkeys(r.parent_id for r in results if r.parent_id)
+            )
+            trace.per_doc_cap_dropped_doc_ids = dropped_docs
         trace.timings_ms["rerank_ms"] = rerank_ms
         trace.timings_ms["total_ms"] = round((time.perf_counter() - t0) * 1000, 2)
         return results, trace
@@ -2010,12 +2313,16 @@ class EnterpriseRAGPipeline:
     ) -> tuple[list[RetrievalResult], SearchTrace]:
         """Async online retrieval: optimize -> dense/sparse/hybrid/graph -> rerank -> hydrate."""
         t0 = time.perf_counter()
+        profile = analyze_query(query, self.entity_registry)
         if use_query_optimizer:
-            rewritten, sub_queries, hyde_doc = await asyncio.to_thread(
-                self.query_optimizer.optimize,
-                query,
-                chat_history,
-            )
+            if self.config.query_optimizer.multi_query_mode == "selective":
+                rewritten, sub_queries, hyde_doc = await self.query_optimizer.aoptimize(
+                    query, chat_history=chat_history, query_profile=profile
+                )
+            else:
+                rewritten, sub_queries, hyde_doc = await self.query_optimizer.aoptimize(
+                    query, chat_history=chat_history
+                )
         else:
             rewritten, sub_queries, hyde_doc = query, [query], None
 
@@ -2029,60 +2336,61 @@ class EnterpriseRAGPipeline:
             else None
         )
 
-        if mode == "graph_local":
-            candidates, _gctx, trace = await self.graph_searcher.asearch_local(
-                query=rewritten,
-                filters=filters,
-                top_k=self.config.graph.graph_coarse_top_k,
-            )
-        elif mode == "graph_global":
-            candidates, _gctx, trace = await self.graph_searcher.asearch_global(
-                query=rewritten,
-                filters=filters,
-                top_k=top_k or self.config.graph.global_top_communities,
-            )
-        elif mode in {"hybrid_graph", "hybrid_graph_rerank"} and self.config.graph.enabled:
-            (hybrid_cands, trace), (graph_cands, _gctx, g_trace) = await asyncio.gather(
-                self.searcher.asearch_multi(
-                    queries=sub_queries,
-                    hyde_document=hyde_doc,
-                    filters=filters,
-                    mode="hybrid",
-                    record_stage_traces=record_stage_traces,
-                    raw_lexical_query=raw_lexical_query,
-                ),
-                self.graph_searcher.asearch_local(
-                    query=rewritten,
-                    filters=filters,
-                    top_k=self.config.graph.graph_coarse_top_k,
-                ),
-            )
-            candidates = fuse_hybrid_and_graph(
-                hybrid_candidates=hybrid_cands,
-                graph_candidates=graph_cands,
-                rrf_k=self.config.vector_store.rrf_k,
-                dense_weight=self.config.vector_store.dense_weight,
-                sparse_weight=self.config.vector_store.sparse_weight,
-                graph_weight=self.config.graph.graph_rrf_weight,
-                fusion_mode=self.config.vector_store.fusion_mode,
-                top_n=self.config.vector_store.coarse_top_k,
-            )
-            trace.graph_top10 = g_trace.graph_top10
-            trace.graph_doc_ids = g_trace.graph_doc_ids
-            trace.graph_entities = g_trace.graph_entities
-            trace.rrf_top10 = [str(c["doc_id"]) for c in candidates[:10]]
-            trace.rrf_doc_ids = list(dict.fromkeys(str(c["doc_id"]) for c in candidates))
-            trace.timings_ms["graph_ms"] = g_trace.timings_ms.get("graph_ms", 0.0)
-        else:
-            candidates, trace = await self.searcher.asearch_multi(
-                queries=sub_queries,
-                hyde_document=hyde_doc,
-                filters=filters,
-                mode=mode,
-                record_stage_traces=record_stage_traces,
-                raw_lexical_query=raw_lexical_query,
+        auto_applied: dict[str, Any] = {}
+        auto_fallback = False
+        active_filter = filters
+        if self.config.query_optimizer.auto_filter_mode == "hard_with_fallback":
+            active_filter, auto_applied = build_hard_auto_filter(
+                profile, filters, include_period=True
             )
 
+        candidates, trace = await self._run_coarse_async(
+            rewritten=rewritten,
+            sub_queries=sub_queries,
+            hyde_doc=hyde_doc,
+            active_filter=active_filter,
+            mode=mode,
+            top_k=top_k,
+            record_stage_traces=record_stage_traces,
+            raw_lexical_query=raw_lexical_query,
+            profile=profile,
+        )
+
+        min_hits = max(1, self.config.reranker.min_keep_top_k)
+        if auto_applied and len(candidates) < min_hits:
+            auto_fallback = True
+            if "fiscal_periods" in auto_applied:
+                relaxed_filter, relaxed_applied = build_hard_auto_filter(
+                    profile, filters, include_period=False
+                )
+                candidates, trace = await self._run_coarse_async(
+                    rewritten=rewritten,
+                    sub_queries=sub_queries,
+                    hyde_doc=hyde_doc,
+                    active_filter=relaxed_filter,
+                    mode=mode,
+                    top_k=top_k,
+                    record_stage_traces=record_stage_traces,
+                    raw_lexical_query=raw_lexical_query,
+                    profile=profile,
+                )
+                auto_applied = relaxed_applied
+            if len(candidates) < min_hits:
+                candidates, trace = await self._run_coarse_async(
+                    rewritten=rewritten,
+                    sub_queries=sub_queries,
+                    hyde_doc=hyde_doc,
+                    active_filter=filters,
+                    mode=mode,
+                    top_k=top_k,
+                    record_stage_traces=record_stage_traces,
+                    raw_lexical_query=raw_lexical_query,
+                    profile=profile,
+                )
+                auto_applied = {}
+
+        trace.auto_filter_applied = auto_applied
+        trace.auto_filter_fallback = auto_fallback
         trace.raw_query = query
         trace.rewritten_query = rewritten
         trace.sub_queries = sub_queries
@@ -2095,21 +2403,36 @@ class EnterpriseRAGPipeline:
         )
         effective_rerank = should_rerank and self.config.reranker.provider != "none"
         trace.rerank_applied = effective_rerank
+        if record_stage_traces:
+            trace.coarse_parent_ids = list(
+                dict.fromkeys(str(c["parent_id"]) for c in candidates if c.get("parent_id"))
+            )
         if effective_rerank:
             shortlist, _ = self.reranker._select_rerank_candidates(candidates)
             trace.pre_rerank_doc_ids = list(dict.fromkeys(str(c["doc_id"]) for c in shortlist))
+            if record_stage_traces:
+                trace.pre_rerank_parent_ids = list(
+                    dict.fromkeys(str(c["parent_id"]) for c in shortlist if c.get("parent_id"))
+                )
         else:
             trace.pre_rerank_doc_ids = list(trace.rrf_doc_ids)
-        results, rerank_ms = await asyncio.to_thread(
-            self.reranker.rerank_and_hydrate,
-            rewritten,
-            candidates,
-            top_k,
-            None,
-            should_rerank,
+            if record_stage_traces:
+                trace.pre_rerank_parent_ids = list(trace.coarse_parent_ids)
+        dropped_docs: list[str] = []
+        results, rerank_ms = await self.reranker.arerank_and_hydrate(
+            query=rewritten,
+            candidates=candidates,
+            top_k=top_k,
+            apply_rerank=should_rerank,
+            per_doc_cap_dropped_sink=dropped_docs if record_stage_traces else None,
         )
         trace.rerank_top10 = [r.doc_id for r in results[:10]]
         trace.rerank_doc_ids = list(dict.fromkeys(r.doc_id for r in results))
+        if record_stage_traces:
+            trace.rerank_parent_ids = list(
+                dict.fromkeys(r.parent_id for r in results if r.parent_id)
+            )
+            trace.per_doc_cap_dropped_doc_ids = dropped_docs
         trace.timings_ms["rerank_ms"] = rerank_ms
         trace.timings_ms["total_ms"] = round((time.perf_counter() - t0) * 1000, 2)
         return results, trace

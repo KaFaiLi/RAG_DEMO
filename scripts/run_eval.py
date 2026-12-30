@@ -70,11 +70,13 @@ def main() -> int:
         table.add_column(f"R@{k}")
     table.add_column("MRR")
     table.add_column(f"NDCG@{config.evaluation.ndcg_k}")
+    table.add_column("CtxP@5")
     if has_passages:
         table.add_column("PHR@5")
         table.add_column("PR@5")
         table.add_column("P-MRR")
     table.add_column("Bad@5")
+    table.add_column("PBad@5")
     table.add_column("Latency(ms)")
 
     final_report: EvalReport | None = None
@@ -82,6 +84,7 @@ def main() -> int:
         for mode in args.modes:
             ranked_lists: list[list[str]] = []
             results_lists: list[list[RetrievalResult]] = []
+            serving_lists: list[list[RetrievalResult]] = []
             traces = []
             latencies: list[float] = []
             for gq in queries:
@@ -98,6 +101,12 @@ def main() -> int:
                 latencies.append((time.perf_counter() - t0) * 1000)
                 ranked_lists.append([h.doc_id for h in hits])
                 results_lists.append(hits)
+                serving_lists.append(
+                    pipeline.reranker.apply_serving_cutoff(
+                        hits,
+                        top_k=config.reranker.final_top_k,
+                    )
+                )
                 traces.append(trace)
 
             report, bad_cases = compute_eval_report(
@@ -110,6 +119,9 @@ def main() -> int:
                 ndcg_k=config.evaluation.ndcg_k,
                 latencies_ms=latencies,
                 ranked_results=results_lists,
+                serving_results=serving_lists,
+                serving_top_k=config.reranker.final_top_k,
+                min_relevance_score=config.reranker.min_relevance_score,
             )
             save_eval_report(report, reports_dir / f"eval_{mode}_{config.embedding.provider}.json")
             if mode == args.modes[-1]:
@@ -121,7 +133,13 @@ def main() -> int:
                 f"{report.hit_rate_at_k[f'HR@{k}']:.3f}" for k in config.evaluation.hit_rate_ks
             )
             row.extend(f"{report.recall_at_k[f'R@{k}']:.3f}" for k in config.evaluation.recall_ks)
-            row.extend([f"{report.mrr:.3f}", f"{report.ndcg_at_10:.3f}"])
+            row.extend(
+                [
+                    f"{report.mrr:.3f}",
+                    f"{report.ndcg_at_10:.3f}",
+                    f"{report.context_precision_at_5:.3f}",
+                ]
+            )
             if has_passages:
                 phr5 = report.passage_hit_rate_at_k.get("PHR@5")
                 pr5 = report.passage_recall_at_k.get("PR@5")
@@ -132,12 +150,57 @@ def main() -> int:
                         f"{report.passage_mrr:.3f}" if report.passage_mrr is not None else "—",
                     ]
                 )
-            row.extend([str(report.bad_case_count), f"{report.avg_latency_ms:.1f}"])
+            row.extend(
+                [
+                    str(report.bad_case_count),
+                    str(report.passage_bad_case_count),
+                    f"{report.avg_latency_ms:.1f}",
+                ]
+            )
             table.add_row(*row)
     finally:
         pipeline.close()
 
     console.print(table)
+    if final_report is not None and final_report.channel_diagnostics is not None:
+        cd = final_report.channel_diagnostics
+        cs = final_report.cutoff_summary
+        diag_table = Table(
+            title=f"Channel Complementarity, Regret & Cutoff Summary ({final_report.mode})"
+        )
+        diag_table.add_column("Metric", style="bold")
+        diag_table.add_column("Value")
+        diag_table.add_row(
+            "Oracle HR@5 / R@5 / R@100",
+            f"{cd.oracle_hr_at_5:.3f} / {cd.oracle_recall_at_5:.3f} / {cd.oracle_recall_at_100:.3f}",
+        )
+        diag_table.add_row(
+            "Unique Top-10 Hits (D / S / G)",
+            f"{cd.unique_hits_top10.get('dense_only', 0)} / {cd.unique_hits_top10.get('sparse_only', 0)} / {cd.unique_hits_top10.get('graph_only', 0)}",
+        )
+        diag_table.add_row(
+            "Regret (Fusion / PreCap / Rerank / DocCap)",
+            f"{cd.fusion_regret_count} / {cd.pre_rerank_cap_regret_count} / {cd.reranker_regret_count} / {cd.per_doc_cap_regret_count}",
+        )
+        if cs is not None:
+            p_loss = (
+                f"{cs.cutoff_passage_recall_loss:.3f}"
+                if cs.cutoff_passage_recall_loss is not None
+                else "—"
+            )
+            u_rej = (
+                f"{cs.unanswerable_rejection_rate:.3f} (n={cs.unanswerable_count})"
+                if cs.unanswerable_rejection_rate is not None
+                else "—"
+            )
+            diag_table.add_row(
+                "Cutoff Recall Loss (Doc / Passage)", f"{cs.cutoff_doc_recall_loss:.3f} / {p_loss}"
+            )
+            diag_table.add_row(
+                "Avg Returned After Cutoff / Unans Rej",
+                f"{cs.avg_returned_after_cutoff:.2f} / {u_rej}",
+            )
+        console.print(diag_table)
     if final_report is not None and final_report.slice_metrics:
         slice_table = Table(title=f"Slice Breakdown ({final_report.mode})")
         slice_table.add_column("Slice", style="bold")

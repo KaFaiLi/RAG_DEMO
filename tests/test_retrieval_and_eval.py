@@ -1905,7 +1905,7 @@ def test_query_optimizer_single_call_combined_and_mock_behavior() -> None:
     opt = QueryOptimizer(
         QueryOptimizerConfig(
             enable_rewriting=True,
-            enable_multi_query=True,
+            multi_query_mode="always",
             enable_hyde=False,
             multi_query_count=2,
         ),
@@ -1929,7 +1929,7 @@ def test_query_optimizer_single_call_combined_and_mock_behavior() -> None:
         hyde="Under HKMA SPM CA-G-5, authorized institutions maintain Pillar 2 CET1 buffers.",
     )
     opt_all = QueryOptimizer(
-        QueryOptimizerConfig(enable_rewriting=True, enable_multi_query=True, enable_hyde=True),
+        QueryOptimizerConfig(enable_rewriting=True, multi_query_mode="always", enable_hyde=True),
         llm=spy_all,  # type: ignore[arg-type]
         is_mock=False,
     )
@@ -1943,7 +1943,7 @@ def test_query_optimizer_single_call_combined_and_mock_behavior() -> None:
     # 3. Error fallback returns original query cleanly without raising
     spy_err = _SpyStructuredLLM(rewritten="", sub_queries=[], fail=True)
     opt_err = QueryOptimizer(
-        QueryOptimizerConfig(enable_rewriting=True, enable_multi_query=True),
+        QueryOptimizerConfig(enable_rewriting=True, multi_query_mode="always"),
         llm=spy_err,  # type: ignore[arg-type]
         is_mock=False,
     )
@@ -1953,7 +1953,7 @@ def test_query_optimizer_single_call_combined_and_mock_behavior() -> None:
     # 4. Mock mode makes 0 LLM calls
     spy_mock = _SpyStructuredLLM(rewritten="ignored", sub_queries=["ignored"])
     opt_mock = QueryOptimizer(
-        QueryOptimizerConfig(enable_rewriting=True, enable_multi_query=True, enable_hyde=True),
+        QueryOptimizerConfig(enable_rewriting=True, multi_query_mode="always", enable_hyde=True),
         llm=spy_mock,  # type: ignore[arg-type]
         is_mock=True,
     )

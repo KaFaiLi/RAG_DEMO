@@ -20,16 +20,22 @@ from src.schemas import ImageAsset
 
 logger = logging.getLogger(__name__)
 
+VISION_PROMPT_VERSION = "v2"
+
 VISION_FINANCE_PROMPT = (
     "You are a financial document analysis assistant. Carefully inspect this image extracted "
-    "from a corporate finance or business document (it may be a chart, graph, slide visual, "
-    "scanned financial table, diagram, or email attachment).\n"
-    "1. Classify the visual type (e.g., bar/line chart, financial table, diagram, screenshot, logo).\n"
-    "2. Transcribe ALL visible numbers, labels, titles, axis units, legends, dates, footnotes, "
-    "and key percentages verbatim. If it contains a table, format it as a Markdown table.\n"
-    "3. Summarize the main financial/business takeaway in 2-3 concise sentences.\n"
+    "from a corporate finance or regulatory document (chart, graph, slide visual, scanned table, "
+    "diagram, or email attachment).\n"
     "If the image is purely decorative (e.g., stock photo or simple logo with no data), reply "
-    "with 'DECORATIVE: <brief description>'."
+    "ONLY with 'DECORATIVE: <brief description>'.\n"
+    "Otherwise respond using this exact structured Markdown template:\n"
+    "**Visual Type**: <bar chart | line chart | financial table | diagram | slide | dashboard>\n"
+    "**Title & Source**: <exact title, entity/regulator, date or fiscal period if shown>\n"
+    "**Axes, Metrics & Units**: <x-axis, y-axis, currency/scale units, legend labels>\n"
+    "**Extracted Data**:\n"
+    "<Markdown table or bulleted key values transcribing ALL visible numbers, percentages, dates, "
+    "and footnotes verbatim>\n"
+    "**Key Takeaways**: <2-3 concise factual sentences summarizing trend direction and extremes>"
 )
 
 
@@ -228,10 +234,10 @@ class ImageAnalyzer:
             decider_ver = (
                 self.route_decider.version if self.route_decider is not None else "no_decider"
             )
-            return f"hybrid:{decider_ver}:{ocr_ver}:{self.vision_model_version}"
+            return f"hybrid:{decider_ver}:{ocr_ver}:{self.vision_model_version}:{VISION_PROMPT_VERSION}"
         if self.ocr_engine == "paddleocr":
             return f"ocr:{ocr_ver}"
-        return f"{self.ocr_engine}:{self.vision_model_version}"
+        return f"{self.ocr_engine}:{self.vision_model_version}:{VISION_PROMPT_VERSION}"
 
     def _record_route(self, route: str) -> None:
         self.route_counts[route] = self.route_counts.get(route, 0) + 1

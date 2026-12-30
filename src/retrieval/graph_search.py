@@ -31,6 +31,7 @@ from src.indexing.entity_registry import (
 )
 from src.indexing.protocol import ParentStoreProtocol
 from src.indexing.vector_store import normalize_fiscal_period_key
+from src.retrieval.query_analyzer import analyze_query
 from src.schemas import (
     DocumentMetadata,
     GraphCommunity,
@@ -607,18 +608,30 @@ class GraphSearcher:
         edata: dict[str, Any],
         *,
         allowed_doc_ids: AbstractSet[str] | None = None,
+        query_periods: AbstractSet[str] | None = None,
     ) -> tuple[float, bool]:
-        """Compute relation-weighted edge numerator; returns ``(numerator, keep_edge)``."""
+        """Compute relation- and temporally-weighted edge numerator."""
         edge_relations = edata.get("edge_relations")
         if edge_relations:
             total = 0.0
             kept = False
-            for _rid, rtype, doc_w_map, raw_w in edge_relations:
+            q_periods = query_periods or frozenset()
+            for entry in edge_relations:
+                _rid = entry[0]
+                rtype = entry[1]
+                doc_w_map = entry[2]
+                raw_w = entry[3]
+                doc_p_map: dict[str, AbstractSet[str]] = entry[4] if len(entry) >= 5 else {}
+
                 if allowed_doc_ids is not None:
                     if doc_w_map:
-                        w_scope = sum(
-                            float(w) for did, w in doc_w_map.items() if did in allowed_doc_ids
-                        )
+                        scoped_items = [
+                            (did, float(w))
+                            for did, w in doc_w_map.items()
+                            if did in allowed_doc_ids
+                        ]
+                        w_scope = sum(w for _, w in scoped_items)
+                        scoped_docs = [did for did, _ in scoped_items]
                     else:
                         edge_docs = edata.get("doc_ids")
                         w_scope = (
@@ -626,13 +639,33 @@ class GraphSearcher:
                             if (edge_docs and bool(set(edge_docs) & set(allowed_doc_ids)))
                             else 0.0
                         )
+                        scoped_docs = list(edge_docs or ())
                 else:
                     w_scope = (
                         sum(float(w) for w in doc_w_map.values()) if doc_w_map else float(raw_w)
                     )
+                    scoped_docs = list(doc_w_map.keys()) if doc_w_map else []
+
                 if w_scope > 0.0:
                     kept = True
-                    total += self._relation_type_multiplier(str(rtype)) * math.log1p(w_scope)
+                    temporal_mult = 1.0
+                    if q_periods and doc_p_map:
+                        edge_periods: set[str] = set()
+                        for did in scoped_docs:
+                            for raw_p in doc_p_map.get(did, ()):
+                                norm_p = normalize_fiscal_period_key(raw_p)
+                                if norm_p is not None:
+                                    edge_periods.add(norm_p)
+                        if edge_periods:
+                            if edge_periods & set(q_periods):
+                                temporal_mult = self.config.temporal_edge_boost
+                            else:
+                                temporal_mult = self.config.temporal_edge_decay
+                    total += (
+                        self._relation_type_multiplier(str(rtype))
+                        * temporal_mult
+                        * math.log1p(w_scope)
+                    )
             return total, kept
 
         # Fallback for custom mock GraphStores without ``edge_relations``
@@ -831,6 +864,9 @@ class GraphSearcher:
 
         anchor_ids = [eid for eid, _ in anchors]
         trace.graph_entities = anchor_ids
+        trace.effective_weights["graph_anchor_score"] = round(float(anchors[0][1]), 4)
+
+        query_periods = frozenset(analyze_query(query, self.entity_registry).fiscal_periods)
 
         def _idf_w(eid: str) -> float:
             if eid in active_g:
@@ -859,7 +895,27 @@ class GraphSearcher:
                 hop_fallback_scores[aid] = hop_fallback_scores.get(aid, 0.0) + asc * aid_idf
 
         node_scores: dict[str, float] = {}
-        subg = active_g.subgraph(ego_nodes)
+        subg_view = active_g.subgraph(ego_nodes)
+        if query_periods and subg_view.number_of_edges() > 0:
+            # Copy ego-subgraph only when applying query-specific temporal edge weights
+            subg = nx.Graph()
+            for n, ndata in subg_view.nodes(data=True):
+                subg.add_node(n, **ndata)
+            beta = self.config.ppr_hub_degree_penalty
+            for u, v, edata in subg_view.edges(data=True):
+                num, kept = self._edge_numerator(
+                    edata,
+                    allowed_doc_ids=allowed_doc_ids,
+                    query_periods=query_periods,
+                )
+                if not kept or num <= 0.0:
+                    continue
+                du = _node_degree(active_g, u)
+                dv = _node_degree(active_g, v)
+                hub_denom = (math.log(math.e + du) * math.log(math.e + dv)) ** (beta / 2.0)
+                subg.add_edge(u, v, ppr_weight=max(1e-6, num / hub_denom))
+        else:
+            subg = subg_view
         if subg.number_of_nodes() > 0 and subg.number_of_edges() > 0:
             weighted_subg_anchors = [(eid, sc * _idf_w(eid)) for eid, sc in anchors if eid in subg]
             total_anchor_w = sum(w for _, w in weighted_subg_anchors)
